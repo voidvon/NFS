@@ -1,0 +1,117 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://scripts/showcase.gd" id="1_showcase"]
+[ext_resource type="PackedScene" path="res://scenes/model_viewer_card.tscn" id="2_card"]
+[ext_resource type="Theme" path="res://resources/showcase_theme.tres" id="3_theme"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_switcher"]
+content_margin_left = 8.0
+content_margin_top = 6.0
+content_margin_right = 8.0
+content_margin_bottom = 6.0
+bg_color = Color(0.082, 0.098, 0.132, 0.96)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.2, 0.25, 0.34, 0.78)
+corner_radius_top_left = 11
+corner_radius_top_right = 11
+corner_radius_bottom_right = 11
+corner_radius_bottom_left = 11
+
+[node name="Showcase" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme = ExtResource("3_theme")
+script = ExtResource("1_showcase")
+
+[node name="Background" type="ColorRect" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0.055, 0.067, 0.092, 1)
+
+[node name="RootMargin" type="MarginContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 14
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 16
+
+[node name="RootVBox" type="VBoxContainer" parent="RootMargin"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="TopBar" type="HBoxContainer" parent="RootMargin/RootVBox"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="HeaderText" type="VBoxContainer" parent="RootMargin/RootVBox/TopBar"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 2
+
+[node name="PageTitle" type="Label" parent="RootMargin/RootVBox/TopBar/HeaderText"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 22
+text = "NFS Most Wanted · 3D 车型展示"
+
+[node name="PageSubtitle" type="Label" parent="RootMargin/RootVBox/TopBar/HeaderText"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.58, 0.66, 0.78, 1)
+theme_override_font_sizes/font_size = 12
+text = "上方切换车辆 · 拖拽或双指滑动翻转 · ← / → 或 Tab 切车 · 空格自动旋转 · R 复位"
+
+[node name="NavRow" type="HBoxContainer" parent="RootMargin/RootVBox/TopBar"]
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_constants/separation = 8
+
+[node name="PrevBtn" type="Button" parent="RootMargin/RootVBox/TopBar/NavRow"]
+layout_mode = 2
+text = "← 上一辆"
+
+[node name="CounterLabel" type="Label" parent="RootMargin/RootVBox/TopBar/NavRow"]
+custom_minimum_size = Vector2(44, 0)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.75, 0.82, 0.92, 1)
+text = "1 / 5"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="NextBtn" type="Button" parent="RootMargin/RootVBox/TopBar/NavRow"]
+layout_mode = 2
+text = "下一辆 →"
+
+[node name="SwitcherBar" type="PanelContainer" parent="RootMargin/RootVBox"]
+layout_mode = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_switcher")
+
+[node name="SwitcherScroll" type="ScrollContainer" parent="RootMargin/RootVBox/SwitcherBar"]
+layout_mode = 2
+vertical_scroll_mode = 0
+
+[node name="TabsRow" type="HBoxContainer" parent="RootMargin/RootVBox/SwitcherBar/SwitcherScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 8
+
+[node name="ViewerCard" parent="RootMargin/RootVBox" instance=ExtResource("2_card")]
+layout_mode = 2
+model_path = ""
+display_name = "正在加载..."
+badge_text = ""
+accent_color = Color(0.27, 0.58, 1, 1)

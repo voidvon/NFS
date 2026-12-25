@@ -1,0 +1,217 @@
+[gd_scene load_steps=10 format=3]
+
+[ext_resource type="Script" path="res://scripts/model_viewer_card.gd" id="1_card"]
+[ext_resource type="Shader" path="res://shaders/turntable.gdshader" id="2_turntable"]
+[ext_resource type="Theme" path="res://resources/showcase_theme.tres" id="3_theme"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_studio"]
+sky_top_color = Color(0.08, 0.11, 0.17, 1)
+sky_horizon_color = Color(0.24, 0.29, 0.38, 1)
+sky_curve = 0.22
+ground_bottom_color = Color(0.05, 0.06, 0.09, 1)
+ground_horizon_color = Color(0.18, 0.22, 0.29, 1)
+ground_curve = 0.18
+sun_angle_max = 18.0
+energy_multiplier = 1.15
+
+[sub_resource type="Sky" id="Sky_studio"]
+sky_material = SubResource("ProceduralSkyMaterial_studio")
+
+[sub_resource type="Environment" id="Environment_studio"]
+background_mode = 1
+background_color = Color(0.065, 0.078, 0.108, 1)
+sky = SubResource("Sky_studio")
+ambient_light_source = 3
+ambient_light_energy = 1.0
+reflected_light_source = 2
+tonemap_mode = 2
+tonemap_exposure = 1.06
+ssao_enabled = true
+ssao_intensity = 1.2
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_turntable"]
+render_priority = 0
+shader = ExtResource("2_turntable")
+shader_parameter/base_color = Color(0.11, 0.13, 0.17, 1)
+shader_parameter/ring_color = Color(0.28, 0.62, 1, 1)
+shader_parameter/disc_radius = 2.85
+shader_parameter/inner_fade = 0.62
+
+[sub_resource type="QuadMesh" id="QuadMesh_turntable"]
+material = SubResource("ShaderMaterial_turntable")
+size = Vector2(5.9, 5.9)
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_hint"]
+content_margin_left = 10.0
+content_margin_top = 4.0
+content_margin_right = 10.0
+content_margin_bottom = 4.0
+bg_color = Color(0.04, 0.055, 0.085, 0.68)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.28, 0.34, 0.45, 0.45)
+corner_radius_top_left = 999
+corner_radius_top_right = 999
+corner_radius_bottom_right = 999
+corner_radius_bottom_left = 999
+
+[node name="ModelViewerCard" type="PanelContainer"]
+size_flags_horizontal = 3
+size_flags_vertical = 3
+theme = ExtResource("3_theme")
+script = ExtResource("1_card")
+
+[node name="CardMargin" type="MarginContainer" parent="."]
+layout_mode = 2
+theme_override_constants/margin_left = 12
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 12
+theme_override_constants/margin_bottom = 10
+
+[node name="CardVBox" type="VBoxContainer" parent="CardMargin"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="HeaderBar" type="HBoxContainer" parent="CardMargin/CardVBox"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="TitleBox" type="VBoxContainer" parent="CardMargin/CardVBox/HeaderBar"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 1
+
+[node name="TitleLabel" type="Label" parent="CardMargin/CardVBox/HeaderBar/TitleBox"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 18
+text = "BMW M3 GTR"
+
+[node name="StatsLabel" type="Label" parent="CardMargin/CardVBox/HeaderBar/TitleBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.62, 0.69, 0.8, 1)
+theme_override_font_sizes/font_size = 12
+text = "正在加载模型..."
+
+[node name="BadgePanel" type="PanelContainer" parent="CardMargin/CardVBox/HeaderBar"]
+layout_mode = 2
+size_flags_vertical = 4
+
+[node name="BadgeLabel" type="Label" parent="CardMargin/CardVBox/HeaderBar/BadgePanel"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 11
+text = "3D"
+
+[node name="ViewportFrame" type="Control" parent="CardMargin/CardVBox"]
+clip_contents = true
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="ViewportContainer" type="SubViewportContainer" parent="CardMargin/CardVBox/ViewportFrame"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_default_cursor_shape = 6
+stretch = true
+
+[node name="SubViewport" type="SubViewport" parent="CardMargin/CardVBox/ViewportFrame/ViewportContainer"]
+own_world_3d = true
+handle_input_locally = false
+msaa_3d = 2
+size = Vector2i(580, 500)
+render_target_update_mode = 4
+
+[node name="World" type="Node3D" parent="CardMargin/CardVBox/ViewportFrame/ViewportContainer/SubViewport"]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="CardMargin/CardVBox/ViewportFrame/ViewportContainer/SubViewport/World"]
+environment = SubResource("Environment_studio")
+
+[node name="KeyLight" type="DirectionalLight3D" parent="CardMargin/CardVBox/ViewportFrame/ViewportContainer/SubViewport/World"]
+transform = Transform3D(0.766044, -0.454519, 0.454519, 0, 0.707107, 0.707107, -0.642788, -0.541675, 0.541675, 0, 6, 0)
+light_color = Color(1, 0.98, 0.95, 1)
+light_energy = 1.75
+shadow_enabled = true
+shadow_blur = 1.6
+directional_shadow_mode = 0
+directional_shadow_max_distance = 18.0
+
+[node name="RimLight" type="DirectionalLight3D" parent="CardMargin/CardVBox/ViewportFrame/ViewportContainer/SubViewport/World"]
+transform = Transform3D(-0.819152, 0.242404, -0.519837, 0, 0.906308, 0.422618, 0.573576, 0.346189, -0.742404, 0, 4, 0)
+light_color = Color(0.68, 0.83, 1, 1)
+light_energy = 0.85
+
+[node name="BottomFillLight" type="DirectionalLight3D" parent="CardMargin/CardVBox/ViewportFrame/ViewportContainer/SubViewport/World"]
+transform = Transform3D(1, 0, 0, 0, -0.173648, -0.984808, 0, 0.984808, -0.173648, 0, -4, 0)
+light_color = Color(0.76, 0.82, 0.95, 1)
+light_energy = 0.55
+
+[node name="Turntable" type="MeshInstance3D" parent="CardMargin/CardVBox/ViewportFrame/ViewportContainer/SubViewport/World"]
+transform = Transform3D(1, 0, 0, 0, 0, 1, 0, -1, 0, 0, -0.002, 0)
+mesh = SubResource("QuadMesh_turntable")
+
+[node name="ModelPivot" type="Node3D" parent="CardMargin/CardVBox/ViewportFrame/ViewportContainer/SubViewport/World"]
+
+[node name="Camera3D" type="Camera3D" parent="CardMargin/CardVBox/ViewportFrame/ViewportContainer/SubViewport/World"]
+transform = Transform3D(0.809017, 0.161729, -0.565132, 0, 0.961262, 0.275637, 0.587785, -0.222995, 0.777677, 4.6, 2.1, 3.3)
+fov = 38.0
+near = 0.1
+far = 100.0
+
+[node name="HintOverlay" type="PanelContainer" parent="CardMargin/CardVBox/ViewportFrame"]
+layout_mode = 1
+anchors_preset = 7
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = -165.0
+offset_top = -34.0
+offset_right = 165.0
+offset_bottom = -8.0
+grow_horizontal = 2
+grow_vertical = 0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_hint")
+
+[node name="HintLabel" type="Label" parent="CardMargin/CardVBox/ViewportFrame/HintOverlay"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.76, 0.82, 0.92, 0.92)
+theme_override_font_sizes/font_size = 11
+text = "拖拽/双指滑动翻转 · 滚轮/捏合缩放 · 双击复位"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="FooterBar" type="HBoxContainer" parent="CardMargin/CardVBox"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="ResetBtn" type="Button" parent="CardMargin/CardVBox/FooterBar"]
+layout_mode = 2
+text = "复位"
+
+[node name="BottomBtn" type="Button" parent="CardMargin/CardVBox/FooterBar"]
+layout_mode = 2
+text = "底盘"
+
+[node name="TopBtn" type="Button" parent="CardMargin/CardVBox/FooterBar"]
+layout_mode = 2
+text = "俯视"
+
+[node name="Spacer" type="Control" parent="CardMargin/CardVBox/FooterBar"]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="FreeFlipBtn" type="Button" parent="CardMargin/CardVBox/FooterBar"]
+layout_mode = 2
+toggle_mode = true
+text = "自由翻转"
+
+[node name="AutoRotateBtn" type="Button" parent="CardMargin/CardVBox/FooterBar"]
+layout_mode = 2
+toggle_mode = true
+text = "自动旋转"

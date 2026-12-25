@@ -1,0 +1,460 @@
+[gd_scene load_steps=11 format=3]
+
+[ext_resource type="Script" path="res://scripts/home.gd" id="1_home"]
+[ext_resource type="Theme" path="res://resources/showcase_theme.tres" id="2_theme"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_logo"]
+content_margin_left = 12.0
+content_margin_top = 4.0
+content_margin_right = 12.0
+content_margin_bottom = 4.0
+bg_color = Color(0.96, 0.45, 0.14, 0.94)
+corner_radius_top_left = 4
+corner_radius_top_right = 4
+corner_radius_bottom_right = 4
+corner_radius_bottom_left = 4
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_race_normal"]
+bg_color = Color(0.92, 0.38, 0.10, 0.94)
+border_width_left = 5
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(1.0, 0.78, 0.48, 0.92)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_race_hover"]
+bg_color = Color(1.0, 0.47, 0.16, 0.98)
+border_width_left = 6
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(1.0, 0.88, 0.64, 1.0)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_roam_normal"]
+bg_color = Color(0.08, 0.42, 0.68, 0.88)
+border_width_left = 5
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.42, 0.84, 1.0, 0.86)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_roam_hover"]
+bg_color = Color(0.11, 0.52, 0.82, 0.96)
+border_width_left = 6
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.62, 0.92, 1.0, 1.0)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_garage_normal"]
+bg_color = Color(0.10, 0.13, 0.19, 0.86)
+border_width_left = 5
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.56, 0.66, 0.82, 0.72)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_garage_hover"]
+bg_color = Color(0.16, 0.21, 0.30, 0.94)
+border_width_left = 6
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.76, 0.86, 1.0, 0.95)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_left_bg"]
+content_margin_left = 20.0
+content_margin_top = 18.0
+content_margin_right = 20.0
+content_margin_bottom = 18.0
+bg_color = Color(0.04, 0.055, 0.085, 0.56)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.32, 0.40, 0.56, 0.35)
+corner_radius_top_left = 14
+corner_radius_top_right = 14
+corner_radius_bottom_right = 14
+corner_radius_bottom_left = 14
+
+[node name="Home" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme = ExtResource("2_theme")
+script = ExtResource("1_home")
+
+[node name="BackgroundViewport" type="SubViewportContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_default_cursor_shape = 6
+stretch = true
+
+[node name="SubViewport" type="SubViewport" parent="BackgroundViewport"]
+own_world_3d = true
+handle_input_locally = false
+msaa_3d = 2
+size = Vector2i(1360, 760)
+render_target_update_mode = 4
+
+[node name="UI" type="Control" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="TopLeftBrand" type="HBoxContainer" parent="UI"]
+layout_mode = 0
+offset_left = 36.0
+offset_top = 28.0
+offset_right = 460.0
+offset_bottom = 66.0
+mouse_filter = 2
+theme_override_constants/separation = 12
+
+[node name="LogoPill" type="PanelContainer" parent="UI/TopLeftBrand"]
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_logo")
+
+[node name="LogoLabel" type="Label" parent="UI/TopLeftBrand/LogoPill"]
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_font_sizes/font_size = 14
+text = "极速狂飙"
+
+[node name="BrandSub" type="Label" parent="UI/TopLeftBrand"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.84, 0.89, 0.96, 0.92)
+theme_override_font_sizes/font_size = 20
+text = "3D 街道竞速"
+
+[node name="LeftInfoCard" type="PanelContainer" parent="UI"]
+layout_mode = 1
+anchors_preset = 0
+offset_left = 36.0
+offset_top = 86.0
+offset_right = 412.0
+offset_bottom = 328.0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_left_bg")
+
+[node name="LeftInfo" type="VBoxContainer" parent="UI/LeftInfoCard"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="BadgeRow" type="HBoxContainer" parent="UI/LeftInfoCard/LeftInfo"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="BadgePanel" type="PanelContainer" parent="UI/LeftInfoCard/LeftInfo/BadgeRow"]
+layout_mode = 2
+mouse_filter = 2
+
+[node name="BadgeLabel" type="Label" parent="UI/LeftInfoCard/LeftInfo/BadgeRow/BadgePanel"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 12
+text = "A8 · S 级"
+
+[node name="SourceLabel" type="Label" parent="UI/LeftInfoCard/LeftInfo/BadgeRow"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.68, 0.75, 0.86, 0.85)
+theme_override_font_sizes/font_size = 12
+text = "Asphalt 8"
+
+[node name="CarNameLabel" type="Label" parent="UI/LeftInfoCard/LeftInfo"]
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.65)
+theme_override_constants/shadow_offset_y = 2
+theme_override_font_sizes/font_size = 28
+text = "梅赛德斯-AMG GT Black Series"
+
+[node name="CarSummaryLabel" type="Label" parent="UI/LeftInfoCard/LeftInfo"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.76, 0.82, 0.90, 0.9)
+theme_override_font_sizes/font_size = 13
+text = "V8 双涡轮赛道猛兽"
+autowrap_mode = 2
+
+[node name="StatsBox" type="VBoxContainer" parent="UI/LeftInfoCard/LeftInfo"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 6
+
+[node name="SpeedRow" type="HBoxContainer" parent="UI/LeftInfoCard/LeftInfo/StatsBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Label" type="Label" parent="UI/LeftInfoCard/LeftInfo/StatsBox/SpeedRow"]
+custom_minimum_size = Vector2(40, 0)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 1)
+theme_override_font_sizes/font_size = 12
+text = "极速"
+
+[node name="Bar" type="ProgressBar" parent="UI/LeftInfoCard/LeftInfo/StatsBox/SpeedRow"]
+custom_minimum_size = Vector2(180, 8)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+value = 95.0
+show_percentage = false
+
+[node name="ValLabel" type="Label" parent="UI/LeftInfoCard/LeftInfo/StatsBox/SpeedRow"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.95, 0.97, 1, 1)
+theme_override_font_sizes/font_size = 12
+text = "325 km/h"
+
+[node name="AccelRow" type="HBoxContainer" parent="UI/LeftInfoCard/LeftInfo/StatsBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Label" type="Label" parent="UI/LeftInfoCard/LeftInfo/StatsBox/AccelRow"]
+custom_minimum_size = Vector2(40, 0)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 1)
+theme_override_font_sizes/font_size = 12
+text = "加速"
+
+[node name="Bar" type="ProgressBar" parent="UI/LeftInfoCard/LeftInfo/StatsBox/AccelRow"]
+custom_minimum_size = Vector2(180, 8)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+value = 94.0
+show_percentage = false
+
+[node name="HandlingRow" type="HBoxContainer" parent="UI/LeftInfoCard/LeftInfo/StatsBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Label" type="Label" parent="UI/LeftInfoCard/LeftInfo/StatsBox/HandlingRow"]
+custom_minimum_size = Vector2(40, 0)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 1)
+theme_override_font_sizes/font_size = 12
+text = "操控"
+
+[node name="Bar" type="ProgressBar" parent="UI/LeftInfoCard/LeftInfo/StatsBox/HandlingRow"]
+custom_minimum_size = Vector2(180, 8)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+value = 92.0
+show_percentage = false
+
+[node name="NitroRow" type="HBoxContainer" parent="UI/LeftInfoCard/LeftInfo/StatsBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Label" type="Label" parent="UI/LeftInfoCard/LeftInfo/StatsBox/NitroRow"]
+custom_minimum_size = Vector2(40, 0)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 1)
+theme_override_font_sizes/font_size = 12
+text = "氮气"
+
+[node name="Bar" type="ProgressBar" parent="UI/LeftInfoCard/LeftInfo/StatsBox/NitroRow"]
+custom_minimum_size = Vector2(180, 8)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+value = 90.0
+show_percentage = false
+
+[node name="RightMenu" type="VBoxContainer" parent="UI"]
+layout_mode = 1
+anchors_preset = 6
+anchor_left = 1.0
+anchor_top = 0.5
+anchor_right = 1.0
+anchor_bottom = 0.5
+offset_left = -316.0
+offset_top = -146.0
+offset_right = -36.0
+offset_bottom = 146.0
+grow_horizontal = 0
+grow_vertical = 2
+theme_override_constants/separation = 16
+
+[node name="RaceBtn" type="Button" parent="UI/RightMenu"]
+custom_minimum_size = Vector2(280, 88)
+layout_mode = 2
+mouse_default_cursor_shape = 2
+theme_override_styles/normal = SubResource("StyleBoxFlat_race_normal")
+theme_override_styles/hover = SubResource("StyleBoxFlat_race_hover")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_race_hover")
+
+[node name="Margin" type="MarginContainer" parent="UI/RightMenu/RaceBtn"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 22
+theme_override_constants/margin_top = 14
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 14
+
+[node name="VBox" type="VBoxContainer" parent="UI/RightMenu/RaceBtn/Margin"]
+layout_mode = 2
+mouse_filter = 2
+alignment = 1
+theme_override_constants/separation = 3
+
+[node name="TitleLabel" type="Label" parent="UI/RightMenu/RaceBtn/Margin/VBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_font_sizes/font_size = 24
+text = "赛事"
+
+[node name="SubLabel" type="Label" parent="UI/RightMenu/RaceBtn/Margin/VBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 0.93, 0.85, 0.9)
+theme_override_font_sizes/font_size = 12
+text = "街道竞速 · 2 圈 · 3 名对手"
+
+[node name="FreeRoamBtn" type="Button" parent="UI/RightMenu"]
+custom_minimum_size = Vector2(280, 84)
+layout_mode = 2
+mouse_default_cursor_shape = 2
+theme_override_styles/normal = SubResource("StyleBoxFlat_roam_normal")
+theme_override_styles/hover = SubResource("StyleBoxFlat_roam_hover")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_roam_hover")
+
+[node name="Margin" type="MarginContainer" parent="UI/RightMenu/FreeRoamBtn"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 22
+theme_override_constants/margin_top = 14
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 14
+
+[node name="VBox" type="VBoxContainer" parent="UI/RightMenu/FreeRoamBtn/Margin"]
+layout_mode = 2
+mouse_filter = 2
+alignment = 1
+theme_override_constants/separation = 3
+
+[node name="TitleLabel" type="Label" parent="UI/RightMenu/FreeRoamBtn/Margin/VBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_font_sizes/font_size = 22
+text = "自由模式"
+
+[node name="SubLabel" type="Label" parent="UI/RightMenu/FreeRoamBtn/Margin/VBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.84, 0.95, 1, 0.88)
+theme_override_font_sizes/font_size = 12
+text = "从家出发 · 城市自由穿梭"
+
+[node name="GarageBtn" type="Button" parent="UI/RightMenu"]
+custom_minimum_size = Vector2(280, 80)
+layout_mode = 2
+mouse_default_cursor_shape = 2
+theme_override_styles/normal = SubResource("StyleBoxFlat_garage_normal")
+theme_override_styles/hover = SubResource("StyleBoxFlat_garage_hover")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_garage_hover")
+
+[node name="Margin" type="MarginContainer" parent="UI/RightMenu/GarageBtn"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 22
+theme_override_constants/margin_top = 14
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 14
+
+[node name="VBox" type="VBoxContainer" parent="UI/RightMenu/GarageBtn/Margin"]
+layout_mode = 2
+mouse_filter = 2
+alignment = 1
+theme_override_constants/separation = 3
+
+[node name="TitleLabel" type="Label" parent="UI/RightMenu/GarageBtn/Margin/VBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.96, 0.98, 1, 1)
+theme_override_font_sizes/font_size = 22
+text = "车库"
+
+[node name="SubLabel" type="Label" parent="UI/RightMenu/GarageBtn/Margin/VBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.76, 0.82, 0.92, 0.88)
+theme_override_font_sizes/font_size = 12
+text = "切换车辆 · 6 辆全部可用"
+
+[node name="BottomHint" type="Label" parent="UI"]
+layout_mode = 1
+anchors_preset = 2
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 36.0
+offset_top = -34.0
+offset_right = 560.0
+offset_bottom = -12.0
+grow_vertical = 0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.62, 0.70, 0.82, 0.75)
+theme_override_font_sizes/font_size = 11
+text = "拖拽查看车辆 · 滚轮缩放 · 双击/R 复位 · Enter 开始赛事 · F 自由模式 · G 车库"

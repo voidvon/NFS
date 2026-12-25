@@ -1,0 +1,284 @@
+[gd_scene load_steps=6 format=3]
+
+[ext_resource type="Script" path="res://scripts/garage.gd" id="1_garage"]
+[ext_resource type="Theme" path="res://resources/showcase_theme.tres" id="2_theme"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_panel"]
+content_margin_left = 20.0
+content_margin_top = 18.0
+content_margin_right = 20.0
+content_margin_bottom = 18.0
+bg_color = Color(0.06, 0.078, 0.115, 0.86)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.32, 0.42, 0.58, 0.55)
+corner_radius_top_left = 14
+corner_radius_top_right = 14
+corner_radius_bottom_right = 14
+corner_radius_bottom_left = 14
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_bottom"]
+content_margin_left = 12.0
+content_margin_top = 10.0
+content_margin_right = 12.0
+content_margin_bottom = 10.0
+bg_color = Color(0.045, 0.058, 0.088, 0.84)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.28, 0.35, 0.48, 0.5)
+corner_radius_top_left = 14
+corner_radius_top_right = 14
+corner_radius_bottom_right = 14
+corner_radius_bottom_left = 14
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_cta"]
+bg_color = Color(0.92, 0.40, 0.12, 0.94)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(1.0, 0.78, 0.48, 0.9)
+corner_radius_top_left = 8
+corner_radius_top_right = 8
+corner_radius_bottom_right = 8
+corner_radius_bottom_left = 8
+
+[node name="Garage" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme = ExtResource("2_theme")
+script = ExtResource("1_garage")
+
+[node name="BackgroundViewport" type="SubViewportContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_default_cursor_shape = 6
+stretch = true
+
+[node name="SubViewport" type="SubViewport" parent="BackgroundViewport"]
+own_world_3d = true
+handle_input_locally = false
+msaa_3d = 2
+size = Vector2i(1360, 760)
+render_target_update_mode = 4
+
+[node name="UI" type="Control" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="TopBar" type="HBoxContainer" parent="UI"]
+layout_mode = 0
+offset_left = 28.0
+offset_top = 22.0
+offset_right = 600.0
+offset_bottom = 64.0
+theme_override_constants/separation = 16
+
+[node name="BackBtn" type="Button" parent="UI/TopBar"]
+custom_minimum_size = Vector2(124, 38)
+layout_mode = 2
+mouse_default_cursor_shape = 2
+theme_override_font_sizes/font_size = 14
+text = "← 返回大厅"
+
+[node name="TitleLabel" type="Label" parent="UI/TopBar"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 24
+text = "车库"
+
+[node name="CountLabel" type="Label" parent="UI/TopBar"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.68, 0.76, 0.88, 0.9)
+theme_override_font_sizes/font_size = 13
+text = "共 6 辆已解锁车辆"
+
+[node name="RightPanel" type="PanelContainer" parent="UI"]
+layout_mode = 1
+anchors_preset = 6
+anchor_left = 1.0
+anchor_top = 0.5
+anchor_right = 1.0
+anchor_bottom = 0.5
+offset_left = -356.0
+offset_top = -205.0
+offset_right = -28.0
+offset_bottom = 120.0
+grow_horizontal = 0
+grow_vertical = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_panel")
+
+[node name="VBox" type="VBoxContainer" parent="UI/RightPanel"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="BadgeRow" type="HBoxContainer" parent="UI/RightPanel/VBox"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="BadgeLabel" type="Label" parent="UI/RightPanel/VBox/BadgeRow"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 12
+text = "A8 · S 级"
+
+[node name="SourceLabel" type="Label" parent="UI/RightPanel/VBox/BadgeRow"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.68, 0.76, 0.88, 0.85)
+theme_override_font_sizes/font_size = 12
+text = "Asphalt 8"
+
+[node name="NameLabel" type="Label" parent="UI/RightPanel/VBox"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 22
+text = "梅赛德斯-AMG GT Black Series"
+autowrap_mode = 2
+
+[node name="SummaryLabel" type="Label" parent="UI/RightPanel/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.75, 0.81, 0.90, 0.9)
+theme_override_font_sizes/font_size = 13
+text = "简介"
+autowrap_mode = 2
+
+[node name="SpeedRow" type="HBoxContainer" parent="UI/RightPanel/VBox"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="Label" type="Label" parent="UI/RightPanel/VBox/SpeedRow"]
+custom_minimum_size = Vector2(36, 0)
+layout_mode = 2
+text = "极速"
+
+[node name="Bar" type="ProgressBar" parent="UI/RightPanel/VBox/SpeedRow"]
+custom_minimum_size = Vector2(0, 8)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+value = 95.0
+show_percentage = false
+
+[node name="ValLabel" type="Label" parent="UI/RightPanel/VBox/SpeedRow"]
+custom_minimum_size = Vector2(68, 0)
+layout_mode = 2
+text = "325 km/h"
+horizontal_alignment = 2
+
+[node name="AccelRow" type="HBoxContainer" parent="UI/RightPanel/VBox"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="Label" type="Label" parent="UI/RightPanel/VBox/AccelRow"]
+custom_minimum_size = Vector2(36, 0)
+layout_mode = 2
+text = "加速"
+
+[node name="Bar" type="ProgressBar" parent="UI/RightPanel/VBox/AccelRow"]
+custom_minimum_size = Vector2(0, 8)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+value = 94.0
+show_percentage = false
+
+[node name="HandlingRow" type="HBoxContainer" parent="UI/RightPanel/VBox"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="Label" type="Label" parent="UI/RightPanel/VBox/HandlingRow"]
+custom_minimum_size = Vector2(36, 0)
+layout_mode = 2
+text = "操控"
+
+[node name="Bar" type="ProgressBar" parent="UI/RightPanel/VBox/HandlingRow"]
+custom_minimum_size = Vector2(0, 8)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+value = 92.0
+show_percentage = false
+
+[node name="NitroRow" type="HBoxContainer" parent="UI/RightPanel/VBox"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="Label" type="Label" parent="UI/RightPanel/VBox/NitroRow"]
+custom_minimum_size = Vector2(36, 0)
+layout_mode = 2
+text = "氮气"
+
+[node name="Bar" type="ProgressBar" parent="UI/RightPanel/VBox/NitroRow"]
+custom_minimum_size = Vector2(0, 8)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+value = 90.0
+show_percentage = false
+
+[node name="StatusLabel" type="Label" parent="UI/RightPanel/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.45, 0.90, 0.68, 0.95)
+theme_override_font_sizes/font_size = 12
+text = "当前已装备此车辆"
+
+[node name="ActionRow" type="HBoxContainer" parent="UI/RightPanel/VBox"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="RaceBtn" type="Button" parent="UI/RightPanel/VBox/ActionRow"]
+custom_minimum_size = Vector2(0, 42)
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_default_cursor_shape = 2
+theme_override_font_sizes/font_size = 14
+theme_override_styles/normal = SubResource("StyleBoxFlat_cta")
+theme_override_styles/hover = SubResource("StyleBoxFlat_cta")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_cta")
+text = "前往赛事"
+
+[node name="RoamBtn" type="Button" parent="UI/RightPanel/VBox/ActionRow"]
+custom_minimum_size = Vector2(0, 42)
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_default_cursor_shape = 2
+theme_override_font_sizes/font_size = 14
+text = "自由模式"
+
+[node name="BottomBar" type="PanelContainer" parent="UI"]
+layout_mode = 1
+anchors_preset = 12
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 28.0
+offset_top = -124.0
+offset_right = -28.0
+offset_bottom = -20.0
+grow_horizontal = 2
+grow_vertical = 0
+theme_override_styles/panel = SubResource("StyleBoxFlat_bottom")
+
+[node name="Scroll" type="ScrollContainer" parent="UI/BottomBar"]
+layout_mode = 2
+vertical_scroll_mode = 0
+
+[node name="CarList" type="HBoxContainer" parent="UI/BottomBar/Scroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+theme_override_constants/separation = 10

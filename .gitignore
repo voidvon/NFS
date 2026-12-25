@@ -1,0 +1,18 @@
+# Godot 4+ specific ignores
+.godot/
+/android/
+export/
+build/
+
+# Python / external tool workspace dirs
+.venv/
+tailslab/
+out/
+tools/a8/
+__pycache__/
+*.pyc
+
+# macOS / logs
+.DS_Store
+*.log
+*.tmp
