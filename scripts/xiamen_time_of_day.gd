@@ -417,11 +417,17 @@ static func format_clock(time_hours: float) -> String:
 	return "%02d:%02d" % [hh, mm]
 
 
-static func create_environment(parent: Node3D, initial_night: bool = false) -> Dictionary:
-	return create_environment_at_hour(parent, HOUR_NIGHT if initial_night else HOUR_DAY)
+static func create_environment(
+	parent: Node3D, initial_night: bool = false, graphics_profile: Dictionary = {}
+) -> Dictionary:
+	return create_environment_at_hour(
+		parent, HOUR_NIGHT if initial_night else HOUR_DAY, graphics_profile
+	)
 
 
-static func create_environment_at_hour(parent: Node3D, initial_hours: float = HOUR_DAY) -> Dictionary:
+static func create_environment_at_hour(
+	parent: Node3D, initial_hours: float = HOUR_DAY, graphics_profile: Dictionary = {}
+) -> Dictionary:
 	var env := Environment.new()
 	var sky_shader := load(SKY_SHADER_PATH) as Shader
 	var sky_mat := ShaderMaterial.new()
@@ -444,12 +450,6 @@ static func create_environment_at_hour(parent: Node3D, initial_hours: float = HO
 	var sun := DirectionalLight3D.new()
 	sun.name = "XiamenSunMoonLight"
 	sun.shadow_enabled = true
-	if OS.has_feature("android") or OS.has_feature("ios"):
-		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-		sun.directional_shadow_max_distance = 75.0
-	else:
-		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-		sun.directional_shadow_max_distance = 150.0
 	parent.add_child(sun)
 
 	var tex_cache: Dictionary = {
@@ -467,8 +467,23 @@ static func create_environment_at_hour(parent: Node3D, initial_hours: float = HO
 		"last_sky_a": "",
 		"last_sky_b": "",
 	}
+	apply_graphics_quality(bundle, graphics_profile)
 	apply_environment_state(bundle, evaluate_time(initial_hours))
 	return bundle
+
+
+static func apply_graphics_quality(bundle: Dictionary, profile: Dictionary = {}) -> void:
+	if bundle.is_empty():
+		return
+	var sun := bundle.get("sun") as DirectionalLight3D
+	if sun == null:
+		return
+	var default_mode: int = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	var default_dist: float = 105.0 if (OS.has_feature("android") or OS.has_feature("ios")) else 150.0
+	sun.directional_shadow_mode = (
+		int(profile.get("shadow_mode", default_mode)) as DirectionalLight3D.ShadowMode
+	)
+	sun.directional_shadow_max_distance = float(profile.get("shadow_max_distance", default_dist))
 
 
 static func apply_environment(bundle: Dictionary, is_night: bool) -> void:

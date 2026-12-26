@@ -36,7 +36,6 @@ const MODEL_IDS: Array[String] = [
 	"bush_d",
 	"plant_potted_a",
 	"plant_potted_b",
-	"bamboo_clump",
 	"rock_coastal_a",
 	"rock_coastal_b",
 	"rock_mountain_big",
@@ -149,10 +148,7 @@ func initialize(world: XiamenWorldManager, track: HuandaoTrackBuilder, quality: 
 	var t0 := Time.get_ticks_msec()
 	_world = world
 	_track = track
-	if quality == "medium" and (OS.has_feature("android") or OS.has_feature("ios")):
-		_quality = "low"
-	else:
-		_quality = quality
+	_quality = quality
 	_min_x = world._hm_min_x
 	_max_x = world._hm_max_x
 	_min_z = world._hm_min_z
@@ -319,11 +315,12 @@ func _collect_mesh_parts(node: Node, parent_xf: Transform3D, mid: String, out: A
 		if mi.mesh != null:
 			var sc := mi.mesh.get_surface_count()
 			for si in range(sc):
-				var surf_mesh := _extract_single_surface_mesh(mi.mesh, si)
+				# Keep the importer-generated LODs on the single-surface tree parts.
+				var surf_mesh := mi.mesh if sc == 1 else _extract_single_surface_mesh(mi.mesh, si)
 				var raw_mat := mi.get_surface_override_material(si)
 				if raw_mat == null:
 					raw_mat = mi.mesh.surface_get_material(si)
-				var mat := _prepare_prop_material(raw_mat, mid)
+				var mat := _prepare_prop_material(raw_mat, mid, surf_mesh.get_aabb())
 				var is_foliage := mid.begins_with("tree_") or mid.begins_with("bush_") or mid.begins_with("plant_")
 				out.append({
 					"mesh": surf_mesh,
@@ -343,17 +340,28 @@ func _extract_single_surface_mesh(src: Mesh, surf_idx: int) -> ArrayMesh:
 	return out
 
 
-func _prepare_prop_material(raw_mat: Material, mid: String) -> Material:
+func _prepare_prop_material(raw_mat: Material, mid: String, bounds: AABB) -> Material:
 	if not (raw_mat is BaseMaterial3D):
 		var fm := StandardMaterial3D.new()
 		fm.roughness = 0.85
 		return fm
 	var m := (raw_mat as BaseMaterial3D).duplicate() as StandardMaterial3D
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	var woody := mid.begins_with("tree_") or mid.begins_with("bush_")
+	# The evergreen trunk also carries glTF MASK, although its UVs only use bark.
+	if mid == "tree_evergreen" and bounds.size.x < 2.0:
+		m.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+	if woody and m.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED and m.albedo_texture:
+		var leaves := ShaderMaterial.new()
+		leaves.shader = preload("res://shaders/xiamen_foliage.gdshader")
+		leaves.set_shader_parameter("atlas", m.albedo_texture)
+		leaves.set_shader_parameter("center", bounds.get_center())
+		leaves.set_shader_parameter("extent", bounds.size * 0.5)
+		leaves.set_shader_parameter("blossom", mid == "tree_pink")
+		leaves.set_shader_parameter("needles", mid == "tree_pine_chn")
+		return leaves
 	var is_cutout_candidate := (
-		mid.begins_with("tree_")
-		or mid.begins_with("bush_")
-		or mid.begins_with("plant_potted_")
+		mid.begins_with("plant_potted_")
 		or mid == "flowerbed"
 	)
 	var is_glass_bus_stop := (mid == "bus_stop" and m.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED)
@@ -368,9 +376,17 @@ func _prepare_prop_material(raw_mat: Material, mid: String) -> Material:
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
 		m.alpha_scissor_threshold = 0.42
 		m.cull_mode = BaseMaterial3D.CULL_DISABLED
-		m.roughness = 0.88
+		# Keep the source alpha cutout. The leaf atlases already include baked highlights.
+		m.albedo_color *= Color(0.78, 0.74, 0.79)
+		m.metallic_specular = 0.15
+		m.roughness = 0.95
 		m.metallic = 0.0
 		m.specular_mode = BaseMaterial3D.SPECULAR_SCHLICK_GGX
+	elif woody:
+		m.albedo_color *= Color(0.69, 0.66, 0.63)
+		m.metallic = 0.0
+		m.metallic_specular = 0.13
+		m.roughness = 0.95
 	elif mid.begins_with("rock_"):
 		m.roughness = 0.90
 		m.metallic = 0.02
@@ -704,7 +720,121 @@ func _add_to_region(mid: String, xf: Transform3D, col: Color, audit_radius: floa
 		})
 
 
+func _plant_surface(ground: TriangleMesh, x: float, z: float) -> Vector2:
+	var hit := ground.intersect_segment(Vector3(x, 260, z), Vector3(x, -6, z))
+	return Vector2(hit.position.y, absf(hit.normal.y)) if not hit.is_empty() else Vector2(SEA_Y, 0.0)
+
+
+# Four intersecting sprays from the evergreen atlas share one mesh and material.
+# Their planes stay fixed in the world, including when the car rounds a bend.
+func _grove_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var cards := [
+		# atlas cell, lateral offset, width, height
+		[Vector2(1, 0), Vector2(0, 0), 12.5, 13.0],
+		[Vector2(1, 3), Vector2(-2, 1), 12.0, 11.0],
+		[Vector2(2, 3), Vector2(2, 1), 12.5, 10.0],
+		[Vector2(0, 0), Vector2(0, -2), 13.0, 9.0],
+	]
+	for i in cards.size():
+		var card: Array = cards[i]
+		var origin: Vector2 = card[1]
+		var axis := Vector2.from_angle(i * PI * 0.25)
+		for corner: Vector2 in [Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN]:
+			var p := origin + axis * (corner.x - 0.5) * float(card[2])
+			st.set_uv((Vector2(card[0]) + Vector2(0.04, 0.04) + corner * 0.92) * 0.25)
+			st.add_vertex(Vector3(p.x, (1.0 - corner.y) * float(card[3]) - 1.6, p.y))
+		for idx: int in [0, 1, 2, 0, 2, 3]:
+			st.add_index(i * 4 + idx)
+	return st.commit()
+
+
+func _build_hill_canopy(faces: PackedVector3Array) -> void:
+	var leaves: ShaderMaterial
+	for mid: String in _proto_parts:
+		if mid.begins_with("tree_") or mid.begins_with("bush_"):
+			for part in _proto_parts[mid]:
+				if part.mat is ShaderMaterial:
+					_world.hill_materials.append(part.mat)
+					if mid == "tree_evergreen":
+						leaves = part.mat.duplicate()
+	if leaves == null:
+		return
+	leaves.set_shader_parameter("center", Vector3(0, 5, 0))
+	leaves.set_shader_parameter("extent", Vector3(7, 6, 7))
+	_world.hill_materials.append(leaves)
+	var mesh := _grove_mesh()
+	mesh.surface_set_material(0, leaves)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 84017
+	var blocks := {}
+	var low_cost := _quality == "low" or OS.has_feature("web")
+	var density := 1.0 / (298.0 if low_cost else 178.0)
+	var blocked := BIT_WATER | BIT_TRACK | BIT_TUNNEL_ZONE | BIT_ROAD | BIT_BUILDING | BIT_BEACH
+	var total := 0
+	# Sample by horizontal area, not vertex count. The DEM changes resolution
+	# from 12 to 36 metres and a fixed count would expose the tile boundaries.
+	for i in range(0, faces.size(), 3):
+		var a := faces[i]
+		if a.y < 10.0:
+			continue
+		var ab := faces[i + 1] - a
+		var ac := faces[i + 2] - a
+		var normal := ab.cross(ac)
+		var slope_y := absf(normal.y) / maxf(normal.length(), 0.001)
+		if slope_y < 0.42:
+			continue
+		var shelter := smoothstep(0.42, 0.83, slope_y)
+		var amount := absf(normal.y) * 0.5 * density * smoothstep(10.0, 34.0, a.y) * lerpf(0.48, 1.0, shelter)
+		for _j in int(amount + rng.randf()):
+			var r := sqrt(rng.randf())
+			var p := a + ab.lerp(ac, rng.randf()) * r
+			# Consume all random values before exclusions. Changing race routes
+			# must not move the remaining groves on the same mountain.
+			var size := rng.randf_range(0.64, 1.15) * lerpf(0.58, 1.0, shelter)
+			var height := size * rng.randf_range(0.66, 1.08)
+			var yaw := rng.randf() * TAU
+			if is_point_blocked(p.x, p.z, blocked):
+				continue
+			if _world.stage_scenery != null and not _world.stage_scenery.clear_of_track(p, size * 8.4):
+				continue
+			var key := Vector2i(floori(p.x / 600.0), floori(p.z / 600.0))
+			if not blocks.has(key):
+				blocks[key] = [] as Array[Transform3D]
+			var basis := Basis(Vector3.UP, yaw).scaled(Vector3(size, height, size))
+			blocks[key].append(Transform3D(basis, p))
+			total += 1
+	# Coarser than roadside streaming. Keep ridge silhouettes beyond the last
+	# 250 m region, with whole-block frustum culling and no shadow pass.
+	for key: Vector2i in blocks:
+		var group: Array[Transform3D] = blocks[key]
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = true
+		mm.mesh = mesh
+		mm.instance_count = group.size()
+		for i in group.size():
+			mm.set_instance_transform(i, group[i])
+			var value := rng.randf_range(0.47, 0.84)
+			mm.set_instance_color(i, Color(value * rng.randf_range(0.78, 1.06), value, value * 0.95))
+		var node := MultiMeshInstance3D.new()
+		node.name = "HillCanopy_%d_%d" % [key.x, key.y]
+		node.multimesh = mm
+		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		node.visibility_range_end = 2100.0 if low_cost else 2900.0
+		_static_root.add_child(node)
+	_stats["groves"] = total
+
+
 func _scatter_mountain_and_park_regions() -> void:
+	var faces := _world.get_planting_faces()
+	if faces.is_empty():
+		return
+	var ground := TriangleMesh.new()
+	ground.create_from_faces(faces)
+	_build_hill_canopy(faces)
+	faces.clear()
 	var scale_mult := 0.65 if _quality == "low" else (1.25 if _quality == "high" else 1.0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 20261226
@@ -746,9 +876,10 @@ func _scatter_mountain_and_park_regions() -> void:
 			while x_cur <= x1:
 				var px := x_cur + rng.randf_range(-step * 0.45, step * 0.45)
 				var pz := z_cur + rng.randf_range(-step * 0.45, step * 0.45)
-				var ty := _world.sample_terrain_y(px, pz)
+				var surface := _plant_surface(ground, px, pz)
+				var ty := surface.x
 				if ty >= min_y and not is_point_blocked(px, pz, excl_bits):
-					var ny := _sample_terrain_ny(px, pz)
+					var ny := surface.y
 					var n_outcrop := sin(px * 0.017) * cos(pz * 0.019) + 0.5 * sin((px + pz) * 0.031)
 					if (ny >= 0.58 and ny < 0.90) or n_outcrop > 0.58:
 						rock_cands.append(Vector4(px, pz, ty, ny))
@@ -790,7 +921,7 @@ func _scatter_mountain_and_park_regions() -> void:
 			if z_rocks < max_rocks and rng.randf() < 0.42:
 				var cx2 := px + rng.randf_range(-9.0, 9.0)
 				var cz2 := pz + rng.randf_range(-9.0, 9.0)
-				var ty2 := _world.sample_terrain_y(cx2, cz2)
+				var ty2 := _plant_surface(ground, cx2, cz2).x
 				if ty2 >= min_y and not is_point_blocked(cx2, cz2, excl_bits):
 					if not is_point_blocked(cx2, cz2, BIT_TUNNEL_ZONE) or is_safe_from_tunnels(cx2, cz2, ty2, 2.6, 0.6):
 						var s2 := rng.randf_range(0.8, 1.75)
@@ -812,17 +943,17 @@ func _scatter_mountain_and_park_regions() -> void:
 			var rad := 3.2
 			var h_est := 14.0
 			var is_bush := false
-			# Favor lightweight pine (198 tris) & bush (14 tris) on distant skyline ridges to keep WebGL2 tris low!
+			# Reserve tall pines for occasional breaks in the lower evergreen canopy.
 			if big_skyline:
-				if roll < 0.56:
+				if roll < 0.29:
 					mid = "tree_pine_chn"
-					sc = rng.randf_range(1.15, 1.85)
+					sc = rng.randf_range(0.78, 1.18)
 					sink = 0.30 * sc
 					rad = 3.8 * sc * 0.52
 					h_est = 16.8 * sc
 				elif roll < 0.84:
 					mid = "tree_evergreen"
-					sc = rng.randf_range(2.2, 3.6)
+					sc = rng.randf_range(1.54, 2.55)
 					sink = 0.28 * sc
 					rad = 2.6 * sc * 0.55
 					h_est = 6.5 * sc
@@ -833,15 +964,15 @@ func _scatter_mountain_and_park_regions() -> void:
 					sink = 0.18 * sc
 					rad = 1.6 * sc
 					h_est = 3.4 * sc
-			elif roll < 0.42:
+			elif roll < 0.16:
 				mid = "tree_pine_chn"
-				sc = rng.randf_range(0.85, 1.45)
+				sc = rng.randf_range(0.67, 1.04)
 				sink = 0.30 * sc
 				rad = 3.8 * sc * 0.52
 				h_est = 16.8 * sc
 			elif roll < 0.78:
 				mid = "tree_evergreen"
-				sc = rng.randf_range(1.85, 3.15)
+				sc = rng.randf_range(1.24, 2.31)
 				sink = 0.26 * sc
 				rad = 2.6 * sc * 0.55
 				h_est = 6.5 * sc
@@ -905,8 +1036,9 @@ func _scatter_mountain_and_park_regions() -> void:
 				continue
 			if is_point_blocked(px, pz, excl_bits):
 				continue
-			var ty := _world.sample_terrain_y(px, pz)
-			if ty < 0.8 or _sample_terrain_ny(px, pz) < 0.85:
+			var surface := _plant_surface(ground, px, pz)
+			var ty := surface.x
+			if ty < 0.8 or surface.y < 0.85:
 				continue
 			if is_point_blocked(px, pz, BIT_TUNNEL_ZONE) and not is_safe_from_tunnels(px, pz, ty, 3.0, 0.25):
 				continue
@@ -1395,9 +1527,11 @@ func _instantiate_region(rk: Vector2i) -> void:
 		var entry: Dictionary = bucket[mid]
 		var vis_end := VIS_END_FAR if (mid == "tree_pine_chn" or mid == "rock_mountain_big" or mid == "tree_evergreen") else VIS_END_NEAR
 		if _track != null and _track.is_stage_track:
-			if mid.begins_with("bush_") or mid.begins_with("plant_") or mid in ["flowerbed", "park_bench", "bamboo_clump"]:
+			if mid.begins_with("bush_") or mid.begins_with("plant_") or mid in ["flowerbed", "park_bench"]:
 				vis_end = 240.0 if _quality == "low" or OS.has_feature("web") else 350.0
-		_emit_proto_multimesh(node, mid, mid, entry["xforms"], entry["colors"], vis_end, false)
+		# Use the existing short-range sun cascade for trunks and crowns on desktop.
+		var shadow := mid.begins_with("tree_") and _quality != "low" and not OS.has_feature("web")
+		_emit_proto_multimesh(node, mid, mid, entry["xforms"], entry["colors"], vis_end, shadow)
 	if _world.stage_scenery != null:
 		_world.stage_scenery.build_region(rk, node)
 	_region_root.add_child(node)
@@ -1420,6 +1554,7 @@ func _emit_proto_multimesh(
 	if xforms.is_empty() or not _proto_parts.has(mid):
 		return
 	var use_col := (colors.size() == xforms.size()) and _uses_instance_color(mid)
+	var palette := Color(0.56, 0.60, 0.55) if mid.begins_with("bush_") else Color.WHITE
 	var parts: Array = _proto_parts[mid]
 	for pi in range(parts.size()):
 		var p: Dictionary = parts[pi]
@@ -1436,7 +1571,7 @@ func _emit_proto_multimesh(
 			var xf := xforms[i] * part_xf
 			mm.set_instance_transform(i, xf)
 			if use_col:
-				mm.set_instance_color(i, colors[i])
+				mm.set_instance_color(i, colors[i] * palette)
 			var pt := xf.origin
 			if not has_aabb:
 				c_aabb = AABB(pt, Vector3.ZERO)

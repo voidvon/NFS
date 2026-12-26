@@ -164,6 +164,12 @@ func _emit_prop_multimesh(
 		mmi.name = "%s_p%d" % [node_name, pi]
 		mmi.multimesh = mm
 		mmi.material_override = p["mat"] as Material
+		if is_stage_track and pid == "streetlamp_modern" and p["mat"] is StandardMaterial3D:
+			var lamp := ShaderMaterial.new()
+			lamp.shader = preload("res://shaders/stage_lamp.gdshader")
+			lamp.set_shader_parameter("atlas", p["mat"].albedo_texture)
+			_mats["streetlamp"] = lamp
+			mmi.material_override = lamp
 		mmi.cast_shadow = (
 			GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 			if cast_shadow
@@ -558,9 +564,26 @@ func _make_mat(
 
 
 func _init_materials() -> void:
-	_mats["asphalt"] = _make_mat("road_asphalt_express.png", Color(0.95, 0.96, 0.98), 0.88, 0.02)
-	(_mats["asphalt"] as StandardMaterial3D).metallic_specular = 0.28
-	_mats["curb"] = _make_mat("sidewalk_a.png", Color(0.92, 0.93, 0.95), 0.88, 0.03)
+	if is_stage_track:
+		var asphalt := ShaderMaterial.new()
+		asphalt.shader = preload("res://shaders/stage_asphalt.gdshader")
+		asphalt.set_shader_parameter("aggregate", _load_tex("road_asphalt_coastal.png"))
+		asphalt.set_shader_parameter("wear", _load_tex("road_asphalt_basic.png"))
+		asphalt.set_shader_parameter("half_width", road_half_width)
+		_mats["asphalt"] = asphalt
+		var barrier := ShaderMaterial.new()
+		barrier.shader = preload("res://shaders/stage_barrier.gdshader")
+		barrier.set_shader_parameter("concrete", _load_tex("bridge_concrete.png"))
+		_mats["guardrail"] = barrier
+		# Square paving texels across the 1.4 m shoulder.
+		_mats["curb"] = _make_mat(
+			"sidewalk_a.png", Color(0.93, 0.90, 0.86), 0.93, 0.0, false, Vector3(0.5, 2.98, 1.0)
+		)
+	else:
+		_mats["asphalt"] = _make_mat("road_asphalt_express.png", Color(0.95, 0.96, 0.98), 0.88, 0.02)
+		(_mats["asphalt"] as StandardMaterial3D).metallic_specular = 0.28
+		_mats["curb"] = _make_mat("sidewalk_a.png", Color(0.92, 0.93, 0.95), 0.88, 0.03)
+		_mats["guardrail"] = _make_mat("fence_concrete.png", Color(0.95, 0.96, 0.98), 0.65, 0.18)
 	_mats["concrete"] = _make_mat(
 		"bridge_concrete.png",
 		Color(0.94, 0.95, 0.94),
@@ -608,7 +631,6 @@ func _init_materials() -> void:
 		Vector3(0.06, 0.06, 0.06),
 		true
 	)
-	_mats["guardrail"] = _make_mat("fence_concrete.png", Color(0.95, 0.96, 0.98), 0.65, 0.18, false)
 
 	var light_mat := StandardMaterial3D.new()
 	light_mat.albedo_color = Color(1.0, 0.94, 0.78, 1.0)
@@ -684,10 +706,11 @@ func _build_road_curbs_and_colliders() -> void:
 		var rb := Vector3(float(b["rx"]), 0.0, float(b["rz"]))
 		var sa := float(a["s"])
 		var sb := float(b["s"])
-		var u0 := sa * 0.045
-		var u1 := sb * 0.045
+		# Stage materials use metres along the road. The ring road uses a printed lane atlas.
+		var u0 := sa if is_stage_track else sa * 0.045
+		var u1 := sb if is_stage_track else sb * 0.045
 
-		# Main asphalt deck (UV swapped so lane dashes run straight down the center)
+		# U follows the centreline, V spans the full width from left to right.
 		var r0 := pa - ra * road_half_width
 		var r1 := pa + ra * road_half_width
 		var r2 := pb + rb * road_half_width
@@ -1599,9 +1622,8 @@ func _build_streetlamps() -> void:
 			if use_a8_lamp:
 				# streetlamp_modern.glb arms span +-Z; b_perp aligns +-Z across the road
 				lamp_xforms.append(Transform3D(b_perp.scaled(Vector3.ONE * 0.92), base))
-				# Additive A8 anamorphic flares centered right inside both hanging streetlamp lanterns
-				var h_in := base - r * (side * 1.54) + Vector3(0.0, 7.05, 0.0)
-				var h_out := base + r * (side * 1.54) + Vector3(0.0, 7.05, 0.0)
+				var h_in := base - r * (side * 1.475) + Vector3(0.0, 7.18, 0.0)
+				var h_out := base + r * (side * 1.475) + Vector3(0.0, 7.18, 0.0)
 				flare_xforms.append(Transform3D(Basis.IDENTITY, h_in))
 				flare_xforms.append(Transform3D(Basis.IDENTITY, h_out))
 			else:
@@ -1613,6 +1635,11 @@ func _build_streetlamps() -> void:
 			var pool_inward := minf(road_half_width * 0.48, maxf(road_half_width - 2.4, 1.8))
 			var pool_pos := p + r * (side * pool_inward) + Vector3(0.0, 0.065, 0.0)
 			var pool_basis := b_fwd * Basis(Vector3.RIGHT, -PI * 0.5)
+			if is_stage_track:
+				# Keep the pool texture parallel to the asphalt on climbs and descents.
+				var slope := get_sample_pos(mini(i + 1, samples.size() - 1)) - get_sample_pos(maxi(i - 1, 0))
+				if slope.length_squared() > 0.001:
+					pool_basis = Basis.looking_at(slope, Vector3.UP) * Basis(Vector3.RIGHT, -PI * 0.5)
 			pool_xforms.append(Transform3D(pool_basis, pool_pos))
 
 	if use_a8_lamp:
@@ -1654,7 +1681,7 @@ func _build_night_streetlamp_fx(
 		_night_flare_mat = flare_mat
 
 		var fm := QuadMesh.new()
-		fm.size = Vector2(3.9, 1.85)
+		fm.size = Vector2(2.45, 2.1) if is_stage_track else Vector2(3.9, 1.85)
 		fm.material = flare_mat
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -1684,7 +1711,7 @@ func _build_night_streetlamp_fx(
 
 		var pool_sz := clampf(road_half_width * 1.15, 7.2, 15.5)
 		var pm := QuadMesh.new()
-		pm.size = Vector2(pool_sz, pool_sz)
+		pm.size = Vector2(pool_sz, pool_sz * (1.7 if is_stage_track else 1.0))
 		pm.material = pool_mat
 		var pmm := MultiMesh.new()
 		pmm.transform_format = MultiMesh.TRANSFORM_3D
@@ -1717,6 +1744,8 @@ func apply_time_of_day(state: Dictionary) -> void:
 	_is_night_mode = lf >= 0.5
 	var show_fx := lf > 0.02
 
+	if _mats.has("streetlamp"):
+		_mats["streetlamp"].set_shader_parameter("lights", lf)
 	if _night_flare_mm != null and is_instance_valid(_night_flare_mm):
 		_night_flare_mm.visible = show_fx
 	if _night_flare_mat != null:
@@ -1725,10 +1754,13 @@ func apply_time_of_day(state: Dictionary) -> void:
 	if _night_pool_mm != null and is_instance_valid(_night_pool_mm):
 		_night_pool_mm.visible = show_fx
 	if _night_pool_mat != null:
-		_night_pool_mat.albedo_color = Color(0.46 * lf, 0.31 * lf, 0.14 * lf, 1.0)
+		var gain := lf * (0.73 if is_stage_track else 1.0)
+		_night_pool_mat.albedo_color = Color(0.46 * gain, 0.31 * gain, 0.14 * gain, 1.0)
 
-	var asphalt := _mats.get("asphalt") as StandardMaterial3D
-	if asphalt != null:
+	var asphalt := _mats.get("asphalt") as Material
+	if asphalt is ShaderMaterial:
+		asphalt.set_shader_parameter("sheen", sheen)
+	elif asphalt is StandardMaterial3D:
 		asphalt.roughness = lerpf(0.88, 0.48, sheen)
 		asphalt.metallic_specular = lerpf(0.28, 0.64, sheen)
 

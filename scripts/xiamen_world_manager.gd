@@ -42,6 +42,7 @@ var _road_mats: Dictionary = {}
 var _bldg_mats: Dictionary = {}
 var _bldg_shader: Shader
 var _ocean_mat: ShaderMaterial
+var hill_materials: Array[ShaderMaterial] = []
 var _twin_towers_root: Node3D
 var _is_night_mode: bool = false
 var _chunk_root: Node3D
@@ -147,7 +148,7 @@ func build_world() -> void:
 		_scatter = XiamenScatterManager.new()
 		_scatter.name = "XiamenScatterManager"
 		add_child(_scatter)
-	_scatter.initialize(self, _track_builder, "medium")
+	_scatter.initialize(self, _track_builder, GameState.get_scatter_quality())
 	_scatter.build_priority_regions(start_pos)
 
 	if _sky_atmo == null:
@@ -420,24 +421,6 @@ func _make_tiled_mat(
 
 
 func _init_materials() -> void:
-	_materials["grass_island"] = _make_tiled_mat(
-		"ground_grass_coastal.png",
-		Color(0.95, 1.0, 0.92),
-		0.94,
-		0.0,
-		Vector3(0.035, 0.035, 0.035),
-		true,
-		true
-	)
-	_materials["grass_hill"] = _make_tiled_mat(
-		"ground_grass_hill.png",
-		Color(0.90, 0.98, 0.84),
-		0.95,
-		0.0,
-		Vector3(0.02, 0.02, 0.02),
-		true,
-		true
-	)
 	_materials["grass_park"] = _make_tiled_mat(
 		"ground_grass_park.png",
 		Color(0.94, 1.0, 0.88),
@@ -663,25 +646,20 @@ func _init_materials() -> void:
 		"roof_terracotta_tiles.png", "", Color(1.0, 0.94, 0.90), 0.76, 0.76, 0.03, 0.03, true
 	)
 
-	# Assign per-facade night window emission weights (zero on structural roofs/stone/concrete/stucco)
-	var emit_weights := {
-		"modern_light": 0.95,
-		"modern_glass": 1.05,
-		"modern_03": 0.82,
-		"modern_04": 1.00,
-		"modern_05": 0.95,
-		"modern_06": 1.05,
-		"glass_teal": 0.90,
-		"brick_warm": 0.88,
+	# Atlas columns, rows and night intensity. Leave stone and roofs unlit.
+	var window_tiles := {
+		"modern_light": Vector3(3, 2, 0.95),
+		"modern_glass": Vector3(4, 4, 1.05),
+		"modern_03": Vector3(3, 3, 0.82),
+		"modern_04": Vector3(3, 4, 1.00),
+		"modern_05": Vector3(7, 4, 0.95),
+		"modern_06": Vector3(4, 2, 1.05),
+		"glass_teal": Vector3(3, 3, 0.90),
+		"brick_warm": Vector3(3, 2, 0.88),
 	}
-	for k_var in emit_weights.keys():
-		var k: String = str(k_var)
-		var bm := _bldg_mats.get(k) as ShaderMaterial
-		if bm != null:
-			bm.set_shader_parameter("night_window_emit", float(emit_weights[k]))
-	var air_g := _materials.get("airport_glass") as ShaderMaterial
-	if air_g != null:
-		air_g.set_shader_parameter("night_window_emit", 1.50)
+	for key in window_tiles:
+		_bldg_mats[key].set_shader_parameter("window_tile", window_tiles[key])
+	_materials["airport_glass"].set_shader_parameter("window_tile", Vector3(3, 4, 1.5))
 
 
 func _build_ocean() -> void:
@@ -858,16 +836,18 @@ func _build_island_shell() -> void:
 	var terrain_shader := load(terrain_shader_path) as Shader
 	var tmat := ShaderMaterial.new()
 	tmat.shader = terrain_shader
+	hill_materials.append(tmat)
 	tmat.set_shader_parameter("mobile_low_cost", is_mobile)
-	tmat.set_shader_parameter("tex_coastal", _load_tex("ground_grass_coastal.png"))
-	tmat.set_shader_parameter("tex_hill", _load_tex("ground_grass_hill.png"))
+	tmat.set_shader_parameter("tex_coastal", _load_hq_tex("ground_grass_deep.png"))
+	tmat.set_shader_parameter("tex_hill", _load_hq_tex("ground_grass_soil.png"))
+	tmat.set_shader_parameter("tex_canopy", _load_hq_tex("forest_canopy_aerial.png"))
 	tmat.set_shader_parameter("tex_park", _load_tex("ground_grass_park.png"))
 	tmat.set_shader_parameter("tex_sand", _load_tex("ground_sand.png"))
 	var rock_tex := _load_hq_tex("rock_granite_wall_a.png")
 	if rock_tex != null:
 		tmat.set_shader_parameter("use_tex_rock", true)
 		tmat.set_shader_parameter("tex_rock", rock_tex)
-		tmat.set_shader_parameter("tile_rock", 0.032)
+		tmat.set_shader_parameter("tile_rock", 0.081)
 		tmat.set_shader_parameter("rock_tint", Color(0.92, 0.88, 0.82))
 		tmat.set_shader_parameter("rock_tint_strength", 0.30)
 
@@ -899,6 +879,19 @@ func _build_island_shell() -> void:
 		var col := CollisionShape3D.new()
 		col.shape = tmesh.create_trimesh_shape()
 		body.add_child(col)
+
+
+# The coarse heightmap predates the mountain relief and road cuts. Reuse the
+# collider triangles while planting so the forest follows the rendered slopes.
+func get_planting_faces() -> PackedVector3Array:
+	var faces := PackedVector3Array()
+	var body := get_node_or_null("IslandGroundCollider")
+	if body != null:
+		for tile: CollisionShape3D in body.get_children():
+			var shape := tile.shape as ConcavePolygonShape3D
+			if shape:
+				faces.append_array(shape.get_faces())
+	return faces
 
 
 func _load_terrain_tiles(tmat: Material) -> Array[ArrayMesh]:
@@ -1331,6 +1324,11 @@ func apply_time_of_day(state: Dictionary) -> void:
 	_is_night_mode = nf >= 0.5
 	if stage_scenery != null:
 		stage_scenery.material.set_shader_parameter("night", nf)
+
+	var mist: Color = state.get("fog_color", Color(0.74, 0.87, 0.96))
+	mist.a = float(state.get("fog_density", 0.00058))
+	for hill in hill_materials:
+		hill.set_shader_parameter("valley_mist", mist)
 
 	for bm_var in _bldg_mats.values():
 		var bm := bm_var as ShaderMaterial
@@ -1967,13 +1965,15 @@ func _facade_uv_meters(mat_key: String) -> Vector2:
 		"modern_light", "brick_warm":
 			return Vector2(9.2, 6.8)  # 2 window rows -> 3.4m/floor
 		"modern_03":
-			return Vector2(10.0, 7.0)  # 2 window rows
+			return Vector2(9.0, 9.9)  # 3 window rows
 		"modern_04":
 			return Vector2(9.6, 13.0)  # 4 window rows
 		"modern_05":
 			return Vector2(9.6, 12.8)  # 4 window rows
 		"modern_06":
 			return Vector2(9.2, 6.8)
+		"modern_glass":
+			return Vector2(9.2, 13.2)
 		"glass_teal":
 			return Vector2(10.0, 10.2)  # 3 window rows
 		"heritage_brick":

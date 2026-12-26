@@ -389,3 +389,13 @@ static func get_tod_accent_color(mode: String) -> Color:
 			return Color(0.486, 0.424, 0.965, 1.0)
 		_:
 			return COLOR_CYAN
+
+
+static func get_graphics_quality_accent_color(quality: String) -> Color:
+	match quality:
+		"low":
+			return Color(0.32, 0.84, 0.56, 1.0)
+		"high":
+			return Color(0.96, 0.62, 0.22, 1.0)
+		_:
+			return COLOR_CYAN

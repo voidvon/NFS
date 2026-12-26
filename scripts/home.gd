@@ -28,8 +28,7 @@ var _bar_values: Dictionary = {
 var _settings_overlay: SettingsOverlay
 var _lobby_ui_tween: Tween = null
 
-@onready var _viewport: SubViewport = $BackgroundViewport/SubViewport
-@onready var _bg_container: SubViewportContainer = $BackgroundViewport
+@onready var _bg_container: Control = $BackgroundViewport
 @onready var _left_column: Control = $UI/LeftColumn
 @onready var _top_right_row: Control = $UI/TopRightRow
 @onready var _car_name_label: Label = $UI/TopRightRow/CarSpecCard/VBox/CarNameLabel
@@ -46,8 +45,7 @@ var _lobby_ui_tween: Tween = null
 
 
 func _ready() -> void:
-	if OS.has_feature("android") or OS.has_feature("ios"):
-		GameState.apply_mobile_viewport_scale(_viewport)
+	GameState.apply_graphics_settings_to_viewport(get_viewport(), true)
 
 	_stage = ShowroomStage.new()
 	_stage.default_yaw_deg = -128.0
@@ -56,7 +54,7 @@ func _ready() -> void:
 	_stage.screen_shift_right = -0.88
 	_stage.auto_rotate = false
 	_stage.subtle_camera_drift = true
-	_viewport.add_child(_stage)
+	add_child(_stage)
 
 	_bg_container.gui_input.connect(_stage.handle_input)
 	_race_btn.pressed.connect(

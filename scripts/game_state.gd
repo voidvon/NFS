@@ -19,9 +19,18 @@ const TIME_MODE_ORDER: Array[String] = [
 	TIME_MODE_SUNSET,
 	TIME_MODE_NIGHT,
 ]
+const GRAPHICS_QUALITY_LOW: String = "low"
+const GRAPHICS_QUALITY_MEDIUM: String = "medium"
+const GRAPHICS_QUALITY_HIGH: String = "high"
+const GRAPHICS_QUALITY_ORDER: Array[String] = [
+	GRAPHICS_QUALITY_LOW,
+	GRAPHICS_QUALITY_MEDIUM,
+	GRAPHICS_QUALITY_HIGH,
+]
 
 signal mobile_controls_changed
 signal time_of_day_changed(mode: String)
+signal graphics_quality_changed(quality: String)
 
 const SCENE_HOME: String = "res://scenes/home.tscn"
 const SCENE_GARAGE: String = "res://scenes/garage.tscn"
@@ -46,7 +55,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"time_mode": "fixed",
 		"time_hours": 10.5,
 		"is_circuit": false,
-		"bg_texture": "",
+		"bg_texture": "res://assets/ui/race_select/bg_stage_01.jpg",
 		"thumb_texture": "res://assets/ui/race_select/thumb_stage_01.svg",
 	},
 	{
@@ -63,7 +72,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"time_mode": "fixed",
 		"time_hours": 14.5,
 		"is_circuit": false,
-		"bg_texture": "",
+		"bg_texture": "res://assets/ui/race_select/bg_stage_02.jpg",
 		"thumb_texture": "res://assets/ui/race_select/thumb_stage_02.svg",
 	},
 	{
@@ -80,7 +89,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"time_mode": "fixed",
 		"time_hours": 15.5,
 		"is_circuit": false,
-		"bg_texture": "",
+		"bg_texture": "res://assets/ui/race_select/bg_stage_03.jpg",
 		"thumb_texture": "res://assets/ui/race_select/thumb_stage_03.svg",
 	},
 	{
@@ -97,7 +106,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"time_mode": "fixed",
 		"time_hours": 17.80,
 		"is_circuit": false,
-		"bg_texture": "",
+		"bg_texture": "res://assets/ui/race_select/bg_stage_04.jpg",
 		"thumb_texture": "res://assets/ui/race_select/thumb_stage_04.svg",
 	},
 	{
@@ -114,7 +123,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"time_mode": "fixed",
 		"time_hours": 18.25,
 		"is_circuit": false,
-		"bg_texture": "",
+		"bg_texture": "res://assets/ui/race_select/bg_stage_05.jpg",
 		"thumb_texture": "res://assets/ui/race_select/thumb_stage_05.svg",
 	},
 	{
@@ -131,7 +140,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"time_mode": "fixed",
 		"time_hours": 22.5,
 		"is_circuit": false,
-		"bg_texture": "",
+		"bg_texture": "res://assets/ui/race_select/bg_stage_06.jpg",
 		"thumb_texture": "res://assets/ui/race_select/thumb_stage_06.svg",
 	},
 	{
@@ -148,7 +157,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"time_mode": "fixed",
 		"time_hours": 0.5,
 		"is_circuit": false,
-		"bg_texture": "",
+		"bg_texture": "res://assets/ui/race_select/bg_stage_07.jpg",
 		"thumb_texture": "res://assets/ui/race_select/thumb_stage_07.svg",
 	},
 	{
@@ -165,7 +174,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"time_mode": "dynamic",
 		"time_hours": 17.55,
 		"is_circuit": true,
-		"bg_texture": "",
+		"bg_texture": "res://assets/ui/race_select/bg_stage_08.jpg",
 		"thumb_texture": "res://assets/ui/race_select/thumb_stage_08.svg",
 	},
 ]
@@ -276,6 +285,8 @@ var mobile_control_mode: String = CONTROL_MODE_BUTTONS
 var tilt_sensitivity: float = 1.0
 var tilt_zero_offset_deg: float = 0.0
 var show_fps_overlay: bool = false
+var graphics_quality: String = GRAPHICS_QUALITY_MEDIUM
+var _active_is_showroom: bool = false
 var _cars: Array[Dictionary] = []
 var _handling_data: Dictionary = {}
 var _nfs17_data: Dictionary = {}
@@ -293,12 +304,16 @@ var _fps_last_scene_name: String = ""
 
 func _ready() -> void:
 	mobile_control_mode = CONTROL_MODE_TILT if is_mobile_platform() else CONTROL_MODE_BUTTONS
+	graphics_quality = _get_default_graphics_quality()
 	_load_user_settings()
 	if is_mobile_platform():
 		# Cap at 60 FPS on mobile to avoid menu/showroom thermal throttling before racing.
 		Engine.max_fps = 60
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
-		call_deferred("apply_mobile_viewport_scale", get_viewport())
+	var root_vp := get_viewport()
+	if root_vp != null and not root_vp.size_changed.is_connected(_on_root_viewport_resized):
+		root_vp.size_changed.connect(_on_root_viewport_resized)
+	call_deferred("apply_graphics_settings_to_viewport", root_vp, false)
 	_register_driving_actions()
 	_load_handling_data()
 	_discover_cars()
@@ -336,16 +351,22 @@ func _process(delta: float) -> void:
 	if _fps_sub_label != null:
 		var vp := get_viewport()
 		var scale_3d := vp.scaling_3d_scale if vp != null else 1.0
-		var msaa_txt := "MSAA关"
+		var aa_parts: Array[String] = []
 		if vp != null:
 			match vp.msaa_3d:
 				Viewport.MSAA_2X:
-					msaa_txt = "MSAA2x"
+					aa_parts.append("2xMSAA")
 				Viewport.MSAA_4X:
-					msaa_txt = "MSAA4x"
+					aa_parts.append("4xMSAA")
 				Viewport.MSAA_8X:
-					msaa_txt = "MSAA8x"
-		_fps_sub_label.text = "峰值 %.0fms · %.0f%% · %s" % [peak_ms, scale_3d * 100.0, msaa_txt]
+					aa_parts.append("8xMSAA")
+			if vp.screen_space_aa == Viewport.SCREEN_SPACE_AA_FXAA:
+				aa_parts.append("FXAA")
+		var aa_txt := "+".join(aa_parts) if not aa_parts.is_empty() else "无AA"
+		_fps_sub_label.text = (
+			"峰值 %.0fms · %s %.0f%% · %s"
+			% [peak_ms, get_graphics_quality_label(), scale_3d * 100.0, aa_txt]
+		)
 
 
 func set_fps_overlay_visible(on: bool) -> void:
@@ -435,7 +456,12 @@ func _update_fps_overlay_dock() -> void:
 
 
 func is_mobile_platform() -> bool:
-	return OS.has_feature("android") or OS.has_feature("ios")
+	return (
+		OS.has_feature("android")
+		or OS.has_feature("ios")
+		or OS.has_feature("web_android")
+		or OS.has_feature("web_ios")
+	)
 
 
 func set_mobile_control_mode(mode: String) -> void:
@@ -550,6 +576,10 @@ func _load_user_settings() -> void:
 	show_fps_overlay = bool(cfg.get_value("display", "show_fps_overlay", false))
 	var loaded_tod := str(cfg.get_value("display", "time_of_day", TIME_MODE_DYNAMIC))
 	time_of_day = _normalize_time_mode(loaded_tod)
+	var loaded_q := str(
+		cfg.get_value("display", "graphics_quality", _get_default_graphics_quality())
+	)
+	graphics_quality = _normalize_graphics_quality(loaded_q)
 
 
 func _save_user_settings() -> void:
@@ -560,21 +590,253 @@ func _save_user_settings() -> void:
 	cfg.set_value("controls", "tilt_zero_offset_deg", tilt_zero_offset_deg)
 	cfg.set_value("display", "show_fps_overlay", show_fps_overlay)
 	cfg.set_value("display", "time_of_day", time_of_day)
+	cfg.set_value("display", "graphics_quality", graphics_quality)
 	cfg.save(SETTINGS_PATH)
 
 
-## Caps mobile 3D render short edge cleanly (~720p) while leaving desktop untouched.
-func apply_mobile_viewport_scale(vp: Viewport) -> void:
-	if vp == null or not (OS.has_feature("android") or OS.has_feature("ios")):
+func _get_default_graphics_quality() -> String:
+	if is_mobile_platform() or OS.has_feature("web"):
+		return GRAPHICS_QUALITY_MEDIUM
+	return GRAPHICS_QUALITY_HIGH
+
+
+func _normalize_graphics_quality(q: String) -> String:
+	if q in GRAPHICS_QUALITY_ORDER:
+		return q
+	return _get_default_graphics_quality()
+
+
+func get_graphics_quality_label(q: String = "") -> String:
+	var norm := graphics_quality if q.is_empty() else _normalize_graphics_quality(q)
+	match norm:
+		GRAPHICS_QUALITY_LOW:
+			return "流畅"
+		GRAPHICS_QUALITY_HIGH:
+			return "高清"
+		_:
+			return "均衡"
+
+
+func get_graphics_quality_summary(q: String = "") -> String:
+	var norm := graphics_quality if q.is_empty() else _normalize_graphics_quality(q)
+	if is_mobile_platform():
+		match norm:
+			GRAPHICS_QUALITY_LOW:
+				return "性能优先 · 720p + FXAA 抗锯齿"
+			GRAPHICS_QUALITY_HIGH:
+				return "超清细节 · 原生高分 + 4x MSAA"
+			_:
+				return "推荐清晰 · 960p + 2x MSAA + FXAA"
+	match norm:
+		GRAPHICS_QUALITY_LOW:
+			return "性能优先 · 80% 分辨率 + FXAA"
+		GRAPHICS_QUALITY_HIGH:
+			return "满血画质 · 100% 原生 + 4x MSAA"
+		_:
+			return "清晰流畅 · 90% + 2x MSAA + FXAA"
+
+
+func set_graphics_quality(q: String) -> void:
+	var norm := _normalize_graphics_quality(q)
+	if graphics_quality == norm:
 		return
-	var sz := Vector2i(vp.get_visible_rect().size)
-	var short_edge := mini(sz.x, sz.y)
-	var target_scale := 0.75
-	if short_edge > 720:
-		target_scale = clampf(720.0 / float(short_edge), 0.50, 0.75)
-	vp.scaling_3d_scale = target_scale
-	vp.msaa_3d = Viewport.MSAA_DISABLED
-	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+	graphics_quality = norm
+	_save_user_settings()
+	apply_graphics_settings_to_viewport(get_viewport(), _active_is_showroom)
+	graphics_quality_changed.emit(graphics_quality)
+	mobile_controls_changed.emit()
+
+
+func cycle_graphics_quality() -> String:
+	var idx := GRAPHICS_QUALITY_ORDER.find(graphics_quality)
+	var next_q := GRAPHICS_QUALITY_ORDER[(idx + 1) % GRAPHICS_QUALITY_ORDER.size()]
+	set_graphics_quality(next_q)
+	return graphics_quality
+
+
+func get_scatter_quality(q: String = "") -> String:
+	var norm := graphics_quality if q.is_empty() else _normalize_graphics_quality(q)
+	if norm == GRAPHICS_QUALITY_LOW:
+		return "low"
+	if is_mobile_platform():
+		# Keep Balanced fast on mobile while granting medium foliage/tree shadows on High.
+		return "medium" if norm == GRAPHICS_QUALITY_HIGH else "low"
+	return "medium"
+
+
+func _get_viewport_physical_size(vp: Viewport) -> Vector2i:
+	if vp == get_viewport():
+		var win_sz := DisplayServer.window_get_size()
+		if win_sz.x > 64 and win_sz.y > 64:
+			return win_sz
+	if vp is SubViewport:
+		var sv_sz := (vp as SubViewport).size
+		if sv_sz.x > 0 and sv_sz.y > 0:
+			return sv_sz
+	var rect_sz := Vector2i(vp.get_visible_rect().size)
+	if rect_sz.x > 0 and rect_sz.y > 0:
+		return rect_sz
+	return Vector2i(1360, 760)
+
+
+func _compute_mobile_3d_scale(short_edge: int, target_short_edge: float, min_s: float, max_s: float) -> float:
+	if short_edge <= 0:
+		return max_s
+	if float(short_edge) <= target_short_edge:
+		return max_s
+	return clampf(target_short_edge / float(short_edge), min_s, max_s)
+
+
+func get_graphics_profile(is_showroom: bool = false, q: String = "") -> Dictionary:
+	var norm := graphics_quality if q.is_empty() else _normalize_graphics_quality(q)
+	var is_mobile := is_mobile_platform()
+	var is_web := OS.has_feature("web")
+
+	if is_mobile:
+		match norm:
+			GRAPHICS_QUALITY_LOW:
+				return {
+					"quality": norm,
+					"target_short_edge": 900.0 if is_showroom else 720.0,
+					"min_scale": 0.78 if is_showroom else 0.62,
+					"max_scale": 0.92 if is_showroom else 0.80,
+					"msaa_3d": Viewport.MSAA_2X if is_showroom else Viewport.MSAA_DISABLED,
+					"screen_space_aa": Viewport.SCREEN_SPACE_AA_FXAA,
+					"anisotropy": Viewport.ANISOTROPY_4X,
+					"debanding": false,
+					"shadow_size": 1024,
+					"soft_shadow_quality": RenderingServer.SHADOW_QUALITY_SOFT_LOW,
+					"shadow_mode": DirectionalLight3D.SHADOW_ORTHOGONAL,
+					"shadow_max_distance": 65.0,
+					"camera_far": 820.0,
+					"showroom_glow": false,
+				}
+			GRAPHICS_QUALITY_HIGH:
+				return {
+					"quality": norm,
+					"target_short_edge": 1440.0 if is_showroom else 1220.0,
+					"min_scale": 0.95 if is_showroom else 0.90,
+					"max_scale": 1.0,
+					"msaa_3d": Viewport.MSAA_4X,
+					"screen_space_aa": Viewport.SCREEN_SPACE_AA_FXAA,
+					"anisotropy": Viewport.ANISOTROPY_16X,
+					"debanding": true,
+					"shadow_size": 2048,
+					"soft_shadow_quality": RenderingServer.SHADOW_QUALITY_SOFT_HIGH,
+					"shadow_mode": DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS,
+					"shadow_max_distance": 145.0,
+					"camera_far": 1350.0,
+					"showroom_glow": true,
+				}
+			_:
+				# Balanced (Mobile default): crisp anti-aliased visuals without hurting 60 FPS target.
+				return {
+					"quality": norm,
+					"target_short_edge": 1080.0 if is_showroom else 960.0,
+					"min_scale": 0.90 if is_showroom else 0.80,
+					"max_scale": 1.0 if is_showroom else 0.95,
+					"msaa_3d": Viewport.MSAA_4X if is_showroom else Viewport.MSAA_2X,
+					"screen_space_aa": Viewport.SCREEN_SPACE_AA_FXAA,
+					"anisotropy": Viewport.ANISOTROPY_8X,
+					"debanding": true,
+					"shadow_size": 2048,
+					"soft_shadow_quality": RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM,
+					"shadow_mode": DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS,
+					"shadow_max_distance": 105.0,
+					"camera_far": 1050.0,
+					"showroom_glow": true,
+				}
+
+	# Desktop & Desktop Web presets
+	match norm:
+		GRAPHICS_QUALITY_LOW:
+			return {
+				"quality": norm,
+				"fixed_scale": 0.90 if is_showroom else 0.80,
+				"msaa_3d": Viewport.MSAA_2X if is_showroom else Viewport.MSAA_DISABLED,
+				"screen_space_aa": Viewport.SCREEN_SPACE_AA_FXAA,
+				"anisotropy": Viewport.ANISOTROPY_4X,
+				"debanding": false,
+				"shadow_size": 1024,
+				"soft_shadow_quality": RenderingServer.SHADOW_QUALITY_SOFT_LOW,
+				"shadow_mode": DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS,
+				"shadow_max_distance": 100.0,
+				"camera_far": 1150.0,
+				"showroom_glow": false,
+			}
+		GRAPHICS_QUALITY_MEDIUM:
+			return {
+				"quality": norm,
+				"fixed_scale": 1.0 if is_showroom else 0.90,
+				"msaa_3d": Viewport.MSAA_4X if is_showroom else Viewport.MSAA_2X,
+				"screen_space_aa": Viewport.SCREEN_SPACE_AA_FXAA,
+				"anisotropy": Viewport.ANISOTROPY_8X,
+				"debanding": true,
+				"shadow_size": 2048,
+				"soft_shadow_quality": RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM,
+				"shadow_mode": DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS,
+				"shadow_max_distance": 130.0,
+				"camera_far": 1350.0,
+				"showroom_glow": true,
+			}
+		_:
+			return {
+				"quality": norm,
+				"fixed_scale": 1.0,
+				"msaa_3d": Viewport.MSAA_2X if is_web and not is_showroom else Viewport.MSAA_4X,
+				"screen_space_aa": Viewport.SCREEN_SPACE_AA_FXAA,
+				"anisotropy": Viewport.ANISOTROPY_16X,
+				"debanding": true,
+				"shadow_size": 2048 if is_web else 4096,
+				"soft_shadow_quality": RenderingServer.SHADOW_QUALITY_SOFT_HIGH,
+				"shadow_mode": DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS,
+				"shadow_max_distance": 150.0,
+				"camera_far": 1450.0,
+				"showroom_glow": true,
+			}
+
+
+func apply_graphics_settings_to_viewport(vp: Viewport = null, is_showroom: bool = false) -> void:
+	var target_vp := vp if vp != null else get_viewport()
+	if target_vp == null:
+		return
+	if target_vp == get_viewport():
+		_active_is_showroom = is_showroom
+
+	var prof := get_graphics_profile(is_showroom)
+	var scale_3d := 1.0
+	if prof.has("fixed_scale"):
+		scale_3d = float(prof["fixed_scale"])
+	else:
+		var phys_sz := _get_viewport_physical_size(target_vp)
+		var short_edge := mini(phys_sz.x, phys_sz.y)
+		scale_3d = _compute_mobile_3d_scale(
+			short_edge,
+			float(prof["target_short_edge"]),
+			float(prof["min_scale"]),
+			float(prof["max_scale"])
+		)
+
+	target_vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	target_vp.scaling_3d_scale = scale_3d
+	target_vp.msaa_3d = int(prof["msaa_3d"]) as Viewport.MSAA
+	target_vp.screen_space_aa = int(prof["screen_space_aa"]) as Viewport.ScreenSpaceAA
+	target_vp.anisotropic_filtering_level = int(prof["anisotropy"]) as Viewport.AnisotropicFiltering
+	target_vp.use_debanding = bool(prof["debanding"])
+
+	RenderingServer.directional_shadow_atlas_set_size(int(prof["shadow_size"]), true)
+	RenderingServer.directional_soft_shadow_filter_set_quality(
+		int(prof["soft_shadow_quality"]) as RenderingServer.ShadowQuality
+	)
+
+
+func _on_root_viewport_resized() -> void:
+	apply_graphics_settings_to_viewport(get_viewport(), _active_is_showroom)
+
+
+## Backwards-compatible wrapper for legacy callers.
+func apply_mobile_viewport_scale(vp: Viewport) -> void:
+	apply_graphics_settings_to_viewport(vp, _active_is_showroom)
 
 
 func _load_handling_data() -> void:

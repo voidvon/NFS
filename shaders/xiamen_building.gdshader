@@ -16,7 +16,7 @@ uniform float ao_strength : hint_range(0.0, 1.0) = 1.0;
 uniform float mask_strength : hint_range(0.0, 1.0) = 1.0;
 uniform vec2 uv_scale = vec2(1.0, 1.0);
 uniform float night_factor : hint_range(0.0, 1.0) = 0.0;
-uniform float night_window_emit : hint_range(0.0, 3.0) = 0.0;
+uniform vec3 window_tile = vec3(0.0);
 
 float hash21(vec2 p) {
 	p = fract(p * vec2(127.1, 311.7));
@@ -29,42 +29,48 @@ void fragment() {
 	vec3 tex_col = texture(albedo_tex, uv).rgb;
 	float g = use_mask ? (texture(mask_tex, uv).r * mask_strength) : 0.0;
 
-	// COLOR.rgb carries per-building linear hue/value tint; COLOR.a carries baked vertical AO.
+	// COLOR.rgb is constant across a building, alpha carries vertical occlusion.
 	float ao = mix(1.0, clamp(COLOR.a, 0.45, 1.0), ao_strength);
-	ALBEDO = tex_col * tint_color.rgb * COLOR.rgb * ao;
-	ROUGHNESS = mix(base_roughness, glass_roughness, g);
-	METALLIC = mix(base_metallic, glass_metallic, g);
-	SPECULAR = mix(base_specular, glass_specular, g);
-
-	// Asphalt 8-style emissive night city windows (zero extra real-time lights, WebGL 2 safe).
-	if (night_factor > 0.005 && night_window_emit > 0.005) {
-		float bldg_seed = dot(floor(COLOR.rgb * 29.0), vec3(13.7, 27.3, 41.1));
-		vec2 cell_uv = use_mask ? (uv * vec2(10.0, 18.0)) : (uv * vec2(14.0, 24.0));
-		vec2 cell_id = floor(cell_uv);
-		vec2 cell_f = fract(cell_uv);
-
-		float win_mask = g;
-		if (!use_mask) {
-			float gx = smoothstep(0.18, 0.28, cell_f.x) * (1.0 - smoothstep(0.72, 0.82, cell_f.x));
-			float gy = smoothstep(0.24, 0.34, cell_f.y) * (1.0 - smoothstep(0.68, 0.78, cell_f.y));
-			float dark_glass = 1.0 - smoothstep(0.38, 0.78, dot(tex_col, vec3(0.3, 0.59, 0.11)));
-			win_mask = gx * gy * mix(0.25, 1.0, dark_glass);
-		} else {
-			win_mask = smoothstep(0.24, 0.62, g);
+	vec3 facade = tex_col * tint_color.rgb * COLOR.rgb * ao;
+	float rough = glass_roughness;
+	if (window_tile.z > 0.0) {
+		// Match window mullions in the source atlas, including the wide first panel
+		// of the two-storey tile and the solid left bay of the four-storey tile.
+		vec2 room = uv * window_tile.xy;
+		float u = fract(uv.x);
+		if (window_tile.x == 3.0 && window_tile.y == 2.0) {
+			room.x = floor(uv.x) * 3.0 + step(0.42, u) + step(0.75, u);
+		} else if (window_tile.x == 7.0) {
+			room.x = floor(uv.x) * 7.0 + max(0.0, (u - 0.155) * 8.33);
 		}
-
-		float h_room = hash21(cell_id + vec2(bldg_seed, bldg_seed * 0.37));
-		float h_floor = hash21(vec2(cell_id.y, bldg_seed * 1.13));
-		float lit_prob = mix(0.18, 0.42, h_floor);
-		float is_lit = step(1.0 - lit_prob, h_room);
-		float h_hue = hash21(cell_id * 1.7 + vec2(7.3, bldg_seed));
-
-		vec3 warm_amber = vec3(1.0, 0.74, 0.38);
-		vec3 warm_ivory = vec3(1.0, 0.88, 0.68);
-		vec3 cool_office = vec3(0.58, 0.80, 1.0);
-		vec3 win_col = mix(warm_amber, warm_ivory, smoothstep(0.15, 0.72, h_hue));
-		win_col = mix(win_col, cool_office, smoothstep(0.76, 0.92, h_hue));
-		float intensity = (0.42 + 0.55 * fract(h_room * 19.7)) * night_window_emit * night_factor;
-		EMISSION = win_col * win_mask * is_lit * intensity * mix(0.65, 1.0, ao);
+		vec2 cell = floor(room);
+		float seed = dot(floor(COLOR.rgb * 48.0), vec3(0.71, 1.37, 2.33));
+		float variation = hash21(cell + vec2(seed, seed * 0.37));
+		float floor_light = hash21(vec2(cell.y, seed));
+		float luminance = dot(tex_col, vec3(0.26, 0.62, 0.12));
+		if (!use_mask) {
+			// The unmasked office tiles have dark glazing and light frames.
+			g = 1.0 - smoothstep(0.045, 0.23, luminance);
+		}
+		float pane = smoothstep(0.18, 0.80, g);
+		float fade = 1.0 - smoothstep(0.23, 0.92, fwidth(uv.y) * window_tile.y);
+		float blind = smoothstep(0.33, 0.39, variation - fract(room.y) * 0.7);
+		rough = max(rough, 0.28 + variation * 0.14);
+		facade *= mix(0.85, 0.73 + 0.38 * variation, pane);
+		facade += vec3(0.071, 0.066, 0.054) * pane * blind * ao * fade;
+		if (night_factor > 0.005) {
+			float occupancy = mix(0.15, 0.39, floor_light);
+			float lit = step(1.0 - occupancy, variation);
+			float hue = hash21(cell * 1.7 + vec2(7.3, seed));
+			vec3 lamp = mix(vec3(1.0, 0.68, 0.32), vec3(1.0, 0.87, 0.64), hue);
+			lamp = mix(lamp, vec3(0.60, 0.79, 1.0), smoothstep(0.75, 0.95, hue));
+			float interior = mix(0.49, 1.0, smoothstep(0.0, 0.48, fract(room.y)));
+			float light = mix(occupancy * 0.52, lit * interior, fade);
+			EMISSION = lamp * pane * light * window_tile.z * night_factor * ao * 0.76;
+		}
 	}
+	ALBEDO = facade;
+	ROUGHNESS = mix(base_roughness, rough, g);
+	METALLIC = mix(base_metallic, glass_metallic, g);
+	SPECULAR = mix(base_specular, glass_specular * 0.72, g);
 }

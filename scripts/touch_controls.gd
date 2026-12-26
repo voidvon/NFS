@@ -207,6 +207,8 @@ func _on_game_state_controls_changed() -> void:
 	_sync_from_game_state()
 	if prev_mode != _control_mode:
 		release_all_inputs()
+		if _car != null and is_instance_valid(_car):
+			_car.analog_steer_direct = _touch_visible and is_tilt_mode()
 		_apply_mode_visibility()
 		_relayout()
 		control_mode_changed.emit(_control_mode)
@@ -265,10 +267,14 @@ func bind_car(car: ArcadeCar) -> void:
 
 func set_touch_visible(on: bool) -> void:
 	if _touch_visible == on:
+		if on and _car != null and is_instance_valid(_car):
+			_car.analog_steer_direct = is_tilt_mode()
 		return
 	_touch_visible = on
 	if not on:
 		release_all_inputs()
+	elif _car != null and is_instance_valid(_car):
+		_car.analog_steer_direct = is_tilt_mode()
 	_apply_visibility_state()
 	visibility_toggled.emit(_touch_visible)
 
@@ -429,7 +435,7 @@ func _build_ui() -> void:
 	_tilt_brake_caption = _make_caption("TiltBrakeCaption", "按住左屏 · 刹车")
 	_nitro_caption = _make_caption("NitroCaption", "氮气 / 上滑")
 	_reverse_label = _make_caption("ReverseCaption", "▲ 按住屏幕上缘倒车 · R")
-	_tilt_hint_label = _make_caption("TiltHintCaption", "倾斜手机转向 · 上滑氮气")
+	_tilt_hint_label = _make_caption("TiltHintCaption", "自动油门 · 倾斜手机转向 · 上滑氮气")
 	_tilt_hint_label.add_theme_color_override("font_color", Color(0.80, 0.92, 1.0, 0.70))
 	_root_canvas.add_child(_brake_caption)
 	_root_canvas.add_child(_tilt_brake_caption)
@@ -556,17 +562,20 @@ func _relayout(override_size: Vector2 = Vector2.ZERO) -> void:
 	_brake_label_pos = Vector2(_brake_center.x - _brake_sz * 0.75, _brake_center.y + _brake_sz * 0.48 + 4.0)
 	_nitro_label_pos = Vector2(_nitro_center.x - _nitro_sz * 0.65, _nitro_center.y + _nitro_sz * 0.54 + 4.0)
 
-	# Top-edge center Reverse strip (clear of TopLeftPanel and TopRightBox).
-	var pill_w := clampf(w * 0.22, 204.0, 276.0)
-	var pill_h := clampf(h * 0.040, 26.0, 32.0)
-	_reverse_pill_rect = Rect2((w - pill_w) * 0.5, 8.0, pill_w, pill_h)
-	# Generous upper-center touch band (allows tapping top edge or upper-center HUD area to reverse).
-	var hit_left := maxf(324.0, w * 0.25)
-	var hit_right := minf(w - 224.0, w * 0.75)
+	# Top-center Reverse strip: sits cleanly below RacingHud's curved nitro bar (~138*hud_s)
+	# while its invisible touch band still spans the entire upper-center edge down through the pill.
+	var hud_s := clampf(minf(w / 1344.0, h / 756.0), 0.55, 2.2)
+	var pill_w := clampf(w * 0.19, 188.0, 248.0)
+	var pill_h := clampf(h * 0.036, 24.0, 30.0)
+	var pill_y := roundf(142.0 * hud_s)
+	_reverse_pill_rect = Rect2((w - pill_w) * 0.5, pill_y, pill_w, pill_h)
+	# Generous upper-center touch band (allows tapping top edge or reverse pill directly).
+	var hit_left := maxf(324.0 * hud_s, w * 0.25)
+	var hit_right := minf(w - 224.0 * hud_s, w * 0.75)
 	if hit_right - hit_left < pill_w:
 		hit_left = (w - pill_w) * 0.5
 		hit_right = hit_left + pill_w
-	var hit_h := clampf(h * 0.175, 92.0, 136.0)
+	var hit_h := maxf(clampf(h * 0.175, 92.0, 136.0), _reverse_pill_rect.end.y + 8.0)
 	_reverse_hit_rect = Rect2(hit_left, 0.0, hit_right - hit_left, hit_h)
 
 	# Bottom-center minimal tilt steering bar (Tilt mode only).

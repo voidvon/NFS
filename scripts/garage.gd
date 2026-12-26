@@ -31,8 +31,7 @@ var _sb_cta_secondary: StyleBoxFlat
 var _sb_cta_secondary_hover: StyleBoxFlat
 var _sb_cta_secondary_pressed: StyleBoxFlat
 
-@onready var _viewport: SubViewport = $BackgroundViewport/SubViewport
-@onready var _bg_container: SubViewportContainer = $BackgroundViewport
+@onready var _bg_container: Control = $BackgroundViewport
 @onready var _back_btn: Button = $UI/TopBar/BackBtn
 @onready var _count_label: Label = $UI/TopBar/HeaderBlock/CountLabel
 @onready var _car_list: HBoxContainer = $UI/BottomStrip/Scroll/CarList
@@ -55,15 +54,14 @@ var _sb_cta_secondary_pressed: StyleBoxFlat
 
 
 func _ready() -> void:
-	if OS.has_feature("android") or OS.has_feature("ios"):
-		GameState.apply_mobile_viewport_scale(_viewport)
+	GameState.apply_graphics_settings_to_viewport(get_viewport(), true)
 	_stage = ShowroomStage.new()
 	_stage.default_yaw_deg = 142.0
 	_stage.default_pitch_deg = 14.0
 	_stage.screen_shift_right = 0.72
 	_stage.auto_rotate = true
 	_stage.auto_rotate_speed_deg = 12.0
-	_viewport.add_child(_stage)
+	add_child(_stage)
 
 	_init_styles()
 	_setup_back_button()

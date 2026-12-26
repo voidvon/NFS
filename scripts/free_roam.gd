@@ -20,6 +20,8 @@ var _tod_update_accum: float = 0.0
 
 
 func _ready() -> void:
+	GameState.apply_graphics_settings_to_viewport(get_viewport(), false)
+	_touch_user_enabled = GameState.is_mobile_platform()
 	if not LoadingOverlay.is_showing():
 		LoadingOverlay.show_loading(
 			"厦门岛自由模式", "正在初始化渲染环境…", 0.08, "提示：按 M 打开全岛地图 · 按 N 切换白天/日落/夜间/动态时间"
@@ -107,6 +109,7 @@ func _ready() -> void:
 	_player_car.name = "PlayerCar"
 	add_child(_player_car)
 	_player_car.setup(car_id, true)
+	_player_car.auto_accelerate = _touch_user_enabled
 	_player_car.set_track_builder(_huandao)
 	_player_car.reset_to_transform(start_xform)
 	_world.update_streaming(start_xform.origin)
@@ -120,7 +123,7 @@ func _ready() -> void:
 
 	_camera = ChaseCamera.new()
 	add_child(_camera)
-	_camera.far = 950.0 if (OS.has_feature("android") or OS.has_feature("ios")) else 1450.0
+	_apply_graphics_quality()
 	_camera.set_target(_player_car)
 
 	_pause_overlay = PauseOverlay.new()
@@ -152,6 +155,8 @@ func _ready() -> void:
 
 	if not GameState.time_of_day_changed.is_connected(_on_time_mode_changed):
 		GameState.time_of_day_changed.connect(_on_time_mode_changed)
+	if not GameState.graphics_quality_changed.is_connected(_on_graphics_quality_changed):
+		GameState.graphics_quality_changed.connect(_on_graphics_quality_changed)
 	_on_time_mode_changed(GameState.time_of_day)
 
 	AudioManager.play_music_mode("drive")
@@ -185,6 +190,19 @@ func _exit_tree() -> void:
 		GameState.mobile_controls_changed.disconnect(_sync_touch_controls)
 	if GameState.time_of_day_changed.is_connected(_on_time_mode_changed):
 		GameState.time_of_day_changed.disconnect(_on_time_mode_changed)
+	if GameState.graphics_quality_changed.is_connected(_on_graphics_quality_changed):
+		GameState.graphics_quality_changed.disconnect(_on_graphics_quality_changed)
+
+
+func _on_graphics_quality_changed(_quality: String) -> void:
+	_apply_graphics_quality()
+
+
+func _apply_graphics_quality() -> void:
+	var prof := GameState.get_graphics_profile(false)
+	XiamenTimeOfDay.apply_graphics_quality(_env_bundle, prof)
+	if _camera != null:
+		_camera.far = float(prof.get("camera_far", 1050.0))
 
 
 func _on_time_mode_changed(_mode: String) -> void:
@@ -216,6 +234,8 @@ func _sync_touch_controls() -> void:
 		and (_full_map_overlay == null or not _full_map_overlay.is_open())
 		and (_pause_overlay == null or not _pause_overlay.is_open())
 	)
+	if _player_car != null and _touch_user_enabled:
+		_player_car.auto_accelerate = true
 	if _touch_controls != null:
 		_touch_controls.set_touch_visible(show_touch)
 
@@ -324,4 +344,6 @@ func _update_hud(delta: float = 0.08) -> void:
 
 func _setup_environment() -> void:
 	_time_hours = GameState.get_active_time_hours()
-	_env_bundle = XiamenTimeOfDay.create_environment_at_hour(self, _time_hours)
+	_env_bundle = XiamenTimeOfDay.create_environment_at_hour(
+		self, _time_hours, GameState.get_graphics_profile(false)
+	)

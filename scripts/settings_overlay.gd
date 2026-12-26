@@ -50,6 +50,11 @@ var _sens_card: PanelContainer
 var _sens_val_label: Label
 var _sens_bar: Control
 
+var _quality_card: Button
+var _quality_sub_label: Label
+var _quality_badge_panel: PanelContainer
+var _quality_badge_label: Label
+
 var _tod_card: Button
 var _tod_badge_panel: PanelContainer
 var _tod_badge_label: Label
@@ -288,6 +293,17 @@ func refresh() -> void:
 	_sens_val_label.text = "%d%%" % int(roundf(GameState.tilt_sensitivity * 100.0))
 	_sens_bar.queue_redraw()
 
+	if _quality_badge_label != null:
+		_quality_badge_label.text = GameState.get_graphics_quality_label()
+		_apply_badge_style(
+			_quality_badge_panel,
+			_quality_badge_label,
+			true,
+			SlideMenuKit.get_graphics_quality_accent_color(GameState.graphics_quality)
+		)
+	if _quality_sub_label != null:
+		_quality_sub_label.text = "GRAPHICS · %s" % GameState.get_graphics_quality_summary()
+
 	_tod_badge_label.text = GameState.get_time_mode_label()
 	_apply_badge_style(_tod_badge_panel, _tod_badge_label, true, _get_tod_accent_color())
 
@@ -309,7 +325,7 @@ func _get_visible_slide_nodes() -> Array[Control]:
 	var nodes: Array[Control] = [_header_card, _mode_card]
 	if _sens_slot != null and _sens_slot.visible:
 		nodes.append(_sens_card)
-	nodes.append_array([_tod_card, _fps_card, _music_card, _audio_card, _return_card])
+	nodes.append_array([_quality_card, _tod_card, _fps_card, _music_card, _audio_card, _return_card])
 	return nodes
 
 
@@ -423,7 +439,7 @@ func _build_left_stack() -> void:
 	left_root.add_child(left_vbox)
 
 	# Header block inside plain slot so VBoxContainer never resets position.x
-	var header_slot := _make_slot(108.0)
+	var header_slot := _make_slot(96.0)
 	left_vbox.add_child(header_slot)
 
 	_header_card = Control.new()
@@ -434,7 +450,7 @@ func _build_left_stack() -> void:
 	var header_vb := VBoxContainer.new()
 	header_vb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	header_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	header_vb.add_theme_constant_override("separation", 6)
+	header_vb.add_theme_constant_override("separation", 5)
 	_header_card.add_child(header_vb)
 
 	var accent_bar := ColorRect.new()
@@ -444,7 +460,7 @@ func _build_left_stack() -> void:
 	accent_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	header_vb.add_child(accent_bar)
 
-	var title := _make_label("游戏设置", TITLE_FONT, 52, Color.WHITE)
+	var title := _make_label("游戏设置", TITLE_FONT, 48, Color.WHITE)
 	title.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.44))
 	title.add_theme_constant_override("shadow_offset_y", 3)
 	header_vb.add_child(title)
@@ -453,14 +469,14 @@ func _build_left_stack() -> void:
 	header_vb.add_child(sub)
 
 	var sp_head := Control.new()
-	sp_head.custom_minimum_size = Vector2(0.0, 22.0)
+	sp_head.custom_minimum_size = Vector2(0.0, 14.0)
 	sp_head.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	left_vbox.add_child(sp_head)
 
 	# Vertical list of setting buttons
 	var items_vbox := VBoxContainer.new()
 	items_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	items_vbox.add_theme_constant_override("separation", 11)
+	items_vbox.add_theme_constant_override("separation", 8)
 	left_vbox.add_child(items_vbox)
 
 	var mode_item := _add_toggle_row(
@@ -476,6 +492,19 @@ func _build_left_stack() -> void:
 	_mode_badge_label = mode_item["badge_label"] as Label
 
 	_build_sensitivity_row(items_vbox)
+
+	var quality_item := _add_toggle_row(
+		items_vbox,
+		"画面质量",
+		"GRAPHICS · 点击切换抗锯齿与分辨率",
+		func() -> void:
+			AudioManager.play_ui_click()
+			GameState.cycle_graphics_quality()
+	)
+	_quality_card = quality_item["button"] as Button
+	_quality_sub_label = quality_item["sub_label"] as Label
+	_quality_badge_panel = quality_item["badge_panel"] as PanelContainer
+	_quality_badge_label = quality_item["badge_label"] as Label
 
 	var tod_item := _add_toggle_row(
 		items_vbox,
@@ -531,7 +560,7 @@ func _build_left_stack() -> void:
 	_audio_badge_label = audio_item["badge_label"] as Label
 
 	var sp_foot := Control.new()
-	sp_foot.custom_minimum_size = Vector2(0.0, 18.0)
+	sp_foot.custom_minimum_size = Vector2(0.0, 12.0)
 	sp_foot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	left_vbox.add_child(sp_foot)
 
@@ -549,7 +578,7 @@ func _make_slot(height: float) -> Control:
 func _add_toggle_row(
 	parent: VBoxContainer, title_text: String, sub_text: String, on_press: Callable
 ) -> Dictionary:
-	var slot := _make_slot(64.0)
+	var slot := _make_slot(56.0)
 	parent.add_child(slot)
 
 	var btn := Button.new()
@@ -569,8 +598,8 @@ func _add_toggle_row(
 	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_theme_constant_override("margin_left", 20)
 	margin.add_theme_constant_override("margin_right", 18)
-	margin.add_theme_constant_override("margin_top", 10)
-	margin.add_theme_constant_override("margin_bottom", 10)
+	margin.add_theme_constant_override("margin_top", 7)
+	margin.add_theme_constant_override("margin_bottom", 7)
 	btn.add_child(margin)
 
 	var row := HBoxContainer.new()
@@ -585,11 +614,12 @@ func _add_toggle_row(
 	text_vb.add_theme_constant_override("separation", 2)
 	row.add_child(text_vb)
 
-	text_vb.add_child(_make_label(title_text, TITLE_FONT, 21, COLOR_INK_DARK))
-	text_vb.add_child(_make_label(sub_text, BODY_FONT, 11, COLOR_INK_SUB))
+	text_vb.add_child(_make_label(title_text, TITLE_FONT, 19, COLOR_INK_DARK))
+	var sub_lbl := _make_label(sub_text, BODY_FONT, 11, COLOR_INK_SUB)
+	text_vb.add_child(sub_lbl)
 
 	var badge_panel := PanelContainer.new()
-	badge_panel.custom_minimum_size = Vector2(102.0, 32.0)
+	badge_panel.custom_minimum_size = Vector2(102.0, 28.0)
 	badge_panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	badge_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(badge_panel)
@@ -601,13 +631,14 @@ func _add_toggle_row(
 
 	return {
 		"button": btn,
+		"sub_label": sub_lbl,
 		"badge_panel": badge_panel,
 		"badge_label": badge_label,
 	}
 
 
 func _build_sensitivity_row(parent: VBoxContainer) -> void:
-	_sens_slot = _make_slot(74.0)
+	_sens_slot = _make_slot(68.0)
 	parent.add_child(_sens_slot)
 
 	_sens_card = PanelContainer.new()
@@ -618,8 +649,8 @@ func _build_sensitivity_row(parent: VBoxContainer) -> void:
 	sb.border_color = COLOR_CYAN
 	sb.content_margin_left = 18.0
 	sb.content_margin_right = 18.0
-	sb.content_margin_top = 10.0
-	sb.content_margin_bottom = 11.0
+	sb.content_margin_top = 8.0
+	sb.content_margin_bottom = 9.0
 	_sens_card.add_theme_stylebox_override("panel", sb)
 	_sens_slot.add_child(_sens_card)
 
@@ -740,7 +771,7 @@ func _update_sens_from_x(local_x: float) -> void:
 
 
 func _build_return_row(parent: VBoxContainer) -> void:
-	var slot := _make_slot(52.0)
+	var slot := _make_slot(48.0)
 	parent.add_child(slot)
 
 	_return_card = Button.new()

@@ -10,12 +10,12 @@ const PROFILES := {
 	"S6": ["tree_evergreen", "rock_mountain_small", 2, "bldg_chn_pavilion"],
 	"S7": ["tree_green", "plant_potted_b", 4, "bus_stop"],
 	"F1": ["tree_palm", "rock_coastal_b", 4, "park_bench"],
-	"F2": ["tree_evergreen", "bamboo_clump", 2, "rock_mountain_med"],
+	"F2": ["tree_evergreen", "bush_b", 2, "rock_mountain_med"],
 	"F3": ["tree_green", "bush_c", 2, "rock_mountain_med"],
-	"F4": ["tree_evergreen", "bush_d", 3, "bamboo_clump"],
+	"F4": ["tree_evergreen", "bush_d", 3, "rock_mountain_small"],
 	"M1": ["tree_pine_chn", "rock_mountain_small", 3, "rock_mountain_med"],
 	"M2": ["tree_pink", "bush_c", 2, "bldg_chn_pavilion"],
-	"M3": ["tree_evergreen", "bamboo_clump", 3, "bldg_chn_pavilion"],
+	"M3": ["tree_evergreen", "bush_d", 3, "bldg_chn_pavilion"],
 	"M4": ["tree_pine_chn", "rock_mountain_med", 5, "rock_mountain_big"],
 }
 const BLOCKED := (
@@ -48,6 +48,8 @@ func _init(owner_world: XiamenWorldManager, route: HuandaoTrackBuilder) -> void:
 	material.shader = preload("res://shaders/stage_scenery.gdshader")
 	material.set_shader_parameter("granite", world._load_hq_tex("rock_granite_wall_a.png"))
 	material.set_shader_parameter("stone", world._load_tex("facade_brick_stone.png"))
+	material.set_shader_parameter("concrete", world._load_tex("bridge_concrete.png"))
+	material.set_shader_parameter("shopfront", world._load_tex("facade_modern_01.png"))
 	# The baked road cut is up to several metres below the raw DEM. Index only
 	# nearby terrain triangles so roots sit on the actual surface, even at hairpins.
 	var last := Vector2i(99999, 99999)
@@ -112,7 +114,11 @@ func _ground(p: Vector3) -> Vector3:
 	return hit.position if not hit.is_empty() else Vector3(p.x, world.sample_terrain_y(p.x, p.z), p.z)
 
 
-func _clear(p: Vector3, radius: float) -> bool:
+func clear_of_track(p: Vector3, radius: float) -> bool:
+	# During mountain planting the corridor grid is still available. Only
+	# groves near the route need a precise search through road samples.
+	if not terrain_cells.is_empty() and not terrain_cells.has(Vector2i(floori(p.x / 64.0), floori(p.z / 64.0))):
+		return true
 	# A segment is at most 5.02 m. Inflate by its half-step in quadrature
 	# to cover the gap between nearest samples, including adjoining bends.
 	var margin := track.road_half_width + 1.65 + radius
@@ -129,7 +135,7 @@ func _place(
 	var radius := Vector2(maxf(-box.position.x, box.end.x), maxf(-box.position.z, box.end.z)).length() * size
 	if mid == "bldg_chn_pavilion":
 		radius = maxf(radius, 5.7)
-	if not _clear(p, radius):
+	if not clear_of_track(p, radius):
 		return false
 	var cell := Vector2i(floori(p.x / 16.0), floori(p.z / 16.0))
 	var hard := (
@@ -163,10 +169,14 @@ func _place(
 			_decks[key] = []
 		base.y += 0.50
 		_decks[key].append(Transform3D(basis, base))
-	var xf := Transform3D(basis.scaled(Vector3.ONE * size), base - UP * sink)
+	var stretch := Vector3.ONE
+	if mid.begins_with("tree_"):
+		# Vary crown proportions inside the horizontal clearance checked above.
+		stretch = Vector3(0.94 + 0.06 * sin(angle), 0.99 + 0.13 * cos(3.0 * angle), 1.0)
+	var xf := Transform3D(basis.scaled(stretch * size), base - UP * sink)
 	var tone := 0.89 + 0.10 * sin(angle * 3.0)
 	var tint := Color(tone, tone * 1.03, tone * 0.96)
-	scatter._add_to_region(mid, xf, tint, radius, sink, box.size.y * size, "stage_" + mid)
+	scatter._add_to_region(mid, xf, tint, radius, sink, box.size.y * size * stretch.y, "stage_" + mid)
 	if not _occupied.has(cell):
 		_occupied[cell] = []
 	_occupied[cell].append(Vector3(p.x, footprint, p.z))
@@ -176,6 +186,7 @@ func _place(
 
 func _plant_edge(scatter: XiamenScatterManager, id: String, pts: Array) -> void:
 	var palette: Array = PROFILES[id]
+	var woodland := id in ["S4", "S6", "F2", "F3", "F4", "M1", "M2", "M3", "M4"]
 	var rng := RandomNumberGenerator.new()
 	rng.seed = id.hash()
 	var last_feature := -60
@@ -198,16 +209,31 @@ func _plant_edge(scatter: XiamenScatterManager, id: String, pts: Array) -> void:
 				var scale := 0.48 if feature.begins_with("bldg") or feature.ends_with("big") else 0.87
 				if _place(scatter, feature, p + outward * (offset + 5.0), outward, scale, angle):
 					last_feature = i
+			var along := outward.cross(UP)
+			var drift := 2.4 * sin(angle * 2.0)
 			if (i + sign_i) % int(palette[2]) == 0 and wave > -0.85:
 				var mid: String = palette[0]
-				if id == "M2" and wave < -0.5:
+				if id == "M2" and (wave < 0.2 or sin(angle) > 0.55):
 					mid = "tree_green"
-				var size := 0.91 + 0.16 * cos(angle)
+				elif woodland and cos(angle * 3.0) > 0.45:
+					mid = "tree_green" if mid == "tree_evergreen" else "tree_evergreen"
+				var size := 0.94 + 0.20 * cos(angle)
 				if mid == "tree_pine_chn":
-					size *= 0.72
-				_place(scatter, mid, p + outward * (offset + 2.0 + sin(angle)), outward, size, angle)
+					size *= 0.67
+				elif mid == "tree_evergreen":
+					size *= 1.38
+				var trunk := p + outward * (offset + 3.5 + 2.7 * sin(angle)) + along * drift
+				_place(scatter, mid, trunk, outward, size, angle)
 				if not _low and wave > -0.12 and not bridge:
-					_place(scatter, mid, p + outward * (25.0 + 3.0 * cos(angle)), outward, size * 1.17, angle)
+					var back := "tree_evergreen" if woodland else mid
+					var height := 1.78 + 0.46 * sin(angle) if woodland else size * 1.08
+					_place(scatter, back, p + outward * (28.0 + 5.0 * cos(angle)) - along * drift, outward, height, angle + 2.4)
+			# Lower branches and shrubs grow in pockets with occasional open views.
+			if woodland and not bridge and wave + 0.55 * cos(angle) > -0.18:
+				var shrub := p + outward * (16.4 + 3.4 * cos(angle)) - along * drift
+				_place(scatter, "bush_b", shrub, outward, 0.76 + 0.35 * sin(angle), angle)
+				if not _low and sin(angle) > -0.12:
+					_place(scatter, "bush_d", shrub + outward * 3.8 + along * 2.2, outward, 1.23, angle + 1.3)
 			if id in ["S3", "S4", "S5", "S7"] and not bridge and i % 5 == 0:
 				_place(scatter, "tree_green", p + outward * (33.0 + 4.0 * sin(angle)), outward, 1.2, angle)
 			if not bridge and wave > 0.3 and not _low and i % 3 == 1:
@@ -219,7 +245,7 @@ func _plant_edge(scatter: XiamenScatterManager, id: String, pts: Array) -> void:
 				under = "park_bench"
 			elif wave < -0.35:
 				under = "bush_c"
-			var size := 1.35 if under == "bamboo_clump" else 0.69 + 0.18 * sin(angle)
+			var size := 0.69 + 0.18 * sin(angle)
 			_place(scatter, under, p + outward * (11.8 + cos(angle)), outward, size, angle)
 
 
@@ -334,7 +360,7 @@ func _roadside(st: SurfaceTool, i: int, side: int) -> void:
 		rb,
 		Vector2(-0.99, 0.03),
 		Vector2(-0.66, 0.045),
-		Color(0.98, 0.49, 0.035) if outside else Color(0.79, 0.81, 0.78),
+		Color(0.67, 0.34, 0.052) if outside else Color(0.35, 0.33, 0.29),
 		4
 	)
 	if i % 23 == 7:
@@ -344,19 +370,23 @@ func _roadside(st: SurfaceTool, i: int, side: int) -> void:
 			a.lerp(b, 0.71),
 			ra,
 			rb,
-			Vector2(-2.15, 0.012),
+			Vector2(-1.87, 0.012),
 			Vector2(-1.44, 0.012),
-			Color(0.065, 0.067, 0.068),
+			Color(0.21, 0.22, 0.24),
 			1
 		)
 	# Folded steel profile over the existing solid barrier, retaining its collision plane.
 	if upland or bridge:
-		_strip(st, a, b, ra, rb, Vector2(-0.035, 0.48), Vector2(-0.14, 0.65), Color(0.25, 0.30, 0.33))
-		_strip(st, a, b, ra, rb, Vector2(-0.14, 0.65), Vector2(-0.035, 0.78), Color(0.61, 0.67, 0.69))
-	_strip(st, a, b, ra, rb, Vector2(-0.06, 0.94), Vector2(0.16, 0.94), Color(0.49, 0.53, 0.55))
+		_strip(st, a, b, ra, rb, Vector2(-0.035, 0.48), Vector2(-0.14, 0.65), Color(0.15, 0.16, 0.17), -1)
+		_strip(st, a, b, ra, rb, Vector2(-0.14, 0.65), Vector2(-0.035, 0.78), Color(0.29, 0.30, 0.31), -1)
+	_strip(st, a, b, ra, rb, Vector2(-0.06, 0.94), Vector2(0.16, 0.94), Color(0.26, 0.27, 0.27), -1)
 	if waterside or outside:
-		var tint := Color(1, 0.42, 0.025) if outside else Color(0.20, 0.78, 1.0)
-		_strip(st, a, b, ra, rb, Vector2(-0.03, 0.817), Vector2(-0.03, 0.896), tint, 0, 1.55)
+		# Short reflective inserts instead of a continuous luminous ribbon.
+		var tint := Color(0.90, 0.35, 0.03) if outside else Color(0.61, 0.72, 0.76)
+		_strip(
+			st, a.lerp(b, 0.43), a.lerp(b, 0.57), ra.lerp(rb, 0.43), ra.lerp(rb, 0.57),
+			Vector2(-0.03, 0.817), Vector2(-0.03, 0.896), tint, 0, 0.84
+		)
 	if (
 		(i % (2 if upland else 4) == 0 or outside)
 		and not _chevrons.has(Vector2i(i, side))
@@ -381,7 +411,7 @@ func _roadside(st: SurfaceTool, i: int, side: int) -> void:
 		return
 	if upland:
 		_cut(st, a, b, ra, rb, id)
-	elif bend < 0.12 and _clear(a + ra * 2.2, 1.15) and _clear(b + rb * 2.2, 1.15):
+	elif bend < 0.12 and clear_of_track(a + ra * 2.2, 1.15) and clear_of_track(b + rb * 2.2, 1.15):
 		# Pavement with a return down to the recessed terrain.
 		var pa := a + ra * 2.7
 		var pb := b + rb * 2.7
@@ -396,7 +426,7 @@ func _cut(st: SurfaceTool, a: Vector3, b: Vector3, ra: Vector3, rb: Vector3, id:
 	var foot_b := b + rb * 1.6
 	var far_a := a + ra * 5.0
 	var far_b := b + rb * 5.0
-	if not _clear(foot_a, 0.5) or not _clear(foot_b, 0.5):
+	if not clear_of_track(foot_a, 0.5) or not clear_of_track(foot_b, 0.5):
 		return
 	var ground_a := _ground(foot_a)
 	var ground_b := _ground(foot_b)
@@ -405,9 +435,9 @@ func _cut(st: SurfaceTool, a: Vector3, b: Vector3, ra: Vector3, rb: Vector3, id:
 	)
 	var rise_a := world.sample_terrain_y(far_a.x, far_a.z) - a.y
 	var rise_b := world.sample_terrain_y(far_b.x, far_b.z) - b.y
-	if maxf(rise_a, rise_b) <= 1.0 or not _clear(far_a, 2.65) or not _clear(far_b, 2.65):
+	if maxf(rise_a, rise_b) <= 1.0 or not clear_of_track(far_a, 2.65) or not clear_of_track(far_b, 2.65):
 		return
-	if not _clear((far_a + far_b) * 0.5, 2.65):
+	if not clear_of_track((far_a + far_b) * 0.5, 2.65):
 		return
 	var ha := clampf((rise_a - 1.0) * 1.32, 0.0, 7.5)
 	var hb := clampf((rise_b - 1.0) * 1.32, 0.0, 7.5)
@@ -448,13 +478,13 @@ func storefront(st: SurfaceTool, pts: PackedVector2Array, base: float, seed: int
 	if best == 38.0:
 		return false
 	for k in 6:
-		if not _clear(left.lerp(right, k / 5.0) + out * 1.9, 0.8):
+		if not clear_of_track(left.lerp(right, k / 5.0) + out * 1.9, 0.8):
 			return false
 	var canvas: Color = [
 		Color(0.62, 0.09, 0.045), Color(0.03, 0.32, 0.32), Color(0.84, 0.42, 0.07), Color(0.1, 0.21, 0.42)
 	][seed % 4]
 	var frame := Color(0.09, 0.10, 0.105)
-	var glass := Color(0.20, 0.34, 0.38) if seed % 3 == 0 else Color(0.45, 0.30, 0.17)
+	var glass := Color(0.13, 0.23, 0.26) if seed % 3 == 0 else Color(0.32, 0.22, 0.13)
 	_strip(st, left, right, out, out, Vector2(0.39, -0.3), Vector2(0.39, 2.85), frame)
 	var bays := maxi(2, roundi(left.distance_to(right) / 2.6))
 	for bay in bays:
@@ -469,7 +499,7 @@ func storefront(st: SurfaceTool, pts: PackedVector2Array, base: float, seed: int
 			Vector2(0.425, 0.21),
 			Vector2(0.425, 2.6),
 			glass,
-			0,
+			9,
 			1.1 if (bay + seed) % 4 else 0.14
 		)
 		if bay % 2 == 0:

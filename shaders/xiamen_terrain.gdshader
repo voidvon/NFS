@@ -7,9 +7,11 @@ uniform sampler2D tex_hill : source_color, filter_linear_mipmap_anisotropic, rep
 uniform sampler2D tex_park : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D tex_sand : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 
-uniform float tile_coastal = 0.032;
-uniform float tile_hill = 0.020;
-uniform float tile_park = 0.038;
+#include "res://shaders/xiamen_ground_cover.gdshaderinc"
+
+uniform float tile_coastal = 0.096;
+uniform float tile_hill = 0.076;
+uniform float tile_park = 0.085;
 uniform float tile_sand = 0.040;
 
 // Reserved optional rock texture interface (plug in A8 granite/rock texture when ready)
@@ -132,6 +134,7 @@ vec3 eval_granite_plane(vec2 p, out float out_h) {
 
 void vertex() {
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	mist_weight = valley_weight(v_world_pos, distance(v_world_pos, CAMERA_POSITION_WORLD));
 	v_world_nrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 }
 
@@ -202,7 +205,7 @@ void fragment() {
 		vec3 raw_c = single_tap
 			? textureGrad(tex_coastal, c_uv0, c_dx0, c_dy0).rgb
 			: sample_anti_tile_grad(tex_coastal, c_uv0, c_dx0, c_dy0, c_uv1, c_dx1, c_dy1, tile_mix);
-		c_coastal = mix(raw_c, vec3(0.132, 0.198, 0.064), far_fade * 0.60) * vec3(0.60, 0.72, 0.56);
+		c_coastal = mix(raw_c, vec3(0.132, 0.198, 0.064), far_fade * 0.60) * vec3(0.78, 0.91, 0.74);
 	}
 
 	vec3 c_hill = vec3(0.046, 0.092, 0.028);
@@ -210,7 +213,7 @@ void fragment() {
 		vec3 raw_h = single_tap
 			? textureGrad(tex_hill, h_uv0, h_dx0, h_dy0).rgb
 			: sample_anti_tile_grad(tex_hill, h_uv0, h_dx0, h_dy0, h_uv1, h_dx1, h_dy1, 1.0 - tile_mix);
-		c_hill = mix(raw_h, vec3(0.118, 0.155, 0.045), far_fade * 0.60) * vec3(0.46, 0.64, 0.44);
+		c_hill = mix(raw_h, vec3(0.118, 0.155, 0.045), far_fade * 0.60) * vec3(0.72, 0.88, 0.64);
 	}
 
 	vec3 c_park = vec3(0.068, 0.132, 0.038);
@@ -218,7 +221,7 @@ void fragment() {
 		vec3 raw_p = single_tap
 			? textureGrad(tex_park, p_uv0, p_dx0, p_dy0).rgb
 			: sample_anti_tile_grad(tex_park, p_uv0, p_dx0, p_dy0, p_uv1, p_dx1, p_dy1, tile_mix);
-		c_park = mix(raw_p, vec3(0.145, 0.165, 0.032), far_fade * 0.55) * vec3(0.48, 0.76, 0.88);
+		c_park = mix(raw_p, vec3(0.145, 0.165, 0.032), far_fade * 0.55) * vec3(0.50, 0.64, 0.86);
 	}
 
 	// Sand mask hugs beaches cleanly with noise-feathered edge (softens coarse mesh beach zig-zags)
@@ -240,7 +243,7 @@ void fragment() {
 	vec3 turf_col = (c_coastal * w.r + c_hill * w.g + c_park * w.b) / turf_wsum;
 
 	// Large-scale organic island tone breakup kills flat painted sheet look across 3-6 km views
-	vec3 turf_deep = turf_col * vec3(0.58, 0.78, 0.62);
+	vec3 turf_deep = turf_col * vec3(0.78, 0.85, 0.81);
 	vec3 turf_warm = turf_col * vec3(1.22, 1.12, 0.74);
 	turf_col = mix(turf_deep, turf_col, smoothstep(0.18, 0.68, n_island));
 	turf_col = mix(turf_col, turf_warm, smoothstep(0.56, 0.88, n_macro) * 0.34);
@@ -270,7 +273,7 @@ void fragment() {
 	// Cool teal-shadowed valleys vs warmer sunlit ridge shoulders
 	forest_col = mix(forest_col * vec3(0.72, 0.86, 0.96), forest_col, smoothstep(0.12, 0.74, n_island * 0.5 + aspect * 0.5));
 
-	vec3 veg_col = mix(turf_col, forest_col, forest_mask * 0.94);
+	vec3 veg_col = ground_cover(wp, turf_col, forest_col, forest_mask, n_grove, n_crown, cam_dist);
 	vec3 col = mix(veg_col, c_sand, sand_mask);
 
 	// 3. Triplanar Fujian granite cliff — tight to genuinely steep flanks & rock-cut portals!
@@ -280,6 +283,7 @@ void fragment() {
 	float coast_bluff = (1.0 - smoothstep(sea_level + 1.0, sea_level + 14.0, wp.y)) * (1.0 - raw_beach) * 0.025;
 	float eff_slope = slope + (n_macro - 0.5) * 0.065 + (n_grove - 0.5) * 0.045 + ridge_boost + coast_bluff;
 	float cliff_mask = smoothstep(cliff_start_slope, cliff_full_slope, eff_slope) * (1.0 - raw_beach * 0.88);
+	cliff_mask = exposed_rock(slope, cliff_mask, n_macro, n_grove, n_crown);
 
 	vec3 tw = pow(abs(wn), vec3(4.0));
 	tw /= max(tw.x + tw.y + tw.z, 0.0001);
@@ -362,7 +366,7 @@ void fragment() {
 				(g_x.z * tw.x + g_z.z * tw.z) * 0.85,
 				(g_x.y + g_x2.y * 0.55) * tw.x
 			);
-			n_pert += r_pert * (0.36 * cliff_mask * rock_detail_fade);
+			n_pert += r_pert * (0.22 * cliff_mask * rock_detail_fade);
 		}
 		if (forest_mask > 0.05 && cliff_mask < 0.95 && canopy_detail_fade > 0.005) {
 			// Two-scale analytical crown bumps give sunlit hills lush velvety forest texture!
@@ -370,7 +374,7 @@ void fragment() {
 			vec3 cf = vnoise_d(ROT_37 * xz * 0.24 + vec2(7.7, 1.4));
 			vec2 cf_w = transpose(ROT_37) * cf.yz;
 			vec2 c_grad = cg.yz * 0.56 + cf_w * 0.44;
-			n_pert += vec3(c_grad.x, 0.0, c_grad.y) * (0.58 * forest_mask * (1.0 - cliff_mask) * canopy_detail_fade);
+			n_pert += vec3(c_grad.x, 0.0, c_grad.y) * (0.31 * forest_mask * (1.0 - cliff_mask) * canopy_detail_fade);
 		}
 		vec3 wn_detail = normalize(wn + n_pert * normal_detail_strength);
 		if (wn_detail.y > 0.12) {
@@ -390,4 +394,5 @@ void fragment() {
 	SPECULAR = mix(spec_base, 0.42, wet_mask);
 	METALLIC = 0.0;
 	ALBEDO = max(col, vec3(0.0));
+	FOG = vec4(valley_mist.rgb, mist_weight);
 }

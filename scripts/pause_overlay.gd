@@ -31,6 +31,7 @@ var _settings_page: VBoxContainer
 var _settings_header: Control
 var _mode_card: Button
 var _mode_sub_label: Label
+var _quality_sub_label: Label
 var _sens_slot: Control
 var _sens_card: PanelContainer
 var _sens_val_label: Label
@@ -332,12 +333,15 @@ func _refresh_ui() -> void:
 		return
 	var is_tilt := GameState.mobile_control_mode == GameState.CONTROL_MODE_TILT
 	var mode_text := "重力感应" if is_tilt else "屏幕按键"
+	var quality_text := GameState.get_graphics_quality_label()
 	var tod_text := GameState.get_time_mode_label()
 
 	if _settings_entry_sub != null:
-		_settings_entry_sub.text = "SETTINGS · %s · %s" % [mode_text, tod_text]
+		_settings_entry_sub.text = "SETTINGS · %s画质 · %s · %s" % [quality_text, mode_text, tod_text]
 	if _mode_sub_label != null:
-		_mode_sub_label.text = ("倾斜转向 · 左刹右漂 · 上滑氮气" if is_tilt else "左下转向 · 右下刹漂氮 · 上滑氮气")
+		_mode_sub_label.text = ("自动油门 · 倾斜转向 · 左刹右漂 · 上滑氮气" if is_tilt else "自动油门 · 左下转向 · 右下刹漂氮 · 上滑氮气")
+	if _quality_sub_label != null:
+		_quality_sub_label.text = "GRAPHICS · %s" % GameState.get_graphics_quality_summary()
 
 	SlideMenuKit.apply_badge(_badges["mode"], mode_text, true, SlideMenuKit.COLOR_CYAN)
 	var tilt_changed := is_tilt != _last_tilt_visible
@@ -356,6 +360,12 @@ func _refresh_ui() -> void:
 		_calib_btn.text = "校准水平"
 		_calib_btn.add_theme_stylebox_override("normal", _styles["calib"] as StyleBox)
 
+	SlideMenuKit.apply_badge(
+		_badges["quality"],
+		quality_text,
+		true,
+		SlideMenuKit.get_graphics_quality_accent_color(GameState.graphics_quality)
+	)
 	SlideMenuKit.apply_badge(
 		_badges["tod"], tod_text, true, SlideMenuKit.get_tod_accent_color(GameState.time_of_day)
 	)
@@ -543,13 +553,13 @@ func _build_settings_page(parent: Control) -> void:
 	parent.add_child(_settings_page)
 
 	_settings_header = SlideMenuKit.build_header(
-		_settings_page, "游戏设置", "IN-GAME SETTINGS · 操控与音画配置", 104.0
+		_settings_page, "游戏设置", "IN-GAME SETTINGS · 操控与音画配置", 96.0
 	)
-	_settings_page.add_child(SlideMenuKit.make_spacer(16.0))
+	_settings_page.add_child(SlideMenuKit.make_spacer(12.0))
 
 	var items := VBoxContainer.new()
 	items.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	items.add_theme_constant_override("separation", 9)
+	items.add_theme_constant_override("separation", 8)
 	_settings_page.add_child(items)
 
 	var mode_res := _add_toggle_row(
@@ -565,6 +575,17 @@ func _build_settings_page(parent: Control) -> void:
 	_mode_sub_label = mode_res["sub"] as Label
 
 	_build_sensitivity_row(items)
+
+	var quality_res := _add_toggle_row(
+		items,
+		"quality",
+		"画面质量",
+		"GRAPHICS · 点击切换抗锯齿与分辨率",
+		func() -> void:
+			AudioManager.play_ui_click()
+			GameState.cycle_graphics_quality()
+	)
+	_quality_sub_label = quality_res["sub"] as Label
 
 	var tod_res := _add_toggle_row(
 		items,
@@ -608,11 +629,12 @@ func _build_settings_page(parent: Control) -> void:
 			_refresh_ui()
 	)
 
-	_settings_page.add_child(SlideMenuKit.make_spacer(14.0))
+	_settings_page.add_child(SlideMenuKit.make_spacer(12.0))
 	var back_btn := SlideMenuKit.build_footer_row(
-		_settings_page, "返回暂停菜单", "ESC", 50.0, _styles, show_main_page, _wire_row_hover
+		_settings_page, "返回暂停菜单", "ESC", 46.0, _styles, show_main_page, _wire_row_hover
 	)
 	_settings_tail_nodes = [
+		quality_res["btn"] as Control,
 		tod_res["btn"] as Control,
 		fps_res["btn"] as Control,
 		music_res["btn"] as Control,
@@ -689,7 +711,7 @@ func _add_action_row(
 func _add_toggle_row(
 	parent: VBoxContainer, key: String, row_title: String, row_sub: String, on_press: Callable
 ) -> Dictionary:
-	var slot := SlideMenuKit.make_slot(58.0)
+	var slot := SlideMenuKit.make_slot(54.0)
 	parent.add_child(slot)
 
 	var btn := Button.new()
@@ -704,7 +726,7 @@ func _add_toggle_row(
 	_wire_row_hover(btn)
 	slot.add_child(btn)
 
-	var m := SlideMenuKit.make_margin(20, 18, 8, 8)
+	var m := SlideMenuKit.make_margin(20, 18, 6, 6)
 	btn.add_child(m)
 	var row := HBoxContainer.new()
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -718,7 +740,7 @@ func _add_toggle_row(
 	text_vb.add_theme_constant_override("separation", 2)
 	row.add_child(text_vb)
 	text_vb.add_child(
-		SlideMenuKit.make_label(row_title, SlideMenuKit.TITLE_FONT, 20, SlideMenuKit.COLOR_INK_DARK)
+		SlideMenuKit.make_label(row_title, SlideMenuKit.TITLE_FONT, 19, SlideMenuKit.COLOR_INK_DARK)
 	)
 	var sub_lbl := SlideMenuKit.make_label(
 		row_sub, SlideMenuKit.BODY_FONT, 11, SlideMenuKit.COLOR_INK_SUB
@@ -726,7 +748,7 @@ func _add_toggle_row(
 	text_vb.add_child(sub_lbl)
 
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(102.0, 30.0)
+	panel.custom_minimum_size = Vector2(102.0, 28.0)
 	panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(panel)
@@ -740,7 +762,7 @@ func _add_toggle_row(
 
 
 func _build_sensitivity_row(parent: VBoxContainer) -> void:
-	_sens_slot = SlideMenuKit.make_slot(76.0)
+	_sens_slot = SlideMenuKit.make_slot(70.0)
 	parent.add_child(_sens_slot)
 
 	_sens_card = PanelContainer.new()
@@ -748,8 +770,8 @@ func _build_sensitivity_row(parent: VBoxContainer) -> void:
 	var sb := SlideMenuKit.make_flat(SlideMenuKit.COLOR_CARD_BG, 4, 0, SlideMenuKit.COLOR_CYAN)
 	sb.content_margin_left = 18.0
 	sb.content_margin_right = 18.0
-	sb.content_margin_top = 10.0
-	sb.content_margin_bottom = 10.0
+	sb.content_margin_top = 8.0
+	sb.content_margin_bottom = 8.0
 	_sens_card.add_theme_stylebox_override("panel", sb)
 	_sens_slot.add_child(_sens_card)
 

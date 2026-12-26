@@ -39,6 +39,7 @@ var _has_transition: bool = false
 var _drift_time: float = 0.0
 
 var _camera: Camera3D
+var _world_env: Environment
 var _car_mount: Node3D
 var _garage_root: Node3D
 var _bay_root: Node3D
@@ -58,6 +59,20 @@ func _ready() -> void:
 	_bay_root = GarageBayBuilder.build_into(self)
 	_build_atmosphere_fx()
 	_apply_camera_transform()
+	if not GameState.graphics_quality_changed.is_connected(_on_graphics_quality_changed):
+		GameState.graphics_quality_changed.connect(_on_graphics_quality_changed)
+
+
+func _exit_tree() -> void:
+	if GameState.graphics_quality_changed.is_connected(_on_graphics_quality_changed):
+		GameState.graphics_quality_changed.disconnect(_on_graphics_quality_changed)
+
+
+func _on_graphics_quality_changed(_quality: String) -> void:
+	if _world_env == null:
+		return
+	var prof := GameState.get_graphics_profile(true)
+	_world_env.glow_enabled = bool(prof.get("showroom_glow", true))
 
 
 func _process(delta: float) -> void:
@@ -222,10 +237,11 @@ func _build_environment() -> void:
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_exposure = 0.98
 	env.tonemap_white = 4.2
-	var is_mobile := OS.has_feature("android") or OS.has_feature("ios")
+	var prof := GameState.get_graphics_profile(true)
 	# Keep SSAO off for Mobile & WebGL2 compatibility
 	env.ssao_enabled = false
-	env.glow_enabled = not is_mobile
+	env.glow_enabled = bool(prof.get("showroom_glow", true))
+	_world_env = env
 	env.glow_intensity = 0.38
 	env.glow_bloom = 0.10
 	env.glow_hdr_threshold = 0.96
@@ -400,6 +416,7 @@ func _build_environment() -> void:
 	_camera.near = 0.1
 	_camera.far = 3600.0
 	_camera.cull_mask = LAYER_GARAGE | LAYER_CAR_STUDIO
+	_camera.current = true
 	add_child(_camera)
 
 	_car_mount = Node3D.new()

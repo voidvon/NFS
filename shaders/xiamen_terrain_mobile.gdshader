@@ -10,9 +10,11 @@ uniform sampler2D tex_hill : source_color, filter_linear_mipmap, repeat_enable;
 uniform sampler2D tex_park : source_color, filter_linear_mipmap, repeat_enable;
 uniform sampler2D tex_sand : source_color, filter_linear_mipmap, repeat_enable;
 
-uniform float tile_coastal = 0.032;
-uniform float tile_hill = 0.020;
-uniform float tile_park = 0.038;
+#include "res://shaders/xiamen_ground_cover.gdshaderinc"
+
+uniform float tile_coastal = 0.096;
+uniform float tile_hill = 0.076;
+uniform float tile_park = 0.085;
 uniform float tile_sand = 0.040;
 
 uniform bool use_tex_rock = false;
@@ -58,6 +60,7 @@ vec2 fold_sand_uv(vec2 uv) {
 
 void vertex() {
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	mist_weight = valley_weight(v_world_pos, distance(v_world_pos, CAMERA_POSITION_WORLD));
 	v_world_nrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 }
 
@@ -87,19 +90,19 @@ void fragment() {
 	vec3 c_coastal = vec3(0.082, 0.130, 0.042);
 	if (w.r > 0.01) {
 		vec3 raw_c = texture(tex_coastal, xz * tile_coastal + warp).rgb;
-		c_coastal = mix(raw_c, vec3(0.132, 0.198, 0.064), far_fade * 0.60) * vec3(0.60, 0.72, 0.56);
+		c_coastal = mix(raw_c, vec3(0.132, 0.198, 0.064), far_fade * 0.60) * vec3(0.78, 0.91, 0.74);
 	}
 
 	vec3 c_hill = vec3(0.046, 0.092, 0.028);
 	if (w.g > 0.01) {
 		vec3 raw_h = texture(tex_hill, xz * tile_hill + warp * 0.8).rgb;
-		c_hill = mix(raw_h, vec3(0.118, 0.155, 0.045), far_fade * 0.60) * vec3(0.46, 0.64, 0.44);
+		c_hill = mix(raw_h, vec3(0.118, 0.155, 0.045), far_fade * 0.60) * vec3(0.72, 0.88, 0.64);
 	}
 
 	vec3 c_park = vec3(0.068, 0.132, 0.038);
 	if (w.b > 0.01) {
 		vec3 raw_p = texture(tex_park, xz * tile_park + warp * 0.7).rgb;
-		c_park = mix(raw_p, vec3(0.145, 0.165, 0.032), far_fade * 0.55) * vec3(0.48, 0.76, 0.88);
+		c_park = mix(raw_p, vec3(0.145, 0.165, 0.032), far_fade * 0.55) * vec3(0.50, 0.64, 0.86);
 	}
 
 	float raw_beach = smoothstep(0.05, 0.48, w.a + (n_macro - 0.5) * 0.20 + (n_grove - 0.5) * 0.12);
@@ -118,7 +121,7 @@ void fragment() {
 	float turf_wsum = max(w.r + w.g + w.b, 0.0001);
 	vec3 turf_col = (c_coastal * w.r + c_hill * w.g + c_park * w.b) / turf_wsum;
 
-	vec3 turf_deep = turf_col * vec3(0.58, 0.78, 0.62);
+	vec3 turf_deep = turf_col * vec3(0.78, 0.85, 0.81);
 	vec3 turf_warm = turf_col * vec3(1.22, 1.12, 0.74);
 	turf_col = mix(turf_deep, turf_col, smoothstep(0.18, 0.68, n_island));
 	turf_col = mix(turf_col, turf_warm, smoothstep(0.56, 0.88, n_macro) * 0.34);
@@ -144,7 +147,7 @@ void fragment() {
 	forest_col = mix(forest_col, turf_col * vec3(0.55, 0.72, 0.50), 0.14 * (1.0 - far_fade * 0.7));
 	forest_col = mix(forest_col * vec3(0.72, 0.86, 0.96), forest_col, smoothstep(0.12, 0.74, n_island * 0.5 + aspect * 0.5));
 
-	vec3 veg_col = mix(turf_col, forest_col, forest_mask * 0.94);
+	vec3 veg_col = ground_cover(wp, turf_col, forest_col, forest_mask, n_grove, n_crown, cam_dist);
 	vec3 col = mix(veg_col, c_sand, sand_mask);
 
 	// Steep Fujian granite cliffs (dominant-axis texture fetch instead of 3x fbm3)
@@ -153,6 +156,7 @@ void fragment() {
 	float coast_bluff = (1.0 - smoothstep(sea_level + 1.0, sea_level + 14.0, wp.y)) * (1.0 - raw_beach) * 0.025;
 	float eff_slope = slope + (n_macro - 0.5) * 0.065 + (n_grove - 0.5) * 0.045 + ridge_boost + coast_bluff;
 	float cliff_mask = smoothstep(cliff_start_slope, cliff_full_slope, eff_slope) * (1.0 - raw_beach * 0.88);
+	cliff_mask = exposed_rock(slope, cliff_mask, n_macro, n_grove, n_crown);
 
 	float rock_rough = 0.86;
 	if (cliff_mask > 0.01) {
@@ -199,4 +203,5 @@ void fragment() {
 	SPECULAR = mix(spec_base, 0.42, wet_mask);
 	METALLIC = 0.0;
 	ALBEDO = max(col, vec3(0.0));
+	FOG = vec4(valley_mist.rgb, mist_weight);
 }

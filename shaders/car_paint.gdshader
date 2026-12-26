@@ -8,7 +8,7 @@ render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_sc
 //   3. Virtual studio softbox / horizon-split clearcoat reflection modulated by Fresnel
 //   4. Native PBR clearcoat glaze over decals & liveries
 
-uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_disable;
+uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
 uniform vec4 albedo_tint : source_color = vec4(1.0, 1.0, 1.0, 1.0);
 uniform float metallic_base : hint_range(0.0, 1.0) = 0.72;
 uniform float roughness_base : hint_range(0.04, 0.8) = 0.22;
@@ -89,10 +89,12 @@ void fragment() {
 	// Keep dark obsidian blacks deeply grounded, boost silver metallic presence
 	vec3 shaded_albedo = base_col * flop;
 
-	// 2. Ultra-fine metallic flake micro-glint (subtle satin-metal luster without noisy white speckles)
-	vec3 flake_cell = floor(v_local_pos * flake_scale);
+	// 2. Ultra-fine metallic flake micro-glint (distance/derivative anti-aliased to prevent shimmering)
+	vec3 flake_coord = v_local_pos * flake_scale;
+	vec3 flake_cell = floor(flake_coord);
 	float flake = hash31(flake_cell);
-	float flake_spark = smoothstep(0.84, 0.995, flake) * pow(ndotv, 2.2) * smoothstep(0.08, 0.35, luma);
+	float flake_aa = 1.0 - smoothstep(0.35, 1.35, length(fwidth(flake_coord)));
+	float flake_spark = smoothstep(0.84, 0.995, flake) * pow(ndotv, 2.2) * smoothstep(0.08, 0.35, luma) * flake_aa;
 	shaded_albedo += mix(base_col, vec3(0.88, 0.93, 1.0), 0.28) * flake_spark * flake_strength * paint_mask;
 
 	// 3. Adaptive metallic & roughness: bright matte/vinyl decals look slightly less metallic than raw paint

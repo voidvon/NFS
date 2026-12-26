@@ -46,6 +46,8 @@ var _tod_update_accum: float = 0.0
 
 
 func _ready() -> void:
+	GameState.apply_graphics_settings_to_viewport(get_viewport(), false)
+	_touch_user_enabled = GameState.is_mobile_platform()
 	_stage = GameState.get_selected_race_stage()
 	_stage_id = str(_stage.get("id", "stage_01"))
 	_stage_dynamic_time = str(_stage.get("time_mode", "fixed")) == "dynamic"
@@ -160,7 +162,7 @@ func _ready() -> void:
 
 	_camera = ChaseCamera.new()
 	add_child(_camera)
-	_camera.far = 950.0 if (OS.has_feature("android") or OS.has_feature("ios")) else 1450.0
+	_apply_graphics_quality()
 
 	_pause_overlay = PauseOverlay.new()
 	_pause_overlay.subtitle_text = "RACE PAUSED · %s" % stage_banner
@@ -209,6 +211,8 @@ func _ready() -> void:
 
 	if not GameState.time_of_day_changed.is_connected(_on_time_mode_changed):
 		GameState.time_of_day_changed.connect(_on_time_mode_changed)
+	if not GameState.graphics_quality_changed.is_connected(_on_graphics_quality_changed):
+		GameState.graphics_quality_changed.connect(_on_graphics_quality_changed)
 	_apply_time_hours(_time_hours)
 
 	AudioManager.play_music_mode("drive")
@@ -494,7 +498,7 @@ func _spawn_racers() -> void:
 		)
 		if is_p:
 			_player_car = car
-			_player_car.auto_accelerate = false
+			_player_car.auto_accelerate = _touch_user_enabled
 			if _world != null:
 				_world.update_streaming(xf.origin)
 			_camera.set_target(car)
@@ -541,6 +545,19 @@ func _exit_tree() -> void:
 		GameState.mobile_controls_changed.disconnect(_sync_touch_controls)
 	if GameState.time_of_day_changed.is_connected(_on_time_mode_changed):
 		GameState.time_of_day_changed.disconnect(_on_time_mode_changed)
+	if GameState.graphics_quality_changed.is_connected(_on_graphics_quality_changed):
+		GameState.graphics_quality_changed.disconnect(_on_graphics_quality_changed)
+
+
+func _on_graphics_quality_changed(_quality: String) -> void:
+	_apply_graphics_quality()
+
+
+func _apply_graphics_quality() -> void:
+	var prof := GameState.get_graphics_profile(false)
+	XiamenTimeOfDay.apply_graphics_quality(_env_bundle, prof)
+	if _camera != null:
+		_camera.far = float(prof.get("camera_far", 1050.0))
 
 
 func _on_time_mode_changed(_mode: String) -> void:
@@ -578,6 +595,8 @@ func _sync_touch_controls() -> void:
 		and not _race_finished
 		and (_pause_overlay == null or not _pause_overlay.is_open())
 	)
+	if _player_car != null and _touch_user_enabled:
+		_player_car.auto_accelerate = true
 	if _touch_controls != null:
 		_touch_controls.set_touch_visible(show_touch)
 
@@ -672,4 +691,6 @@ func _format_time(sec: float) -> String:
 
 func _setup_environment() -> void:
 	_time_hours = float(_stage.get("time_hours", GameState.get_active_time_hours()))
-	_env_bundle = XiamenTimeOfDay.create_environment_at_hour(self, _time_hours)
+	_env_bundle = XiamenTimeOfDay.create_environment_at_hour(
+		self, _time_hours, GameState.get_graphics_profile(false)
+	)
