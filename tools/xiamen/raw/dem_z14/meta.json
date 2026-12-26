@@ -1,0 +1,15 @@
+{
+  "source": "AWS Open Data Mapzen Terrarium DEM z=14 (SRTM/GMTED, glitch-repaired via z=13 fallback)",
+  "z": 14,
+  "x0": 13565,
+  "y0": 7042,
+  "tiles_x": 6,
+  "tiles_y": 4,
+  "shape": [
+    1024,
+    1536
+  ],
+  "min_m": 0.0,
+  "max_m": 334.79,
+  "repaired_pixels": 86
+}

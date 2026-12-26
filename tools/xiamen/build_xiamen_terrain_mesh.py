@@ -1,0 +1,943 @@
+#!/usr/bin/env python3
+"""Build crisp 3D Xiamen Island terrain mesh binary with DEM heights, landuse splat weights,
+exact mountain tunnel portal cutouts, and Qianpu underpass open-air U-trench slot."""
+
+from __future__ import annotations
+
+import json
+import math
+import struct
+from pathlib import Path
+from typing import List, Tuple
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+OUT_DIR = REPO_ROOT / "resources" / "xiamen"
+HMAP_BIN = OUT_DIR / "xiamen_heightmap.bin"
+HMAP_META = OUT_DIR / "xiamen_heightmap.json"
+OVERVIEW_JSON = OUT_DIR / "xiamen_overview.json"
+MANIFEST_JSON = OUT_DIR / "xiamen_manifest.json"
+TRACK_JSON = OUT_DIR / "huandao_main_track.json"
+TERRAIN_BIN = OUT_DIR / "xiamen_terrain_mesh.bin"
+DEM_Z14_NPY = REPO_ROOT / "tools" / "xiamen" / "raw" / "dem_z14" / "xiamen_south_dem_z14.npy"
+DEM_Z14_META = REPO_ROOT / "tools" / "xiamen" / "raw" / "dem_z14" / "meta.json"
+
+REF_LAT = 24.492
+REF_LON = 118.126
+METERS_PER_DEG_LAT = 110760.0
+METERS_PER_DEG_LON = 111320.0 * math.cos(math.radians(REF_LAT))
+WORLD_SCALE = 0.5
+
+SEA_Y = -1.6
+SKIRT_BOTTOM_Y = -3.8
+TRACK_HALF_W = 11.0
+TRACK_Y_OFFSET = 0.18
+TUNNEL_CLEAR_H = 7.4
+PORTAL_BEAM_TOP_H = 13.6  # Matches HuandaoTrackBuilder: 7.4m vault + 6.2m concrete headwall
+FINE_CELL = 12.0   # Local terrain grid spacing around mountain tunnels & Qianpu underpass
+COARSE_CELL = 36.0 # Exact 3x multiple of FINE_CELL
+
+
+class HeightSampler:
+    def __init__(self, bin_path: Path, meta_path: Path) -> None:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        self.meta = meta
+        self.w = int(meta["width"])
+        self.h = int(meta["height"])
+        self.min_x = float(meta["min_x"])
+        self.max_x = float(meta["max_x"])
+        self.min_z = float(meta["min_z"])
+        self.max_z = float(meta["max_z"])
+        self.grid = np.fromfile(bin_path, dtype=np.float32).reshape((self.h, self.w))
+
+    def sample_vec(self, xx: np.ndarray, zz: np.ndarray) -> np.ndarray:
+        fx = np.clip((xx - self.min_x) / (self.max_x - self.min_x) * (self.w - 1), 0.0, self.w - 1.001)
+        fz = np.clip((zz - self.min_z) / (self.max_z - self.min_z) * (self.h - 1), 0.0, self.h - 1.001)
+        ix = np.floor(fx).astype(np.int32)
+        iz = np.floor(fz).astype(np.int32)
+        tx = fx - ix
+        tz = fz - iz
+        v00 = self.grid[iz, ix]
+        v10 = self.grid[iz, ix + 1]
+        v01 = self.grid[iz + 1, ix]
+        v11 = self.grid[iz + 1, ix + 1]
+        return ((v00 * (1.0 - tx) + v10 * tx) * (1.0 - tz) + (v01 * (1.0 - tx) + v11 * tx) * tz).astype(np.float32)
+
+
+def rasterize_polys_bounds(
+    polys: List[List[Tuple[float, float]]],
+    min_x: float,
+    max_x: float,
+    min_z: float,
+    max_z: float,
+    w: int,
+    h: int,
+) -> np.ndarray:
+    img = Image.new("L", (w, h), 0)
+    draw = ImageDraw.Draw(img)
+    sx = (w - 1) / (max_x - min_x)
+    sz = (h - 1) / (max_z - min_z)
+    for poly in polys:
+        if len(poly) < 3:
+            continue
+        pts = [((p[0] - min_x) * sx, (p[1] - min_z) * sz) for p in poly]
+        draw.polygon(pts, fill=255)
+    return np.asarray(img, dtype=np.uint8) > 127
+
+
+def build_strip_poly(samples: List[dict], i0: int, i1: int, half_w: float) -> List[Tuple[float, float]]:
+    """Build closed 2D corridor polygon along track samples [i0..i1] with width 2*half_w."""
+    left = []
+    right = []
+    for k in range(i0, i1 + 1):
+        s = samples[k]
+        px, pz = float(s["x"]), float(s["z"])
+        rx, rz = float(s["rx"]), float(s["rz"])
+        left.append((px - rx * half_w, pz - rz * half_w))
+        right.append((px + rx * half_w, pz + rz * half_w))
+    return left + list(reversed(right))
+
+
+def dist_to_segment_vec(
+    px: np.ndarray, pz: np.ndarray, ax: float, az: float, bx: float, bz: float
+) -> Tuple[np.ndarray, np.ndarray]:
+    abx, abz = bx - ax, bz - az
+    ab2 = abx * abx + abz * abz
+    if ab2 < 1e-8:
+        return np.hypot(px - ax, pz - az), np.zeros_like(px)
+    t = np.clip(((px - ax) * abx + (pz - az) * abz) / ab2, 0.0, 1.0)
+    cx = ax + t * abx
+    cz = az + t * abz
+    return np.hypot(px - cx, pz - cz), t
+
+
+def smoothstep_vec(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
+    t = np.clip((x - edge0) / max(edge1 - edge0, 1e-6), 0.0, 1.0)
+    return (t * t * (3.0 - 2.0 * t)).astype(np.float32)
+
+
+def gaussian_smooth_2d(arr: np.ndarray, sigma: float = 0.75) -> np.ndarray:
+    radius = max(1, int(math.ceil(sigma * 3.0)))
+    ax = np.arange(-radius, radius + 1, dtype=np.float32)
+    k = np.exp(-(ax * ax) / (2.0 * sigma * sigma))
+    k /= np.sum(k)
+    tmp = np.apply_along_axis(lambda r: np.convolve(np.pad(r, radius, mode="edge"), k, mode="valid"), 1, arr)
+    out = np.apply_along_axis(lambda c: np.convolve(np.pad(c, radius, mode="edge"), k, mode="valid"), 0, tmp)
+    return out.astype(np.float32)
+
+
+class DemZ14Sampler:
+    """High-res (~8.7m/px) Terrarium z=14 real-world elevation sampler (1:1 meters)."""
+
+    def __init__(self, npy_path: Path, meta_path: Path) -> None:
+        self.available = npy_path.exists() and meta_path.exists()
+        if not self.available:
+            return
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        self.z = int(meta["z"])
+        self.x0 = float(meta["x0"])
+        self.y0 = float(meta["y0"])
+        raw = np.load(npy_path).astype(np.float32)
+        # Light smoothing removes 1m SRTM stair-steps while preserving >97% of real peak altitude.
+        self.mosaic = gaussian_smooth_2d(np.maximum(raw, 0.0), sigma=0.75)
+        self.h, self.w = self.mosaic.shape
+
+    def sample_vec(self, xx: np.ndarray, zz: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        if not self.available:
+            return np.zeros_like(xx, dtype=np.float32), np.zeros(xx.shape, dtype=bool)
+        lat = REF_LAT - (zz / WORLD_SCALE) / METERS_PER_DEG_LAT
+        lon = REF_LON + (xx / WORLD_SCALE) / METERS_PER_DEG_LON
+        n = 2.0 ** self.z
+        fx = (lon + 180.0) / 360.0 * n
+        lat_r = np.radians(lat)
+        fy = (1.0 - np.log(np.tan(lat_r) + 1.0 / np.cos(lat_r)) / math.pi) / 2.0 * n
+        px = (fx - self.x0) * 256.0
+        py = (fy - self.y0) * 256.0
+        in_bounds = (px >= 1.0) & (px <= self.w - 2.001) & (py >= 1.0) & (py <= self.h - 2.001)
+        px_c = np.clip(px, 0.0, self.w - 1.001)
+        py_c = np.clip(py, 0.0, self.h - 1.001)
+        ix = np.floor(px_c).astype(np.int32)
+        iy = np.floor(py_c).astype(np.int32)
+        tx = px_c - ix
+        ty = py_c - iy
+        v00 = self.mosaic[iy, ix]
+        v10 = self.mosaic[iy, ix + 1]
+        v01 = self.mosaic[iy + 1, ix]
+        v11 = self.mosaic[iy + 1, ix + 1]
+        vals = ((v00 * (1.0 - tx) + v10 * tx) * (1.0 - ty) + (v01 * (1.0 - tx) + v11 * tx) * ty).astype(np.float32)
+        return vals, in_bounds
+
+
+def min_dist_to_segments_grid(
+    xx: np.ndarray,
+    zz: np.ndarray,
+    xs: np.ndarray,
+    zs: np.ndarray,
+    segs: List[dict],
+    max_pad: float,
+) -> np.ndarray:
+    nx, nz = len(xs), len(zs)
+    out = np.full(xx.shape, 9999.0, dtype=np.float32)
+    for seg in segs:
+        ax, az = seg["ax"], seg["az"]
+        bx, bz = seg["bx"], seg["bz"]
+        minx, maxx = min(ax, bx) - max_pad, max(ax, bx) + max_pad
+        minz, maxz = min(az, bz) - max_pad, max(az, bz) + max_pad
+        ix0 = max(0, int(np.searchsorted(xs, minx)) - 1)
+        ix1 = min(nx, int(np.searchsorted(xs, maxx)) + 1)
+        iz0 = max(0, int(np.searchsorted(zs, minz)) - 1)
+        iz1 = min(nz, int(np.searchsorted(zs, maxz)) + 1)
+        if ix1 <= ix0 or iz1 <= iz0:
+            continue
+        d, _ = dist_to_segment_vec(xx[iz0:iz1, ix0:ix1], zz[iz0:iz1, ix0:ix1], ax, az, bx, bz)
+        cur = out[iz0:iz1, ix0:ix1]
+        cur[:] = np.minimum(cur, d)
+    return out
+
+
+def compute_base_elevation(
+    xx: np.ndarray,
+    zz: np.ndarray,
+    xs: np.ndarray,
+    zs: np.ndarray,
+    hmap: HeightSampler,
+    dem_z14: DemZ14Sampler,
+    tunnel_segs: List[dict],
+    open_segs: List[dict],
+    city_road_segs: List[dict],
+    portal_guards: List[dict],
+) -> np.ndarray:
+    """Base 0.5x heightmap everywhere + smooth 1:1 real-world Terrarium z=14 uplift on mountain tunnel ridges."""
+    base_y = hmap.sample_vec(xx, zz)
+    if not dem_z14.available or not tunnel_segs:
+        return base_y
+
+    z14_y, in_b = dem_z14.sample_vec(xx, zz)
+    # Only evaluate uplift where z=14 covers the point and sits taller than 0.5x base
+    cand = in_b & (z14_y > base_y)
+    if not np.any(cand):
+        return base_y
+
+    d_tun = min_dist_to_segments_grid(xx, zz, xs, zs, tunnel_segs, max_pad=620.0)
+    # Full 1:1 real-world height across each tunnel ridge & nearby peak (e.g. Baicheng 75m / north peak 148m),
+    # tapering cleanly back to 0.5x city datum between 260m and 580m outside the tunnel line.
+    w_prox = 1.0 - smoothstep_vec(260.0, 580.0, d_tun)
+    w_elev = smoothstep_vec(10.0, 22.0, z14_y)
+    w_lift = w_prox * w_elev
+
+    # Keep non-excluded city roads on hillside flanks aligned with their baked 0.5x elevations.
+    if city_road_segs and np.any(w_lift > 0.001):
+        d_city = min_dist_to_segments_grid(xx, zz, xs, zs, city_road_segs, max_pad=76.0)
+        w_city = smoothstep_vec(22.0, 68.0, d_city)
+        # Never suppress real mountain height right over the tunnel bore itself.
+        over_bore = d_tun <= 26.0
+        w_lift *= np.where(over_bore, 1.0, w_city)
+
+    # Keep open/bridge Huandao road segments aligned with track_y, WITHOUT letting approach roads
+    # collapse mountain ridges behind the tunnel portal planes!
+    if open_segs and np.any(w_lift > 0.001):
+        d_open = min_dist_to_segments_grid(xx, zz, xs, zs, open_segs, max_pad=75.0)
+        w_open = smoothstep_vec(18.0, 64.0, d_open)
+        behind_portal = np.zeros(xx.shape, dtype=bool)
+        for pg in portal_guards:
+            rx = xx - pg["px"]
+            rz = zz - pg["pz"]
+            along = rx * pg["ifx"] + rz * pg["ifz"]
+            lat = np.abs(-rx * pg["ifz"] + rz * pg["ifx"])
+            behind_portal |= (along >= -1.0) & (along <= 120.0) & (lat <= 54.0)
+        w_open = np.where(behind_portal | (d_tun <= 22.0), 1.0, w_open)
+        w_lift *= w_open
+
+    return (base_y + (z14_y - base_y) * w_lift * cand).astype(np.float32)
+
+
+def build_grid_surface(
+    xs: np.ndarray,
+    zs: np.ndarray,
+    hmap: HeightSampler,
+    dem_z14: DemZ14Sampler,
+    land_mask_fn,
+    park_mask_fn,
+    beach_mask_fn,
+    cutout_polys: List[dict],
+    exclude_rects: List[Tuple[float, float, float, float]],
+    open_samples: List[dict],
+    covered_samples: List[dict],
+    all_tunnel_segs: List[dict],
+    city_road_segs: List[dict],
+    portal_guards: List[dict],
+    is_fine: bool = False,
+    recess_open: bool = True,
+    snap_border_to_coarse: bool = False,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Build a vertex-indexed triangle surface for a rectangular (xs, zs) grid."""
+    nx, nz = len(xs), len(zs)
+    xx, zz = np.meshgrid(xs, zs)
+    yy = compute_base_elevation(
+        xx, zz, xs, zs, hmap, dem_z14,
+        all_tunnel_segs, open_samples, city_road_segs, portal_guards,
+    )
+
+    land = land_mask_fn(xx, zz)
+    park = park_mask_fn(xx, zz)
+    beach = beach_mask_fn(xx, zz)
+
+    # Gently drop coastal edge vertices (land pixels neighboring water) below sea level
+    # so the terrain hugs the shoreline naturally with zero floating steps.
+    pad = np.pad(land, 1, mode="constant", constant_values=False)
+    is_inner = (
+        pad[1:-1, 1:-1]
+        & pad[:-2, 1:-1]
+        & pad[2:, 1:-1]
+        & pad[1:-1, :-2]
+        & pad[1:-1, 2:]
+    )
+    is_water = ~land
+    yy = np.where(is_water, SKIRT_BOTTOM_Y, yy)
+
+    # Smooth organic hillside cover envelope over covered mountain tunnel vaults:
+    # - Ensures >= 2.4m cover above vault everywhere AND backs the 13.6m portal headwall cleanly
+    #   behind each mouth (so zero blue-sky slit appears behind the concrete lintel).
+    # - Uses a smooth cosine shoulder out to 58m laterally so low coastal ends (e.g. Baicheng east toe)
+    #   blend naturally into adjacent ground instead of forming flat-topped rectangular dikes.
+    if covered_samples:
+        req_min = np.full(yy.shape, -9999.0, dtype=np.float32)
+        for seg in covered_samples:
+            ax, az, ay = seg["ax"], seg["az"], seg["ay"]
+            bx, bz, by = seg["bx"], seg["bz"], seg["by"]
+            center_req = seg["cover_h"]
+            pad_r = 62.0
+            minx, maxx = min(ax, bx) - pad_r, max(ax, bx) + pad_r
+            minz, maxz = min(az, bz) - pad_r, max(az, bz) + pad_r
+            ix0 = max(0, int(np.searchsorted(xs, minx)) - 1)
+            ix1 = min(nx, int(np.searchsorted(xs, maxx)) + 1)
+            iz0 = max(0, int(np.searchsorted(zs, minz)) - 1)
+            iz1 = min(nz, int(np.searchsorted(zs, maxz)) + 1)
+            if ix1 <= ix0 or iz1 <= iz0:
+                continue
+            sxx = xx[iz0:iz1, ix0:ix1]
+            szz = zz[iz0:iz1, ix0:ix1]
+            sland = land[iz0:iz1, ix0:ix1]
+            d, t = dist_to_segment_vec(sxx, szz, ax, az, bx, bz)
+            in_env = (d <= 58.0) & sland
+            if not np.any(in_env):
+                continue
+            base_deck = (ay + (by - ay) * t) + TRACK_Y_OFFSET
+            top_req = base_deck + center_req
+            # Flat crest across vault width (0..15m), smooth cosine hillside shoulder (15..58m)
+            bell_t = np.clip((d - 15.0) / 43.0, 0.0, 1.0)
+            bell = np.power(0.5 * (1.0 + np.cos(math.pi * bell_t)), 1.35)
+            local_base = yy[iz0:iz1, ix0:ix1]
+            # Only lift vertices whose natural z=14 terrain falls below the cover envelope.
+            target = np.maximum(local_base, local_base + (top_req - local_base) * bell)
+            # Keep portal-side front lip open: never lift vertices within 3.5m of any portal headwall plane.
+            allow = in_env.copy()
+            for pg in portal_guards:
+                rx = sxx - pg["px"]
+                rz = szz - pg["pz"]
+                along = rx * pg["ifx"] + rz * pg["ifz"]
+                lat = np.abs(-rx * pg["ifz"] + rz * pg["ifx"])
+                # Close to this portal and in front of/on the headwall
+                allow &= ~((along < 4.5) & (along > -26.0) & (lat < 36.0))
+            if np.any(allow):
+                rm = req_min[iz0:iz1, ix0:ix1]
+                rm[allow] = np.maximum(rm[allow], target[allow])
+                req_min[iz0:iz1, ix0:ix1] = rm
+        yy = np.where(req_min > -9000.0, np.maximum(yy, req_min), yy)
+
+    # Gently recess terrain directly beneath open & approach/bridge sections of HuandaoMainTrack
+    # so diagonal terrain triangles NEVER poke up through the asphalt deck or bury the car!
+    # Crucially, never let approach road segments recess mountain vertices BEHIND a tunnel portal plane!
+    if recess_open and open_samples:
+        core_margin = (TRACK_HALF_W + 8.0) if is_fine else (TRACK_HALF_W + 24.0)
+        sh_width = 12.0 if is_fine else 14.0
+        max_margin = core_margin + sh_width
+        min_d_arr = np.full(yy.shape, 999.0, dtype=np.float32)
+        ref_y_arr = yy.copy()
+        for seg in open_samples:
+            ax, az, ay = seg["ax"], seg["az"], seg["ay"]
+            bx, bz, by = seg["bx"], seg["bz"], seg["by"]
+            pad_r = max_margin + 6.0
+            minx, maxx = min(ax, bx) - pad_r, max(ax, bx) + pad_r
+            minz, maxz = min(az, bz) - pad_r, max(az, bz) + pad_r
+            ix0 = max(0, int(np.searchsorted(xs, minx)) - 1)
+            ix1 = min(nx, int(np.searchsorted(xs, maxx)) + 1)
+            iz0 = max(0, int(np.searchsorted(zs, minz)) - 1)
+            iz1 = min(nz, int(np.searchsorted(zs, maxz)) + 1)
+            if ix1 <= ix0 or iz1 <= iz0:
+                continue
+            sxx = xx[iz0:iz1, ix0:ix1]
+            szz = zz[iz0:iz1, ix0:ix1]
+            d, t = dist_to_segment_vec(sxx, szz, ax, az, bx, bz)
+            # Protect mountain faces sitting behind any tunnel portal headwall plane!
+            for pg in portal_guards:
+                rx = sxx - pg["px"]
+                rz = szz - pg["pz"]
+                along = rx * pg["ifx"] + rz * pg["ifz"]
+                lat = np.abs(-rx * pg["ifz"] + rz * pg["ifx"])
+                shielded = (along > -1.0) & (along < 92.0) & (lat < 54.0)
+                if np.any(shielded):
+                    d = np.where(shielded, 999.0, d)
+            cur = min_d_arr[iz0:iz1, ix0:ix1]
+            better = d < cur
+            if np.any(better):
+                cur[better] = d[better]
+                ry = (ay + (by - ay) * t).astype(np.float32)
+                ry_slice = ref_y_arr[iz0:iz1, ix0:ix1]
+                ry_slice[better] = ry[better]
+                min_d_arr[iz0:iz1, ix0:ix1] = cur
+                ref_y_arr[iz0:iz1, ix0:ix1] = ry_slice
+
+        in_core = (min_d_arr < core_margin) & land
+        in_shoulder = (min_d_arr >= core_margin) & (min_d_arr < max_margin) & land
+        yy = np.where(in_core, np.minimum(yy, ref_y_arr - 0.90), yy)
+        if np.any(in_shoulder):
+            w = 1.0 - (min_d_arr[in_shoulder] - core_margin) / sh_width
+            w = np.clip(w, 0.0, 1.0)
+            target = np.minimum(yy[in_shoulder], ref_y_arr[in_shoulder] - 0.65)
+            yy[in_shoulder] = yy[in_shoulder] * (1.0 - w) + target * w
+
+    # Snap intermediate border vertices of fine 12m patches linearly to their enclosing 36m coarse corners
+    # so the coarse-to-fine seam is 100% watertight with zero T-junction cracks.
+    if snap_border_to_coarse and nx >= 4 and nz >= 4 and (nx - 1) % 3 == 0 and (nz - 1) % 3 == 0:
+        for row_idx in (0, nz - 1):
+            for c0 in range(0, nx - 1, 3):
+                y0, y1 = float(yy[row_idx, c0]), float(yy[row_idx, c0 + 3])
+                yy[row_idx, c0 + 1] = y0 + (y1 - y0) * (1.0 / 3.0)
+                yy[row_idx, c0 + 2] = y0 + (y1 - y0) * (2.0 / 3.0)
+        for col_idx in (0, nx - 1):
+            for r0 in range(0, nz - 1, 3):
+                y0, y1 = float(yy[r0, col_idx]), float(yy[r0 + 3, col_idx])
+                yy[r0 + 1, col_idx] = y0 + (y1 - y0) * (1.0 / 3.0)
+                yy[r0 + 2, col_idx] = y0 + (y1 - y0) * (2.0 / 3.0)
+
+    # Cell mask: quad (iz, ix) is kept if at least one corner is land
+    c_land = land[:-1, :-1] | land[:-1, 1:] | land[1:, :-1] | land[1:, 1:]
+    cx = 0.25 * (xx[:-1, :-1] + xx[:-1, 1:] + xx[1:, :-1] + xx[1:, 1:])
+    cz = 0.25 * (zz[:-1, :-1] + zz[:-1, 1:] + zz[1:, :-1] + zz[1:, 1:])
+
+    keep = c_land.copy()
+    for rx0, rx1, rz0, rz1 in exclude_rects:
+        keep &= ~((cx >= rx0) & (cx <= rx1) & (cz >= rz0) & (cz <= rz1))
+
+    # Compute vertex-based cutout mask (used to drop trench/portal quads AND build watertight rock-cut skirts).
+    c_cut = np.zeros(keep.shape, dtype=bool)
+    if cutout_polys:
+        v_cut = np.zeros(yy.shape, dtype=bool)
+        for seg in cutout_polys:
+            ax, az = seg["ax"], seg["az"]
+            bx, bz = seg["bx"], seg["bz"]
+            hw = seg["half_w"]
+            pad_r = hw + 2.0
+            minx, maxx = min(ax, bx) - pad_r, max(ax, bx) + pad_r
+            minz, maxz = min(az, bz) - pad_r, max(az, bz) + pad_r
+            ix0 = max(0, int(np.searchsorted(xs, minx)) - 1)
+            ix1 = min(nx, int(np.searchsorted(xs, maxx)) + 1)
+            iz0 = max(0, int(np.searchsorted(zs, minz)) - 1)
+            iz1 = min(nz, int(np.searchsorted(zs, maxz)) + 1)
+            if ix1 <= ix0 or iz1 <= iz0:
+                continue
+            d, _ = dist_to_segment_vec(xx[iz0:iz1, ix0:ix1], zz[iz0:iz1, ix0:ix1], ax, az, bx, bz)
+            v_cut[iz0:iz1, ix0:ix1] |= d <= hw
+        c_cut = v_cut[:-1, :-1] | v_cut[:-1, 1:] | v_cut[1:, :-1] | v_cut[1:, 1:]
+        keep &= ~c_cut
+
+    if not np.any(keep):
+        return (
+            np.zeros((0, 3), dtype=np.float32),
+            np.zeros((0, 3), dtype=np.float32),
+            np.zeros((0, 4), dtype=np.uint8),
+            np.zeros((0,), dtype=np.uint32),
+        )
+
+    # Compute smooth heightfield normals on full grid
+    dx = float(xs[1] - xs[0])
+    dz = float(zs[1] - zs[0])
+    dy_dx = np.gradient(yy, dx, axis=1)
+    dy_dz = np.gradient(yy, dz, axis=0)
+    nx_arr = -dy_dx
+    ny_arr = np.ones_like(yy)
+    nz_arr = -dy_dz
+    nlen = np.maximum(np.sqrt(nx_arr * nx_arr + ny_arr * ny_arr + nz_arr * nz_arr), 1e-6)
+    nx_arr /= nlen
+    ny_arr /= nlen
+    nz_arr /= nlen
+
+    # Landuse RGBA vertex weights for xiamen_terrain.gdshader:
+    # R = grass_coastal, G = grass_hill (slopes & high elevation), B = grass_park, A = sand
+    slope = 1.0 - ny_arr
+    elev_w = np.clip((yy - 14.0) / 68.0, 0.0, 1.0)
+    hill_w = np.clip(np.maximum(elev_w, slope * 4.2), 0.0, 1.0)
+    # Near coastline edges without high cliffs, blend sandy shore
+    shore_w = np.where(land & (~is_inner) & (yy < 6.5), 0.72, 0.0).astype(np.float32)
+    sand_w = np.maximum(beach.astype(np.float32), shore_w)
+    park_w = np.where(park, 0.92, 0.0).astype(np.float32) * (1.0 - sand_w)
+    hill_w = hill_w * (1.0 - sand_w * 0.85)
+    coastal_w = np.clip(1.0 - np.maximum(hill_w, np.maximum(park_w, sand_w)), 0.0, 1.0)
+    # Normalize weights so R+G+B+A = 255
+    wsum = np.maximum(coastal_w + hill_w + park_w + sand_w, 1e-5)
+    col_r = np.clip(coastal_w / wsum * 255.0, 0, 255).astype(np.uint8)
+    col_g = np.clip(hill_w / wsum * 255.0, 0, 255).astype(np.uint8)
+    col_b = np.clip(park_w / wsum * 255.0, 0, 255).astype(np.uint8)
+    col_a = np.clip(sand_w / wsum * 255.0, 0, 255).astype(np.uint8)
+
+    # Compact active vertices
+    used_v = np.zeros((nz, nx), dtype=bool)
+    used_v[:-1, :-1] |= keep
+    used_v[:-1, 1:] |= keep
+    used_v[1:, :-1] |= keep
+    used_v[1:, 1:] |= keep
+
+    vid = np.full((nz, nx), -1, dtype=np.int32)
+    v_coords = np.nonzero(used_v)
+    num_v = len(v_coords[0])
+    vid[v_coords] = np.arange(num_v, dtype=np.int32)
+
+    positions = np.stack([xx[v_coords], yy[v_coords], zz[v_coords]], axis=1).astype(np.float32)
+    normals = np.stack([nx_arr[v_coords], ny_arr[v_coords], nz_arr[v_coords]], axis=1).astype(np.float32)
+    colors = np.stack([col_r[v_coords], col_g[v_coords], col_b[v_coords], col_a[v_coords]], axis=1).astype(np.uint8)
+
+    kz, kx = np.nonzero(keep)
+    i00 = vid[kz, kx]
+    i10 = vid[kz, kx + 1]
+    i01 = vid[kz + 1, kx]
+    i11 = vid[kz + 1, kx + 1]
+    # Godot clockwise winding for +Y upward normal: (p00, p10, p11) and (p00, p11, p01)
+    # Check: (p11 - p00) x (p10 - p00) = (dx,0,dz) x (dx,0,0) = (0, +dx*dz, 0) -> UP!
+    t1 = np.stack([i00, i10, i11], axis=1)
+    t2 = np.stack([i00, i11, i01], axis=1)
+    indices = np.concatenate([t1, t2], axis=0).astype(np.uint32).reshape(-1)
+
+    # Seal EVERY mountain portal cutout boundary edge with a double-sided rocky hillside skirt
+    # so zero sky holes appear above portal lintels and zero ocean slits appear beside wing walls!
+    if is_fine and np.any(c_cut) and portal_guards:
+        skirt_pos = []
+        skirt_nrm = []
+        skirt_col = []
+        skirt_idx = []
+        sv_off = len(positions)
+        cut_kz, cut_kx = np.nonzero(keep)
+        nz_q, nx_q = keep.shape
+
+        def add_skirt_edge(p0z: int, p0x: int, p1z: int, p1x: int, n_out: Tuple[float, float]) -> None:
+            nonlocal sv_off
+            ax, ay, az = float(xx[p0z, p0x]), float(yy[p0z, p0x]), float(zz[p0z, p0x])
+            bx, by, bz = float(xx[p1z, p1x]), float(yy[p1z, p1x]), float(zz[p1z, p1x])
+            mx, mz = 0.5 * (ax + bx), 0.5 * (az + bz)
+            # Find nearest mountain portal guard within 68m
+            best_d = 999.0
+            best_pg = None
+            for pg in portal_guards:
+                dd = math.hypot(mx - pg["px"], mz - pg["pz"])
+                if dd < best_d:
+                    best_d = dd
+                    best_pg = pg
+            if best_pg is None or best_d > 68.0:
+                return
+            deck_y = best_pg["deck_y"]
+            # Check each endpoint's along/lateral offset relative to the nearest portal plane
+            def drop_y(vx: float, vy: float, vz: float) -> float:
+                rx = vx - best_pg["px"]
+                rz = vz - best_pg["pz"]
+                along = rx * best_pg["ifx"] + rz * best_pg["ifz"]
+                lat = abs(-rx * best_pg["ifz"] + rz * best_pg["ifx"])
+                # Never hang a skirt across open roadway/canyon air in front of the portal when |lat| < 13.5m!
+                if lat < 13.5:
+                    if along < -1.0:
+                        return vy
+                    # Behind/atop portal concrete headwall: stop safely inside concrete lintel (11.8m > 7.4m clear)
+                    return min(vy, deck_y + 11.8)
+                # Outside wing walls (|lat| >= 13.5m): drop cleanly below road deck to seal side flanks & canyon walls
+                return min(vy, deck_y - 2.6)
+
+            ay_b = drop_y(ax, ay, az)
+            by_b = drop_y(bx, by, bz)
+            if ay - ay_b < 0.25 and by - by_b < 0.25:
+                return
+            # Double-sided quad (front + back) with outward horizontal rock-cliff normal
+            ex, ez = bx - ax, bz - az
+            el = math.hypot(ex, ez) or 1.0
+            nx_e, nz_e = n_out[0], n_out[1]
+            skirt_pos.extend([
+                [ax, ay, az], [bx, by, bz], [bx, by_b, bz], [ax, ay_b, az],
+            ])
+            skirt_nrm.extend([
+                [nx_e, 0.28, nz_e], [nx_e, 0.28, nz_e], [nx_e, 0.28, nz_e], [nx_e, 0.28, nz_e],
+            ])
+            # Hill-grass + steep cliff shading (shader blends mossy granite via normal.y)
+            skirt_col.extend([[0, 255, 0, 0]] * 4)
+            skirt_idx.extend([
+                sv_off, sv_off + 1, sv_off + 2, sv_off, sv_off + 2, sv_off + 3,
+                sv_off, sv_off + 2, sv_off + 1, sv_off, sv_off + 3, sv_off + 2,
+            ])
+            sv_off += 4
+
+        for qz, qx in zip(cut_kz, cut_kx):
+            # North neighbor (qz - 1) dropped by c_cut
+            if qz > 0 and c_cut[qz - 1, qx] and not keep[qz - 1, qx]:
+                add_skirt_edge(qz, qx, qz, qx + 1, (0.0, -1.0))
+            # South neighbor (qz + 1) dropped by c_cut
+            if qz + 1 < nz_q and c_cut[qz + 1, qx] and not keep[qz + 1, qx]:
+                add_skirt_edge(qz + 1, qx, qz + 1, qx + 1, (0.0, 1.0))
+            # West neighbor (qx - 1) dropped by c_cut
+            if qx > 0 and c_cut[qz, qx - 1] and not keep[qz, qx - 1]:
+                add_skirt_edge(qz, qx, qz + 1, qx, (-1.0, 0.0))
+            # East neighbor (qx + 1) dropped by c_cut
+            if qx + 1 < nx_q and c_cut[qz, qx + 1] and not keep[qz, qx + 1]:
+                add_skirt_edge(qz, qx + 1, qz + 1, qx + 1, (1.0, 0.0))
+
+        # Horizontal watertight floor/roof seals inside dropped mountain portal cutout quads:
+        # - Behind headwall (along >= 0.0): cap at deck_y + 12.1m (safely inside 13.6m lintel & 4.7m above 7.4m bore!)
+        # - In front of headwall (along < 0.0): cap at deck_y - 1.15m (underneath road deck, hiding ocean slivers!)
+        drop_kz, drop_kx = np.nonzero(c_cut & c_land)
+        for qz, qx in zip(drop_kz, drop_kx):
+            mx = float(0.5 * (xx[qz, qx] + xx[qz + 1, qx + 1]))
+            mz = float(0.5 * (zz[qz, qx] + zz[qz + 1, qx + 1]))
+            best_d = 999.0
+            best_pg = None
+            for pg in portal_guards:
+                dd = math.hypot(mx - pg["px"], mz - pg["pz"])
+                if dd < best_d:
+                    best_d = dd
+                    best_pg = pg
+            if best_pg is None or best_d > 68.0:
+                continue
+            # Only place the upper roof cap behind the portal headwall front face (all corners along >= -2.5m)
+            # so zero overhang ever protrudes in front of the green portal sign!
+            corners_x = (xx[qz, qx], xx[qz, qx + 1], xx[qz + 1, qx + 1], xx[qz + 1, qx])
+            corners_z = (zz[qz, qx], zz[qz, qx + 1], zz[qz + 1, qx + 1], zz[qz + 1, qx])
+            min_along = min(
+                float((cx_v - best_pg["px"]) * best_pg["ifx"] + (cz_v - best_pg["pz"]) * best_pg["ifz"])
+                for cx_v, cz_v in zip(corners_x, corners_z)
+            )
+            deck_y = best_pg["deck_y"]
+            if min_along >= -2.5:
+                cap_y = deck_y + 12.1
+            else:
+                # Sample minimum local road deck height across nearby open/bridge segments so
+                # ascending approaches (e.g. Zengshan idx=438) never get a cap lip above the road!
+                local_decks = [
+                    min(seg["ay"], seg["by"]) + TRACK_Y_OFFSET
+                    for seg in open_samples
+                    if math.hypot(0.5 * (seg["ax"] + seg["bx"]) - mx, 0.5 * (seg["az"] + seg["bz"]) - mz) < 42.0
+                ]
+                ref_floor = min(local_decks) if local_decks else deck_y
+                min_corner_y = float(min(yy[qz, qx], yy[qz, qx + 1], yy[qz + 1, qx + 1], yy[qz + 1, qx]))
+                cap_y = min(ref_floor - 1.35, min_corner_y)
+            p00 = [float(xx[qz, qx]), cap_y, float(zz[qz, qx])]
+            p10 = [float(xx[qz, qx + 1]), cap_y, float(zz[qz, qx + 1])]
+            p11 = [float(xx[qz + 1, qx + 1]), cap_y, float(zz[qz + 1, qx + 1])]
+            p01 = [float(xx[qz + 1, qx]), cap_y, float(zz[qz + 1, qx])]
+            skirt_pos.extend([p00, p10, p11, p01])
+            skirt_nrm.extend([[0.0, 1.0, 0.0]] * 4)
+            skirt_col.extend([[0, 255, 0, 0]] * 4)
+            skirt_idx.extend([sv_off, sv_off + 1, sv_off + 2, sv_off, sv_off + 2, sv_off + 3])
+            sv_off += 4
+
+        if skirt_idx:
+            positions = np.concatenate([positions, np.asarray(skirt_pos, dtype=np.float32)], axis=0)
+            normals = np.concatenate([normals, np.asarray(skirt_nrm, dtype=np.float32)], axis=0)
+            # Re-normalize skirt normals
+            sl = np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-6)
+            normals = (normals / sl).astype(np.float32)
+            colors = np.concatenate([colors, np.asarray(skirt_col, dtype=np.uint8)], axis=0)
+            indices = np.concatenate([indices, np.asarray(skirt_idx, dtype=np.uint32)], axis=0)
+
+    return positions, normals, colors, indices
+
+
+def load_city_road_segments(excl_way_ids: set, bounds: Tuple[float, float, float, float]) -> List[dict]:
+    """Load non-excluded city road segments overlapping the mountain tunnel belt to keep them unburied."""
+    if not MANIFEST_JSON.exists():
+        return []
+    manifest = json.loads(MANIFEST_JSON.read_text(encoding="utf-8"))
+    bx0, bx1, bz0, bz1 = bounds
+    segs: List[dict] = []
+    for ch in manifest.get("chunks", []):
+        cx, cz = int(ch["cx"]), int(ch["cz"])
+        if (cx + 1) * 500.0 < bx0 or cx * 500.0 > bx1 or (cz + 1) * 500.0 < bz0 or cz * 500.0 > bz1:
+            continue
+        cf = REPO_ROOT / str(ch["file"]).replace("res://", "")
+        if not cf.exists():
+            continue
+        cd = json.loads(cf.read_text(encoding="utf-8"))
+        for r in cd.get("roads", []):
+            rid = int(r.get("id", -1))
+            if rid in excl_way_ids or (rid // 10) in excl_way_ids:
+                continue
+            pts = r.get("pts", [])
+            for k in range(len(pts) - 1):
+                ax, az = float(pts[k][0]), float(pts[k][1])
+                bx, bz = float(pts[k + 1][0]), float(pts[k + 1][1])
+                if max(ax, bx) < bx0 or min(ax, bx) > bx1 or max(az, bz) < bz0 or min(az, bz) > bz1:
+                    continue
+                segs.append({"ax": ax, "az": az, "bx": bx, "bz": bz})
+    return segs
+
+
+def main() -> int:
+    hmap = HeightSampler(HMAP_BIN, HMAP_META)
+    dem_z14 = DemZ14Sampler(DEM_Z14_NPY, DEM_Z14_META)
+    print(f"DEM z=14 loaded: available={dem_z14.available}" + (f" ({dem_z14.w}x{dem_z14.h})" if dem_z14.available else ""))
+    overview = json.loads(OVERVIEW_JSON.read_text(encoding="utf-8"))
+    track = json.loads(TRACK_JSON.read_text(encoding="utf-8"))
+    samples = track["samples"]
+    tunnels = track["tunnels"]
+    excl_way_ids = {int(w) for w in track.get("excluded_way_ids", [])}
+
+    meta = hmap.meta
+    min_x, max_x = float(meta["min_x"]), float(meta["max_x"])
+    min_z, max_z = float(meta["min_z"]), float(meta["max_z"])
+
+    # High-res 2D mask lookup (1024x1024 -> ~8.5m precision!)
+    MW, MH = 1024, 1024
+    island_poly = overview["island_polygon"]
+    islet_polys = [isl["pts"] for isl in overview.get("islets", []) if len(isl.get("pts", [])) >= 3]
+    park_polys = [pk["pts"] for pk in overview.get("parks", []) if len(pk.get("pts", [])) >= 3]
+    beach_polys = [bc["pts"] for bc in overview.get("beaches", []) if len(bc.get("pts", [])) >= 3]
+
+    land_m = rasterize_polys_bounds([island_poly] + islet_polys, min_x, max_x, min_z, max_z, MW, MH)
+    park_m = rasterize_polys_bounds(park_polys, min_x, max_x, min_z, max_z, MW, MH)
+    beach_m = rasterize_polys_bounds(beach_polys, min_x, max_x, min_z, max_z, MW, MH)
+
+    def make_sampler(mask: np.ndarray):
+        def fn(xx: np.ndarray, zz: np.ndarray) -> np.ndarray:
+            ix = np.clip(np.round((xx - min_x) / (max_x - min_x) * (MW - 1)).astype(np.int32), 0, MW - 1)
+            iz = np.clip(np.round((zz - min_z) / (max_z - min_z) * (MH - 1)).astype(np.int32), 0, MH - 1)
+            return mask[iz, ix]
+        return fn
+
+    land_fn = make_sampler(land_m)
+    park_fn = make_sampler(park_m)
+    beach_fn = make_sampler(beach_m)
+
+    # Collect open/bridge road segments, full mountain tunnel segments (for z=14 ridge uplift),
+    # portal half-space guards (so open approach roads never recess terrain behind a portal headwall),
+    # and covered vault segments (starting >= 1 sample inside mouth with organic portal backing).
+    open_segs: List[dict] = []
+    covered_segs: List[dict] = []
+    all_tunnel_segs: List[dict] = []
+    portal_guards: List[dict] = []
+    m_tunnels = [t for t in tunnels if t["tunnel_kind"] == "mountain"]
+
+    for t in m_tunnels:
+        i0, i1 = int(t["start_idx"]), int(t["end_idx"])
+        # Entry portal: inward direction is +f
+        s0 = samples[i0]
+        portal_guards.append({
+            "px": float(s0["x"]), "pz": float(s0["z"]),
+            "ifx": float(s0["fx"]), "ifz": float(s0["fz"]),
+            "deck_y": float(s0["y"]) + TRACK_Y_OFFSET,
+        })
+        # Exit portal: inward direction is -f
+        s1 = samples[i1]
+        portal_guards.append({
+            "px": float(s1["x"]), "pz": float(s1["z"]),
+            "ifx": -float(s1["fx"]), "ifz": -float(s1["fz"]),
+            "deck_y": float(s1["y"]) + TRACK_Y_OFFSET,
+        })
+        for k in range(i0, i1):
+            a, b = samples[k], samples[k + 1]
+            all_tunnel_segs.append({
+                "ax": float(a["x"]), "az": float(a["z"]),
+                "bx": float(b["x"]), "bz": float(b["z"]),
+            })
+            # Inside vault cover starts >= 1 sample (6m) past mouth; rise gently above portal lintel
+            # (13.9m -> 19.6m at 24..42m in) so even straight-on driver sightlines see green mountain
+            # resting flush atop every concrete portal headwall, blending into the real z=14 ridge!
+            d_in = min(float(a["s"]) - float(s0["s"]), float(s1["s"]) - float(a["s"]))
+            if d_in >= 5.0:
+                if d_in < 12.0:
+                    cover_h = (TUNNEL_CLEAR_H + 2.6) + (PORTAL_BEAM_TOP_H + 1.0 - (TUNNEL_CLEAR_H + 2.6)) * ((d_in - 5.0) / 7.0)
+                elif d_in < 24.0:
+                    cover_h = (PORTAL_BEAM_TOP_H + 1.0) + 5.2 * ((d_in - 12.0) / 12.0)
+                elif d_in < 44.0:
+                    cover_h = PORTAL_BEAM_TOP_H + 6.2
+                elif d_in < 68.0:
+                    cover_h = (PORTAL_BEAM_TOP_H + 6.2) + ((TUNNEL_CLEAR_H + 2.4) - (PORTAL_BEAM_TOP_H + 6.2)) * ((d_in - 44.0) / 24.0)
+                else:
+                    cover_h = TUNNEL_CLEAR_H + 2.4
+                covered_segs.append({
+                    "ax": float(a["x"]), "az": float(a["z"]), "ay": float(a["y"]),
+                    "bx": float(b["x"]), "bz": float(b["z"]), "by": float(b["y"]),
+                    "half_w": TRACK_HALF_W,
+                    "cover_h": float(cover_h),
+                })
+
+    for i in range(len(samples) - 1):
+        a, b = samples[i], samples[i + 1]
+        if a["kind"] in ("open", "bridge"):
+            open_segs.append({
+                "ax": float(a["x"]), "az": float(a["z"]), "ay": float(a["y"]),
+                "bx": float(b["x"]), "bz": float(b["z"]), "by": float(b["y"]),
+                "half_w": TRACK_HALF_W,
+            })
+
+    # Load city roads inside bounding box of all mountain tunnels (+650m margin)
+    if m_tunnels:
+        txs = [float(samples[k]["x"]) for t in m_tunnels for k in range(int(t["start_idx"]), int(t["end_idx"]) + 1)]
+        tzs = [float(samples[k]["z"]) for t in m_tunnels for k in range(int(t["start_idx"]), int(t["end_idx"]) + 1)]
+        city_bounds = (min(txs) - 650.0, max(txs) + 650.0, min(tzs) - 650.0, max(tzs) + 650.0)
+        city_road_segs = load_city_road_segments(excl_way_ids, city_bounds)
+        print(f"Loaded {len(city_road_segs)} city road guard segments near southern tunnel ridges")
+    else:
+        city_road_segs = []
+
+    # Build exact segment-distance cutout corridors & fine 12m patch bounds for:
+    # 1) Both portal mouths of every mountain tunnel (narrow slot just behind 5.5m headwall!)
+    # 2) FULL length + flanks of all mountain tunnels (crisp 12m ridge geometry matching z=14 DEM!)
+    # 3) Entire open-air descending & ascending ramps of Qianpu underpass!
+    cutout_segs: List[dict] = []
+    fine_rects: List[Tuple[float, float, float, float]] = []
+
+    def add_cutout_range(i0: int, i1: int, half_w: float) -> None:
+        a_i = max(0, i0)
+        b_i = min(len(samples) - 1, i1)
+        for k in range(a_i, b_i):
+            a, b = samples[k], samples[k + 1]
+            cutout_segs.append({
+                "ax": float(a["x"]), "az": float(a["z"]),
+                "bx": float(b["x"]), "bz": float(b["z"]),
+                "half_w": half_w,
+            })
+
+    def add_patch_for_range(i0: int, i1: int, pad: float = 44.0) -> None:
+        xs_r = [float(samples[k]["x"]) for k in range(max(0, i0), min(len(samples), i1 + 1))]
+        zs_r = [float(samples[k]["z"]) for k in range(max(0, i0), min(len(samples), i1 + 1))]
+        rx0 = math.floor((min(xs_r) - pad) / COARSE_CELL) * COARSE_CELL
+        rx1 = math.ceil((max(xs_r) + pad) / COARSE_CELL) * COARSE_CELL
+        rz0 = math.floor((min(zs_r) - pad) / COARSE_CELL) * COARSE_CELL
+        rz1 = math.ceil((max(zs_r) + pad) / COARSE_CELL) * COARSE_CELL
+        fine_rects.append((rx0, rx1, rz0, rz1))
+
+    for t in tunnels:
+        if t["tunnel_kind"] == "underpass":
+            ri0 = int(t["ramp_start_idx"])
+            ci0 = int(t["covered_start_idx"])
+            ci1 = int(t["covered_end_idx"])
+            ri1 = int(t["ramp_end_idx"])
+            add_cutout_range(ri0 - 1, ci0 + 1, TRACK_HALF_W + 2.4)
+            add_cutout_range(ci1 - 1, ri1 + 1, TRACK_HALF_W + 2.4)
+            add_patch_for_range(ri0 - 1, ci0 + 1, pad=44.0)
+            add_patch_for_range(ci1 - 1, ri1 + 1, pad=44.0)
+        else:
+            i0 = int(t["start_idx"])
+            i1 = int(t["end_idx"])
+            # Cut ONLY the tight mouth slice right at the portal headwall (NOT 24m out onto the approach bridge!),
+            # eliminating blue ocean slits beside approach roads while our rock-cut skirt seals behind the lintel.
+            add_cutout_range(max(0, i0 - 1), min(i1, i0 + 1), TRACK_HALF_W + 1.4)
+            add_cutout_range(max(i0, i1 - 1), min(len(samples) - 1, i1 + 1), TRACK_HALF_W + 1.4)
+            # Full-length crisp 12m patch covering the entire mountain tunnel & ridge flank
+            add_patch_for_range(i0 - 6, i1 + 6, pad=126.0)
+
+    # Also handle tight saddle gaps (<100m, e.g. Jinshanzhai -> Moxinshan 48m viaduct):
+    # cut only the narrow roadway corridor and let the rock-cut canyon skirts wall both sides cleanly!
+    for idx in range(len(m_tunnels) - 1):
+        ta, tb = m_tunnels[idx], m_tunnels[idx + 1]
+        if 0.0 < float(tb["start_s"]) - float(ta["end_s"]) < 100.0:
+            g0, g1 = int(ta["end_idx"]), int(tb["start_idx"])
+            add_cutout_range(g0, g1, TRACK_HALF_W + 2.0)
+            add_patch_for_range(g0 - 3, g1 + 3, pad=72.0)
+
+    # Deduplicate/merge overlapping fine_rects so patches don't overlap each other
+    merged_rects: List[Tuple[float, float, float, float]] = []
+    for r in fine_rects:
+        merged = False
+        for idx, m in enumerate(merged_rects):
+            if not (r[1] < m[0] or r[0] > m[1] or r[3] < m[2] or r[2] > m[3]):
+                merged_rects[idx] = (min(m[0], r[0]), max(m[1], r[1]), min(m[2], r[2]), max(m[3], r[3]))
+                merged = True
+                break
+        if not merged:
+            merged_rects.append(r)
+
+    changed = True
+    while changed:
+        changed = False
+        out_m: List[Tuple[float, float, float, float]] = []
+        for r in merged_rects:
+            hit = False
+            for idx, m in enumerate(out_m):
+                if not (r[1] < m[0] or r[0] > m[1] or r[3] < m[2] or r[2] > m[3]):
+                    out_m[idx] = (min(m[0], r[0]), max(m[1], r[1]), min(m[2], r[2]), max(m[3], r[3]))
+                    hit = True
+                    changed = True
+                    break
+            if not hit:
+                out_m.append(r)
+        merged_rects = out_m
+
+    # Build coarse 36m global terrain (excluding fine_rects)
+    cx0 = math.floor(min_x / COARSE_CELL) * COARSE_CELL
+    cx1 = math.ceil(max_x / COARSE_CELL) * COARSE_CELL
+    cz0 = math.floor(min_z / COARSE_CELL) * COARSE_CELL
+    cz1 = math.ceil(max_z / COARSE_CELL) * COARSE_CELL
+    c_xs = np.arange(cx0, cx1 + 1.0, COARSE_CELL, dtype=np.float32)
+    c_zs = np.arange(cz0, cz1 + 1.0, COARSE_CELL, dtype=np.float32)
+
+    all_pos = []
+    all_nrm = []
+    all_col = []
+    all_idx = []
+    v_offset = 0
+
+    def append_part(pos, nrm, col, idx):
+        nonlocal v_offset
+        if len(idx) == 0:
+            return
+        all_pos.append(pos)
+        all_nrm.append(nrm)
+        all_col.append(col)
+        all_idx.append(idx + v_offset)
+        v_offset += len(pos)
+
+    p, n, c, i = build_grid_surface(
+        c_xs, c_zs, hmap, dem_z14, land_fn, park_fn, beach_fn,
+        cutout_polys=[], exclude_rects=merged_rects,
+        open_samples=open_segs, covered_samples=covered_segs,
+        all_tunnel_segs=all_tunnel_segs, city_road_segs=city_road_segs,
+        portal_guards=portal_guards, is_fine=False, snap_border_to_coarse=False,
+    )
+    append_part(p, n, c, i)
+
+    # Build crisp 12m local patches covering all 4 mountain tunnels & Qianpu underpass ramps
+    # (12m divides 36m exactly by 3, with border vertices snapped linearly for watertight seams!)
+    for rx0, rx1, rz0, rz1 in merged_rects:
+        f_xs = np.arange(rx0, rx1 + 1.0, FINE_CELL, dtype=np.float32)
+        f_zs = np.arange(rz0, rz1 + 1.0, FINE_CELL, dtype=np.float32)
+        p, n, c, i = build_grid_surface(
+            f_xs, f_zs, hmap, dem_z14, land_fn, park_fn, beach_fn,
+            cutout_polys=cutout_segs, exclude_rects=[],
+            open_samples=open_segs, covered_samples=covered_segs,
+            all_tunnel_segs=all_tunnel_segs, city_road_segs=city_road_segs,
+            portal_guards=portal_guards, is_fine=True, snap_border_to_coarse=True,
+        )
+        append_part(p, n, c, i)
+
+    pos_all = np.concatenate(all_pos, axis=0).astype(np.float32)
+    nrm_all = np.concatenate(all_nrm, axis=0).astype(np.float32)
+    col_all = np.concatenate(all_col, axis=0).astype(np.uint8)
+    idx_all = np.concatenate(all_idx, axis=0).astype(np.uint32)
+
+    # Binary layout: magic "XMTR", version u32=1, num_verts u32, num_indices u32,
+    # followed by positions (3*f32*V), normals (3*f32*V), colors (4*u8*V), indices (u32*I).
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    with open(TERRAIN_BIN, "wb") as f:
+        f.write(b"XMTR")
+        f.write(struct.pack("<III", 1, len(pos_all), len(idx_all)))
+        f.write(pos_all.tobytes())
+        f.write(nrm_all.tobytes())
+        f.write(col_all.tobytes())
+        f.write(idx_all.tobytes())
+
+    print(
+        f"Saved {TERRAIN_BIN} ({TERRAIN_BIN.stat().st_size / 1048576:.2f} MB): "
+        f"{len(pos_all)} verts, {len(idx_all) // 3} tris, {len(merged_rects)} fine portal/trench patches"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
