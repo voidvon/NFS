@@ -2,14 +2,27 @@ extends Control
 
 const MODELS_DIR: String = "res://assets/models"
 const CAR_ORDER: Array[String] = [
+	"FERRARI_488_CHALLENGE_EVO",
+	"AMG_GT_BLACK_SERIES",
 	"BMWM3GTRE46",
 	"BMWM3GTR",
 	"911GT2",
 	"911TURBO",
 	"997S",
-	"AMG_GT_BLACK_SERIES",
 ]
 const CAR_META: Dictionary = {
+	"FERRARI_488_CHALLENGE_EVO":
+	{
+		"name": "法拉利 488 Challenge Evo",
+		"badge": "A8 · 488 Challenge Evo",
+		"accent": Color(0.92, 0.14, 0.16, 1.0),
+	},
+	"AMG_GT_BLACK_SERIES":
+	{
+		"name": "梅赛德斯-AMG GT Black Series",
+		"badge": "A8 · GT Black Series",
+		"accent": Color(0.95, 0.42, 0.14, 1.0),
+	},
 	"BMWM3GTRE46":
 	{
 		"name": "BMW M3 GTR E46",
@@ -39,12 +52,6 @@ const CAR_META: Dictionary = {
 		"name": "Porsche 911 Carrera S",
 		"badge": "997 Carrera S",
 		"accent": Color(0.35, 0.84, 0.64, 1.0),
-	},
-	"AMG_GT_BLACK_SERIES":
-	{
-		"name": "梅赛德斯-AMG GT Black Series",
-		"badge": "A8 · GT Black Series",
-		"accent": Color(0.95, 0.42, 0.14, 1.0),
 	},
 }
 

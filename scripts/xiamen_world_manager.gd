@@ -1,6 +1,8 @@
 class_name XiamenWorldManager
 extends Node3D
 
+const FacadeBays = preload("res://scripts/xiamen_facade_bays.gd")
+const FACADE_SHADER = preload("res://shaders/xiamen_facade.gdshader")
 const StageScenery = preload("res://scripts/stage_scenery.gd")
 const MANIFEST_PATH: String = "res://resources/xiamen/xiamen_manifest.json"
 const OVERVIEW_PATH: String = "res://resources/xiamen/xiamen_overview.json"
@@ -563,80 +565,19 @@ func _init_materials() -> void:
 		if rm != null:
 			rm.metallic_specular = 0.28
 
-	# Upgraded building facade & structural materials using WebGL 2 xiamen_building.gdshader + _mk gloss masks
-	_bldg_mats["modern_light"] = _make_bldg_mat(
-		"facade_modern_01.png",
-		"facade_modern_01_mk.png",
-		Color(0.98, 0.97, 0.95),
-		0.74,
-		0.15,
-		0.05,
-		0.56
-	)
-	_bldg_mats["modern_glass"] = _make_bldg_mat(
-		"facade_modern_02.png",
-		"facade_modern_02_mk.png",
-		Color(0.92, 0.96, 1.0),
-		0.58,
-		0.12,
-		0.14,
-		0.70
-	)
-	_bldg_mats["modern_03"] = _make_bldg_mat(
-		"facade_modern_03.png", "", Color(0.96, 0.97, 1.0), 0.38, 0.38, 0.32, 0.32
-	)
-	_bldg_mats["modern_04"] = _make_bldg_mat(
-		"facade_modern_04.png",
-		"facade_modern_04_mk.png",
-		Color(0.94, 0.97, 1.0),
-		0.62,
-		0.13,
-		0.12,
-		0.68
-	)
-	_bldg_mats["modern_05"] = _make_bldg_mat(
-		"facade_modern_05.png",
-		"facade_modern_05_mk.png",
-		Color(0.98, 0.97, 0.95),
-		0.66,
-		0.14,
-		0.08,
-		0.60
-	)
-	_bldg_mats["modern_06"] = _make_bldg_mat(
-		"facade_modern_06.png",
-		"facade_modern_06_mk.png",
-		Color(0.92, 0.97, 1.0),
-		0.50,
-		0.12,
-		0.18,
-		0.74
-	)
-	_bldg_mats["glass_teal"] = _make_bldg_mat(
-		"facade_glass_teal.png", "", Color(0.95, 0.98, 0.98), 0.24, 0.24, 0.54, 0.54, true
-	)
-	# XMU / Baicheng red-brick buildings: windowed facade tinted warm terracotta + heritage brick ground accents!
-	_bldg_mats["brick_warm"] = _make_bldg_mat(
-		"facade_modern_01.png",
-		"facade_modern_01_mk.png",
-		Color(1.06, 0.78, 0.66),
-		0.80,
-		0.16,
-		0.03,
-		0.48
-	)
-	_bldg_mats["heritage_brick"] = _make_bldg_mat(
-		"wall_brick_heritage.png", "", Color(0.98, 0.94, 0.90), 0.86, 0.86, 0.02, 0.02, true
-	)
-	_bldg_mats["coastal_stucco"] = _make_bldg_mat(
-		"facade_wall_coastal.png", "", Color(1.0, 0.97, 0.92), 0.82, 0.82, 0.03, 0.03
-	)
-	_bldg_mats["concrete_port"] = _make_bldg_mat(
-		"concrete_port.png", "", Color(0.92, 0.93, 0.92), 0.86, 0.86, 0.06, 0.06
-	)
-	_bldg_mats["hangar"] = _make_bldg_mat(
-		"airport_hangar_wall.png", "", Color(0.94, 0.95, 0.92), 0.64, 0.64, 0.28, 0.28
-	)
+	# One small, repeating layout per use. Share the original surface grain
+	# and group all buildings with the same layout into one mesh per chunk.
+	var bays := FacadeBays.new()
+	var plaster := _load_tex("concrete_port.png")
+	var stone := _load_hq_tex("facade_stone_light.png")
+	_facade_mat(bays, "brick_warm", _load_tex("facade_brick_warm.png"), "3e4a4f", "decbb2", 0.83)
+	_facade_mat(bays, "coastal_stucco", plaster, "425865", "ede9df", 0.85)
+	_facade_mat(bays, "modern_light", plaster, "435664", "e7e6df", 0.87)
+	_facade_mat(bays, "modern_glass", stone, "47637b", "b7ccd5", 0.73)
+	_facade_mat(bays, "office_fins", stone, "3e5966", "ced6d6", 0.73)
+	_facade_mat(bays, "concrete_port", plaster, "3a505d", "aeb6b7", 0.55)
+	_facade_mat(bays, "hangar", _load_tex("airport_hangar_wall.png"), "374f5d", "9ca8af", 0.55)
+	_facade_mat(bays, "lobby", stone, "2c414d", "dad6cb", 1.12)
 	# Unified structural bucket (foundation, stone podium, parapet, concrete flat roof, rooftop penthouses)
 	_bldg_mats["bldg_struct"] = _make_bldg_mat(
 		"facade_stone_light.png", "", Color(0.96, 0.96, 0.95), 0.78, 0.78, 0.05, 0.05, true
@@ -646,20 +587,20 @@ func _init_materials() -> void:
 		"roof_terracotta_tiles.png", "", Color(1.0, 0.94, 0.90), 0.76, 0.76, 0.03, 0.03, true
 	)
 
-	# Atlas columns, rows and night intensity. Leave stone and roofs unlit.
-	var window_tiles := {
-		"modern_light": Vector3(3, 2, 0.95),
-		"modern_glass": Vector3(4, 4, 1.05),
-		"modern_03": Vector3(3, 3, 0.82),
-		"modern_04": Vector3(3, 4, 1.00),
-		"modern_05": Vector3(7, 4, 0.95),
-		"modern_06": Vector3(4, 2, 1.05),
-		"glass_teal": Vector3(3, 3, 0.90),
-		"brick_warm": Vector3(3, 2, 0.88),
-	}
-	for key in window_tiles:
-		_bldg_mats[key].set_shader_parameter("window_tile", window_tiles[key])
 	_materials["airport_glass"].set_shader_parameter("window_tile", Vector3(3, 4, 1.5))
+
+
+func _facade_mat(
+	bays: FacadeBays, key: String, grain: Texture2D, glass: String, trim: String, light: float
+) -> void:
+	var mat := ShaderMaterial.new()
+	mat.shader = FACADE_SHADER
+	mat.set_shader_parameter("bay", bays.make_texture(key))
+	mat.set_shader_parameter("masonry", grain)
+	mat.set_shader_parameter("glazing", Color(glass))
+	mat.set_shader_parameter("trim", Color(trim))
+	mat.set_shader_parameter("interior_light", light)
+	_bldg_mats[key] = mat
 
 
 func _build_ocean() -> void:
@@ -1833,8 +1774,10 @@ func _instantiate_chunk(key: Vector2i) -> void:
 	var bldg_sts: Dictionary = {}
 	var struct_st := SurfaceTool.new()
 	struct_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	struct_st.set_smooth_group(-1)
 	var roof_tile_st := SurfaceTool.new()
 	roof_tile_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	roof_tile_st.set_smooth_group(-1)
 	var struct_tris := 0
 	var roof_tile_tris := 0
 
@@ -1855,17 +1798,26 @@ func _instantiate_chunk(key: Vector2i) -> void:
 			continue
 		var base_y := float(b.get("base_y", sample_terrain_y(cx, cz)))
 		var seed_h := absi(hash(Vector2i(int(round(cx * 2.0)), int(round(cz * 2.0)))))
-		if stage_scenery != null and h > 5.4 and base_y < 28.0 and style != "hangar":
-			if _nearest_stage_sample(cx, cz, 40.0).x < 40.0:
-				if stage_scenery.storefront(storefronts, _ensure_cw_xz(pts), base_y, seed_h):
-					has_shops = true
+		var streetside := (
+			stage_scenery != null and h > 5.4 and style not in ["hangar", "concrete_port"]
+			and _nearest_stage_sample(cx, cz, 40.0).x < 40.0
+		)
+		if streetside and base_y < 28.0:
+			if stage_scenery.storefront(storefronts, _ensure_cw_xz(pts), base_y, seed_h):
+				has_shops = true
 		var mat_key := _pick_building_facade_key(style, h, seed_h)
-		if not bldg_sts.has(mat_key):
-			var st := SurfaceTool.new()
-			st.begin(Mesh.PRIMITIVE_TRIANGLES)
-			bldg_sts[mat_key] = st
+		var lobby_st: SurfaceTool
+		if style in ["hangar", "concrete_port"]:
+			# Loading bays only belong on the ground. Tall depots get office
+			# windows above the doors; low sheds are a single high span.
+			if h > 13.0:
+				lobby_st = _facade_surface(bldg_sts, style)
+				mat_key = "office_fins"
+		elif h >= 8.5:
+			lobby_st = _facade_surface(bldg_sts, "lobby")
 		var added := _append_building_detailed(
-			bldg_sts[mat_key] as SurfaceTool,
+			_facade_surface(bldg_sts, mat_key),
+			lobby_st,
 			struct_st,
 			roof_tile_st,
 			pts,
@@ -1873,7 +1825,8 @@ func _instantiate_chunk(key: Vector2i) -> void:
 			h,
 			style,
 			mat_key,
-			seed_h
+			seed_h,
+			streetside
 		)
 		struct_tris += int(added.x)
 		roof_tile_tris += int(added.y)
@@ -1891,7 +1844,7 @@ func _instantiate_chunk(key: Vector2i) -> void:
 		# Keep directional shadows crisp on main vertical shafts; skip small roof/industrial details
 		bmi.cast_shadow = (
 			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			if str(mat_key) == "hangar"
+			if mat_key in ["hangar", "lobby"]
 			else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		)
 		chunk_node.add_child(bmi)
@@ -1920,90 +1873,64 @@ func _instantiate_chunk(key: Vector2i) -> void:
 	loaded_chunks[key] = chunk_node
 
 
+func _facade_surface(surfaces: Dictionary, key: String) -> SurfaceTool:
+	if not surfaces.has(key):
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		# Never average normals across the corners of adjacent walls.
+		st.set_smooth_group(-1)
+		surfaces[key] = st
+	return surfaces[key]
+
+
 func _pick_building_facade_key(style: String, height: float, seed_h: int) -> String:
-	var m := seed_h % 100
+	var roll := (seed_h >> 4) % 100
 	match style:
-		"modern_light":
-			if height >= 24.0:
-				return "modern_05" if m < 45 else ("modern_03" if m < 75 else "modern_04")
-			if m < 32:
-				return "modern_light"
-			if m < 58:
-				return "modern_05"
-			if m < 78:
-				return "modern_03"
-			if m < 92:
-				return "modern_04"
-			return "coastal_stucco"
 		"modern_glass":
-			if m < 32:
-				return "modern_glass"
-			if m < 64:
-				return "modern_06"
-			if m < 84:
-				return "modern_04"
-			return "glass_teal"
+			return "office_fins" if roll < 48 else "modern_glass"
+		"modern_light":
+			return "coastal_stucco" if roll < 38 and height < 24.0 else "modern_light"
 		"brick_warm":
-			# Give XMU / Baicheng buildings crisp windows (74%) + warm stucco / heritage brick accents (26%)
-			if m < 74:
+			if roll < 48:
 				return "brick_warm"
-			if m < 90:
-				return "coastal_stucco"
-			return "heritage_brick"
-		"coastal_stucco":
-			return "coastal_stucco" if m < 62 else "modern_05"
-		"concrete_port":
-			return "concrete_port"
-		"hangar":
-			return "hangar"
+			return "coastal_stucco" if roll < 78 else "modern_light"
 		_:
-			return "modern_light"
+			return style
 
 
+# X is the bay width, Y the floor height. Snap both axes to whole modules.
 func _facade_uv_meters(mat_key: String) -> Vector2:
 	match mat_key:
-		"modern_light", "brick_warm":
-			return Vector2(9.2, 6.8)  # 2 window rows -> 3.4m/floor
-		"modern_03":
-			return Vector2(9.0, 9.9)  # 3 window rows
-		"modern_04":
-			return Vector2(9.6, 13.0)  # 4 window rows
-		"modern_05":
-			return Vector2(9.6, 12.8)  # 4 window rows
-		"modern_06":
-			return Vector2(9.2, 6.8)
-		"modern_glass":
-			return Vector2(9.2, 13.2)
-		"glass_teal":
-			return Vector2(10.0, 10.2)  # 3 window rows
-		"heritage_brick":
-			return Vector2(5.5, 4.8)
+		"brick_warm":
+			return Vector2(4.1, 3.25)
 		"coastal_stucco":
-			return Vector2(7.5, 6.2)
+			return Vector2(4.0, 3.05)
+		"modern_glass":
+			return Vector2(2.9, 3.45)
+		"office_fins":
+			return Vector2(4.2, 3.45)
+		"concrete_port", "hangar":
+			return Vector2(8.6, 10.0)
 		_:
-			return Vector2(11.0, 9.0)
+			return Vector2(3.65, 3.1)
 
 
-func _bldg_tint_linear(style: String, mat_key: String, seed_h: int) -> Color:
-	var r1 := float((seed_h >> 3) % 100) / 100.0
-	var r2 := float((seed_h >> 10) % 100) / 100.0
-	var srgb := Color.WHITE
-	if style == "brick_warm" and mat_key == "brick_warm":
-		# Subtle Jiageng warm terracotta / burnt sienna / sandstone red diversity
-		srgb = Color(lerpf(0.92, 1.08, r1), lerpf(0.84, 1.02, r2), lerpf(0.80, 0.96, r2))
-	elif style == "brick_warm" and mat_key == "coastal_stucco":
-		srgb = Color(lerpf(0.94, 1.04, r1), lerpf(0.88, 0.98, r1), lerpf(0.76, 0.88, r2))
-	elif mat_key in ["modern_glass", "modern_06", "glass_teal", "modern_04"]:
-		srgb = Color(lerpf(0.84, 1.02, r1), lerpf(0.90, 1.04, r2), lerpf(0.94, 1.10, r2))
-	elif mat_key == "concrete_port" or mat_key == "hangar":
-		var v := lerpf(0.80, 1.04, r1)
-		srgb = Color(v * 0.98, v, v * 1.02)
-	else:
-		var v := lerpf(0.86, 1.08, r1)
-		var warm := lerpf(-0.04, 0.04, r2)
-		srgb = Color(v + warm, v + warm * 0.4, v - warm)
-	var lin := srgb.srgb_to_linear()
-	return Color(lin.r, lin.g, lin.b, 1.0)
+func _bldg_tint_linear(mat_key: String, seed_h: int) -> Color:
+	var mix_t := float((seed_h >> 8) % 101) / 100.0
+	var value := 0.88 + float((seed_h >> 16) % 13) * 0.01
+	var srgb: Color
+	match mat_key:
+		"brick_warm":
+			srgb = Color("9d5442").lerp(Color("c8926e"), mix_t)
+		"modern_glass", "office_fins":
+			srgb = Color("456372").lerp(Color("8ba2ad"), mix_t)
+		"concrete_port", "hangar":
+			srgb = Color("8797a1").lerp(Color("d7d3c5"), mix_t)
+		"coastal_stucco":
+			srgb = Color("d4ad89").lerp(Color("fbf3e6"), mix_t)
+		_:
+			srgb = Color("afbdc3").lerp(Color("f3dcc0"), mix_t)
+	return (srgb * value).srgb_to_linear()
 
 
 func _srgb_lin(r: float, g: float, b: float, a: float = 1.0) -> Color:
@@ -2013,6 +1940,7 @@ func _srgb_lin(r: float, g: float, b: float, a: float = 1.0) -> Color:
 
 func _append_building_detailed(
 	wall_st: SurfaceTool,
+	lobby_st: SurfaceTool,
 	struct_st: SurfaceTool,
 	roof_tile_st: SurfaceTool,
 	pts: PackedVector2Array,
@@ -2020,7 +1948,8 @@ func _append_building_detailed(
 	height: float,
 	style: String,
 	mat_key: String,
-	seed_h: int
+	seed_h: int,
+	streetside: bool
 ) -> Vector2i:
 	var cw_pts := _ensure_cw_xz(pts)
 	var n := cw_pts.size()
@@ -2029,8 +1958,11 @@ func _append_building_detailed(
 
 	var foot_y := base_y - 4.0
 	var top_y := base_y + height
-	var has_podium := height >= 9.5 and style != "hangar"
-	var pod_h := (clampf(height * 0.22, 3.0, 4.4) if height < 34.0 else 5.6) if has_podium else 0.0
+	var has_podium := lobby_st != null
+	var depot := style in ["hangar", "concrete_port"]
+	var pod_h := 0.0
+	if has_podium:
+		pod_h = 6.2 if depot else clampf(height * 0.22, 3.2, 4.8)
 	var shaft_y0 := base_y + pod_h
 
 	# Compute centroid, bounding box, and area
@@ -2069,26 +2001,14 @@ func _append_building_detailed(
 		)
 		struct_tris += 2
 
-	# 2. Ground-floor stone/slate podium + subtle projecting belt band
+	# 2. Glazed ground floor and projecting stone sill below the upper floors.
 	if has_podium:
-		var pod_bot := (
-			_srgb_lin(0.86, 0.80, 0.72, 0.78)
-			if style == "brick_warm"
-			else (
-				_srgb_lin(0.40, 0.44, 0.48, 0.78)
-				if style == "modern_glass"
-				else _srgb_lin(0.84, 0.82, 0.78, 0.78)
-			)
-		)
-		var pod_top := (
-			_srgb_lin(0.95, 0.90, 0.82, 0.98)
-			if style == "brick_warm"
-			else (
-				_srgb_lin(0.54, 0.58, 0.63, 0.96)
-				if style == "modern_glass"
-				else _srgb_lin(0.92, 0.90, 0.87, 0.96)
-			)
-		)
+		var pod_color := Color("64717d") if style == "modern_glass" else Color("d6c8b4")
+		var stone := _bldg_tint_linear(style, seed_h) if depot else pod_color.srgb_to_linear()
+		stone *= 0.76 + float(seed_h % 24) * 0.01
+		var frontage := 7.6 if depot else 4.1
+		var pod_bot := Color(stone, 0.58)
+		var pod_top := Color(stone, 0.94)
 		var pod_out := 0.28 if (area >= 120.0 and n <= 12) else 0.0
 		var p_pts := _inset_polygon_safe(cw_pts, -pod_out, area) if pod_out > 0.0 else cw_pts
 		for i in range(n):
@@ -2098,17 +2018,16 @@ func _append_building_detailed(
 			if seg_len < 0.4:
 				continue
 			_push_wall_quad_col(
-				struct_st,
+				lobby_st,
 				Vector3(a.x, base_y, a.y),
 				Vector3(b.x, base_y, b.y),
 				Vector3(b.x, shaft_y0, b.y),
 				Vector3(a.x, shaft_y0, a.y),
-				seg_len / 3.8,
-				pod_h / 3.0,
+				maxf(1.0, roundf(seg_len / frontage)),
+				1.0,
 				pod_bot,
 				pod_top
 			)
-			struct_tris += 2
 		if pod_out > 0.0:
 			var ledge_col := _srgb_lin(0.92, 0.91, 0.89, 1.0)
 			for i in range(n):
@@ -2136,18 +2055,18 @@ func _append_building_detailed(
 
 	# 3. Main windowed/curtain-wall shaft with linear hue/value tint + baked vertical AO
 	var uv_m := _facade_uv_meters(mat_key)
-	var base_tint := _bldg_tint_linear(style, mat_key, seed_h)
-	var col_bot := Color(base_tint.r, base_tint.g, base_tint.b, 0.86 if has_podium else 0.72)
+	var base_tint := _bldg_tint_linear(mat_key, seed_h)
+	var col_bot := Color(base_tint.r, base_tint.g, base_tint.b, 0.74 if has_podium else 0.60)
 	var col_top := Color(base_tint.r, base_tint.g, base_tint.b, 0.94)
 	var shaft_h := maxf(top_y - shaft_y0, 0.5)
+	var v_rep := 1.0 if depot and not has_podium else maxf(1.0, roundf(shaft_h / uv_m.y))
 	for i in range(n):
 		var a := cw_pts[i]
 		var b := cw_pts[(i + 1) % n]
 		var seg_len := a.distance_to(b)
 		if seg_len < 0.4:
 			continue
-		var u_rep := maxf(0.5, seg_len / uv_m.x)
-		var v_rep := maxf(0.5, shaft_h / uv_m.y)
+		var u_rep := maxf(1.0, roundf(seg_len / uv_m.x))
 		_push_wall_quad_col(
 			wall_st,
 			Vector3(a.x, shaft_y0, a.y),
@@ -2159,6 +2078,30 @@ func _append_building_detailed(
 			col_bot,
 			col_top
 		)
+
+	# Nearby stacked balconies and cornices need a silhouette at grazing
+	# angles. Use the existing structural mesh, never a node per floor.
+	if streetside and n <= 12 and area >= 65.0 and v_rep > 1.0:
+		var balcony := mat_key == "coastal_stucco"
+		var rim := _inset_polygon_safe(cw_pts, -0.48 if balcony else -0.22, area)
+		var slab := _srgb_lin(0.93, 0.91, 0.86)
+		var shade := _srgb_lin(0.48, 0.47, 0.45)
+		var stride := 1 if balcony else (3 if style == "modern_glass" else 2)
+		var floor_h := shaft_h / v_rep
+		for floor_i in range(stride, int(v_rep), stride):
+			var y := shaft_y0 + floor_h * floor_i
+			for i in n:
+				var j := (i + 1) % n
+				var a := Vector3(cw_pts[i].x, y, cw_pts[i].y)
+				var b := Vector3(cw_pts[j].x, y, cw_pts[j].y)
+				var oa := Vector3(rim[i].x, y, rim[i].y)
+				var ob := Vector3(rim[j].x, y, rim[j].y)
+				var lip := Vector3.UP * (0.20 if balcony else 0.13)
+				var u := a.distance_to(b) * 0.22
+				_push_wall_quad_col(struct_st, a, b, ob, oa, u, 0.15, shade, slab)
+				_push_wall_quad_col(struct_st, oa, ob, ob + lip, oa + lip, u, 0.1, slab, slab)
+				_push_wall_quad_col(struct_st, oa + lip, ob + lip, b + lip, a + lip, u, 0.15, slab, slab)
+				struct_tris += 6
 
 	# 4. Roof assembly: Minnan terracotta pitched hip roof (brick_warm/coastal) OR parapet + concrete roof + penthouses
 	var use_tile_pitched := (

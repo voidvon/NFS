@@ -1,8 +1,16 @@
+class_name RaceSelectScreen
 extends Control
+
+signal opened
+signal opened_settled
+signal closing
+signal closed
 
 const TITLE_FONT: Font = preload("res://resources/race_select_title_font.tres")
 const UI_FONT: Font = preload("res://resources/race_select_ui_font.tres")
 const UI_BOLD_FONT: Font = preload("res://resources/race_select_ui_bold_font.tres")
+const RACE_BG_SHADER: Shader = preload("res://shaders/race_select_backdrop.gdshader")
+const UiMotionFxScript = preload("res://scripts/ui_motion_fx.gd")
 
 const ICON_ARROW_LEFT: Texture2D = preload("res://assets/ui/race_select/icon_arrow_left.svg")
 const ICON_ARROW_RIGHT: Texture2D = preload("res://assets/ui/home/icon_arrow_right.svg")
@@ -17,38 +25,74 @@ const CARD_GAP := 19
 const CARD_SELECTED_H := 154.0
 const CARD_UNSELECTED_H := 124.0
 
+const HERO_SLIDE_OFF_X := -760.0
+const TOP_RIGHT_SLIDE_OFF_X := 360.0
+const BOTTOM_SLIDE_OFF_Y := 260.0
+
+static var _shared_tex_cache: Dictionary = {}
+
+@export var overlay_mode: bool = false
+@export var back_button_text: String = "返回主页"
+@export var play_standalone_intro: bool = true
+
 var _stages: Array[Dictionary] = []
 var _selected_idx: int = 0
 var _card_entries: Array[Dictionary] = []
 
+var _is_open: bool = false
+var _is_animating: bool = false
+var _transition_tween: Tween = null
+var _pending_tex_paths: Array[String] = []
+var _preload_started: bool = false
+
 # Background & scrim nodes
-var _stage_bg_prev_rect: TextureRect
-var _stage_bg_rect: TextureRect
+var _bg_layer: Control
+var _stage_bg_shader_rect: ColorRect
+var _stage_bg_mat: ShaderMaterial
+var _active_bg_tex: Texture2D = null
 var _empty_bg_backdrop: TextureRect
+var _race_fx_canvas: Control
 var _bg_fade_tween: Tween
-var _tex_cache: Dictionary = {}
+var _bg_blend: float = 1.0
+var _bg_switch_dir: float = 1.0
+var _bg_switch_flash: float = 0.0
+var _fx_elapsed: float = 0.0
+var _stage_age: float = 10.0
 
 # Top-right nav nodes
+var _top_right_anchor: Control
 var _top_right_nav: HBoxContainer
 var _back_btn: Button
+var _back_arrow: TextureRect
+var _back_lbl: Label
 var _settings_btn: Button
 var _gear_icon: TextureRect
-var _nav_fade_tween: Tween = null
+var _settings_dim_tween: Tween = null
 
 # Hero section nodes
+var _hero_anchor: Control
+var _hero_root: Control
+var _hero_accent_fx: Control
+var _hero_slide_items: Array[Dictionary] = []
+var _hero_switch_tween: Tween = null
 var _kicker_label: Label
 var _hero_title_label: Label
 var _subtitle_en_label: Label
+var _meta_row: HBoxContainer
 var _meta_left_label: Label
 var _stars_row: HBoxContainer
 var _meta_right_label: Label
 var _enter_btn: Button
+var _enter_btn_fx: UiMotionFxScript.CardSheenOverlay
 var _enter_btn_label: Label
 var _enter_btn_arrow_wrap: Control
 var _enter_btn_arrow: TextureRect
 var _enter_btn_lock: TextureRect
 
 # Bottom carousel nodes
+var _bottom_anchor: Control
+var _bottom_wrap: Control
+var _section_label: Label
 var _connector_canvas: Control
 var _cards_row: HBoxContainer
 
@@ -68,6 +112,10 @@ var _settings_overlay: SettingsOverlay
 
 
 func _ready() -> void:
+	name = "RaceSelect" if not overlay_mode else "RaceSelectOverlay"
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_STOP if overlay_mode else Control.MOUSE_FILTER_PASS
+
 	_stages = GameState.get_race_stages()
 	_selected_idx = clampi(GameState.selected_race_stage_index, 0, maxi(_stages.size() - 1, 0))
 
@@ -78,19 +126,504 @@ func _ready() -> void:
 	_build_stage_selector_strip()
 	_build_settings_overlay()
 
-	AudioManager.play_music_mode("frontend")
 	_apply_stage_selection(_selected_idx, false)
+
+	if overlay_mode:
+		_is_open = false
+		visible = false
+		_set_offscreen_state()
+		call_deferred("start_background_preload")
+	else:
+		_is_open = true
+		visible = true
+		AudioManager.play_music_mode("frontend")
+		start_background_preload()
+		if play_standalone_intro:
+			_play_standalone_intro_deferred()
+
+
+func _update_process_state() -> void:
+	set_process(not _pending_tex_paths.is_empty() or _is_open or _is_animating)
+
+
+func _process(delta: float) -> void:
+	if _is_open or _is_animating:
+		_fx_elapsed += delta
+		_stage_age += delta
+		if _stage_bg_mat != null:
+			_stage_bg_mat.set_shader_parameter("time_sec", _fx_elapsed)
+			_stage_bg_mat.set_shader_parameter("stage_age", _stage_age)
+			_stage_bg_mat.set_shader_parameter("blend", _bg_blend)
+			_stage_bg_mat.set_shader_parameter("switch_dir", _bg_switch_dir)
+			_stage_bg_mat.set_shader_parameter("switch_flash", _bg_switch_flash)
+			_stage_bg_mat.set_shader_parameter("viewport_size", size)
+		if _hero_accent_fx != null and _hero_anchor != null and _hero_anchor.modulate.a > 0.01:
+			_hero_accent_fx.queue_redraw()
+		if _connector_canvas != null and _connector_canvas.modulate.a > 0.01:
+			_connector_canvas.queue_redraw()
+
+	if _pending_tex_paths.is_empty():
+		_update_process_state()
+		return
+	var i := _pending_tex_paths.size() - 1
+	while i >= 0:
+		var path := _pending_tex_paths[i]
+		if _shared_tex_cache.has(path):
+			_pending_tex_paths.remove_at(i)
+			_on_texture_ready(path, _shared_tex_cache[path] as Texture2D)
+			i -= 1
+			continue
+		var st := ResourceLoader.load_threaded_get_status(path)
+		if st == ResourceLoader.THREAD_LOAD_LOADED:
+			var res := ResourceLoader.load_threaded_get(path) as Texture2D
+			_pending_tex_paths.remove_at(i)
+			if res != null:
+				_shared_tex_cache[path] = res
+				_on_texture_ready(path, res)
+		elif st == ResourceLoader.THREAD_LOAD_FAILED or st == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
+			_pending_tex_paths.remove_at(i)
+			var fallback := load(path) as Texture2D
+			if fallback != null:
+				_shared_tex_cache[path] = fallback
+				_on_texture_ready(path, fallback)
+		i -= 1
+	_update_process_state()
+
+
+func is_open() -> bool:
+	return _is_open
+
+
+func set_back_button_text(txt: String) -> void:
+	back_button_text = txt
+	if _back_lbl != null:
+		_back_lbl.text = txt
+	if _back_btn != null:
+		_back_btn.tooltip_text = "%s (ESC)" % txt
+
+
+func start_background_preload() -> void:
+	if _preload_started:
+		return
+	_preload_started = true
+	var ordered_paths: Array[String] = []
+	# Prioritize active stage background & curve thumbnail first for instant reveal
+	if _selected_idx >= 0 and _selected_idx < _stages.size():
+		var active_stage := _stages[_selected_idx]
+		_append_unique_path(ordered_paths, str(active_stage.get("bg_texture", "")))
+		_append_unique_path(ordered_paths, str(active_stage.get("thumb_texture", "")))
+	# Next: all lightweight SVG curve thumbnails
+	for st in _stages:
+		_append_unique_path(ordered_paths, str(st.get("thumb_texture", "")))
+	# Finally: remaining stage background photos
+	for st in _stages:
+		_append_unique_path(ordered_paths, str(st.get("bg_texture", "")))
+
+	var use_sub_threads := not OS.has_feature("web")
+	for path in ordered_paths:
+		if _shared_tex_cache.has(path):
+			_on_texture_ready(path, _shared_tex_cache[path] as Texture2D)
+			continue
+		if not ResourceLoader.exists(path):
+			continue
+		var st := ResourceLoader.load_threaded_get_status(path)
+		if st == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
+			var err := ResourceLoader.load_threaded_request(path, "Texture2D", use_sub_threads)
+			if err != OK:
+				var sync_tex := load(path) as Texture2D
+				if sync_tex != null:
+					_shared_tex_cache[path] = sync_tex
+					_on_texture_ready(path, sync_tex)
+				continue
+		if not _pending_tex_paths.has(path):
+			_pending_tex_paths.append(path)
+	_update_process_state()
+
+
+func _append_unique_path(arr: Array[String], path: String) -> void:
+	if not path.is_empty() and not arr.has(path):
+		arr.append(path)
+
+
+func _on_texture_ready(path: String, tex: Texture2D) -> void:
+	if tex == null:
+		return
+	for entry in _card_entries:
+		var ci := int(entry["index"])
+		if ci < 0 or ci >= _stages.size():
+			continue
+		var st := _stages[ci]
+		var is_sel := ci == _selected_idx
+		if str(st.get("bg_texture", "")) == path:
+			var bg_thumb := entry["bg_thumb_tex"] as TextureRect
+			var curve_margin := entry["curve_margin"] as MarginContainer
+			bg_thumb.texture = tex
+			if is_sel:
+				bg_thumb.visible = true
+				curve_margin.visible = false
+		if str(st.get("thumb_texture", "")) == path:
+			var curve_thumb := entry["curve_thumb_tex"] as TextureRect
+			var curve_margin := entry["curve_margin"] as MarginContainer
+			var bg_thumb := entry["bg_thumb_tex"] as TextureRect
+			curve_thumb.texture = tex
+			curve_thumb.visible = true
+			if not is_sel or bg_thumb.texture == null:
+				curve_margin.visible = true
+
+	if _selected_idx >= 0 and _selected_idx < _stages.size():
+		var active_bg := str(_stages[_selected_idx].get("bg_texture", ""))
+		if active_bg == path and _active_bg_tex != tex:
+			_set_hero_background_texture(tex, visible and _is_open, 1.0)
+
+
+func open() -> void:
+	if _is_open and overlay_mode:
+		return
+	var starting_fresh := not visible
+	_is_open = true
+	_is_animating = true
+	_stage_age = 0.0
+	_update_process_state()
+	start_background_preload()
+
+	_selected_idx = clampi(GameState.selected_race_stage_index, 0, maxi(_stages.size() - 1, 0))
+	_apply_stage_selection(_selected_idx, false)
+
+	if _transition_tween != null and _transition_tween.is_valid():
+		_transition_tween.kill()
+	if _hero_switch_tween != null and _hero_switch_tween.is_valid():
+		_hero_switch_tween.kill()
+	if _settings_dim_tween != null and _settings_dim_tween.is_valid():
+		_settings_dim_tween.kill()
+
+	_hero_anchor.modulate.a = 1.0
+	_bottom_anchor.modulate.a = 1.0
+	_hero_anchor.position = Vector2.ZERO
+	_bottom_anchor.position = Vector2.ZERO
+
+	visible = true
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	_bg_layer.mouse_filter = Control.MOUSE_FILTER_STOP
+	if starting_fresh:
+		_set_offscreen_state()
+
+	_play_enter_animation()
+	opened.emit()
+
+
+func close() -> void:
+	if not overlay_mode:
+		AudioManager.play_ui_back()
+		GameState.go_home()
+		return
+	if not _is_open:
+		return
+	if _settings_overlay != null and _settings_overlay.is_open():
+		_settings_overlay.close()
+	_is_open = false
+	_is_animating = true
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bg_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	AudioManager.play_ui_back()
+	closing.emit()
+
+	if _transition_tween != null and _transition_tween.is_valid():
+		_transition_tween.kill()
+	if _hero_switch_tween != null and _hero_switch_tween.is_valid():
+		_hero_switch_tween.kill()
+
+	_transition_tween = create_tween().set_parallel(true)
+
+	# 1. Hero items reverse-stagger out to the left edge
+	var hero_count := _hero_slide_items.size()
+	for i in range(hero_count):
+		var item := _hero_slide_items[i]
+		var node := item["node"] as Control
+		var rest_x := float(item["rest_x"])
+		var delay := float(hero_count - 1 - i) * 0.014
+		_tw(
+			_transition_tween,
+			node,
+			"position:x",
+			rest_x + HERO_SLIDE_OFF_X,
+			0.22,
+			delay,
+			Tween.TRANS_QUAD,
+			Tween.EASE_IN
+		)
+		_tw(_transition_tween, node, "modulate:a", 0.0, 0.16, delay, Tween.TRANS_QUAD, Tween.EASE_IN)
+
+	# 2. Top-right nav slides out to the right edge
+	_tw(
+		_transition_tween,
+		_top_right_anchor,
+		"position:x",
+		TOP_RIGHT_SLIDE_OFF_X,
+		0.20,
+		0.0,
+		Tween.TRANS_QUAD,
+		Tween.EASE_IN
+	)
+	_tw(
+		_transition_tween,
+		_top_right_anchor,
+		"modulate:a",
+		0.0,
+		0.15,
+		0.0,
+		Tween.TRANS_QUAD,
+		Tween.EASE_IN
+	)
+
+	# 3. Bottom connector dots fade immediately; cards & section header slide out downward
+	_tw(_transition_tween, _connector_canvas, "modulate:a", 0.0, 0.10, 0.0, Tween.TRANS_QUAD, Tween.EASE_IN)
+	_tw(
+		_transition_tween,
+		_section_label,
+		"position:y",
+		BOTTOM_SLIDE_OFF_Y,
+		0.20,
+		0.02,
+		Tween.TRANS_QUAD,
+		Tween.EASE_IN
+	)
+	_tw(_transition_tween, _section_label, "modulate:a", 0.0, 0.15, 0.02, Tween.TRANS_QUAD, Tween.EASE_IN)
+
+	var card_count := _card_entries.size()
+	for i in range(card_count):
+		var btn := _card_entries[i]["button"] as Control
+		var delay := float(card_count - 1 - i) * 0.012
+		_tw(
+			_transition_tween,
+			btn,
+			"position:y",
+			BOTTOM_SLIDE_OFF_Y,
+			0.22,
+			delay,
+			Tween.TRANS_QUAD,
+			Tween.EASE_IN
+		)
+		_tw(_transition_tween, btn, "modulate:a", 0.0, 0.15, delay, Tween.TRANS_QUAD, Tween.EASE_IN)
+
+	# 4. Full-bleed stage backdrop fades out to reveal Home / Garage showroom underneath
+	_tw(
+		_transition_tween,
+		_bg_layer,
+		"modulate:a",
+		0.0,
+		0.26,
+		0.05,
+		Tween.TRANS_CUBIC,
+		Tween.EASE_IN_OUT
+	)
+
+	_transition_tween.chain().tween_callback(
+		func() -> void:
+			_is_animating = false
+			if not _is_open:
+				visible = false
+				_update_process_state()
+				closed.emit()
+	)
+
+
+func _play_standalone_intro_deferred() -> void:
+	_set_offscreen_state()
+	_bg_layer.modulate.a = 1.0
+	if LoadingOverlay.is_showing():
+		await LoadingOverlay.fade_finished
+		if not is_inside_tree():
+			return
+	else:
+		await get_tree().process_frame
+		if not is_inside_tree():
+			return
+	_is_animating = true
+	_play_enter_animation(false)
+
+
+func _set_offscreen_state() -> void:
+	_bg_layer.modulate.a = 0.0
+	for item in _hero_slide_items:
+		var node := item["node"] as Control
+		node.position.x = float(item["rest_x"]) + HERO_SLIDE_OFF_X
+		node.modulate.a = 0.0
+	_top_right_anchor.position.x = TOP_RIGHT_SLIDE_OFF_X
+	_top_right_anchor.modulate.a = 0.0
+	_section_label.position.y = BOTTOM_SLIDE_OFF_Y
+	_section_label.modulate.a = 0.0
+	_connector_canvas.modulate.a = 0.0
+	for entry in _card_entries:
+		var btn := entry["button"] as Control
+		btn.position.y = BOTTOM_SLIDE_OFF_Y
+		btn.modulate.a = 0.0
+
+
+func _play_enter_animation(fade_bg: bool = true) -> void:
+	if _transition_tween != null and _transition_tween.is_valid():
+		_transition_tween.kill()
+	if _hero_switch_tween != null and _hero_switch_tween.is_valid():
+		_hero_switch_tween.kill()
+	_transition_tween = create_tween().set_parallel(true)
+
+	# 1. Stage photo backdrop smoothly fades in after brief lead-in so outgoing buttons visibly exit
+	if fade_bg:
+		_tw(
+			_transition_tween,
+			_bg_layer,
+			"modulate:a",
+			1.0,
+			0.28,
+			0.06,
+			Tween.TRANS_CUBIC,
+			Tween.EASE_OUT
+		)
+
+	# 2. Left hero block elements stagger-slide in from outside the left viewport edge
+	for i in range(_hero_slide_items.size()):
+		var item := _hero_slide_items[i]
+		var node := item["node"] as Control
+		var rest_x := float(item["rest_x"])
+		var delay := 0.08 + float(i) * 0.032
+		_tw(
+			_transition_tween,
+			node,
+			"position:x",
+			rest_x,
+			0.34,
+			delay,
+			Tween.TRANS_EXPO,
+			Tween.EASE_OUT
+		)
+		_tw(
+			_transition_tween,
+			node,
+			"modulate:a",
+			1.0,
+			0.20,
+			delay,
+			Tween.TRANS_CUBIC,
+			Tween.EASE_OUT
+		)
+
+	# 3. Top-right navigation slides in from outside the right viewport edge
+	_tw(
+		_transition_tween,
+		_top_right_anchor,
+		"position:x",
+		0.0,
+		0.30,
+		0.09,
+		Tween.TRANS_EXPO,
+		Tween.EASE_OUT
+	)
+	_tw(
+		_transition_tween,
+		_top_right_anchor,
+		"modulate:a",
+		1.0,
+		0.20,
+		0.09,
+		Tween.TRANS_CUBIC,
+		Tween.EASE_OUT
+	)
+
+	# 4. Bottom section header & 8 stage cards cascade up from outside the bottom viewport edge
+	_tw(
+		_transition_tween,
+		_section_label,
+		"position:y",
+		0.0,
+		0.30,
+		0.09,
+		Tween.TRANS_EXPO,
+		Tween.EASE_OUT
+	)
+	_tw(
+		_transition_tween,
+		_section_label,
+		"modulate:a",
+		1.0,
+		0.18,
+		0.09,
+		Tween.TRANS_CUBIC,
+		Tween.EASE_OUT
+	)
+
+	for i in range(_card_entries.size()):
+		var btn := _card_entries[i]["button"] as Control
+		var delay := 0.10 + float(i) * 0.022
+		_tw(
+			_transition_tween,
+			btn,
+			"position:y",
+			0.0,
+			0.34,
+			delay,
+			Tween.TRANS_EXPO,
+			Tween.EASE_OUT
+		)
+		_tw(
+			_transition_tween,
+			btn,
+			"modulate:a",
+			1.0,
+			0.20,
+			delay,
+			Tween.TRANS_CUBIC,
+			Tween.EASE_OUT
+		)
+
+	_tw(
+		_transition_tween,
+		_connector_canvas,
+		"modulate:a",
+		1.0,
+		0.20,
+		0.28,
+		Tween.TRANS_CUBIC,
+		Tween.EASE_OUT
+	)
+
+	_transition_tween.chain().tween_callback(
+		func() -> void:
+			_is_animating = false
+			if _is_open:
+				for entry in _card_entries:
+					var b := entry["button"] as Control
+					b.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+				_connector_canvas.queue_redraw()
+				if _enter_btn_fx != null and GameState.is_race_stage_unlocked(_selected_idx):
+					_enter_btn_fx.trigger_sheen(0.52)
+				opened_settled.emit()
+	)
+
+
+func _tw(
+	tw: Tween,
+	obj: Object,
+	prop: String,
+	val: Variant,
+	dur: float,
+	delay: float,
+	trans: Tween.TransitionType,
+	ease_type: Tween.EaseType
+) -> void:
+	var tweener := tw.tween_property(obj, prop, val, dur).set_trans(trans).set_ease(ease_type)
+	if delay > 0.0:
+		tweener.set_delay(delay)
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if overlay_mode and not _is_open:
+		return
 	if _settings_overlay != null and _settings_overlay.is_open():
 		if event.is_action_pressed("game_pause"):
 			_settings_overlay.close()
 			get_viewport().set_input_as_handled()
 		return
 	if event.is_action_pressed("game_pause"):
-		AudioManager.play_ui_back()
-		GameState.go_home()
+		close()
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey:
@@ -101,12 +634,15 @@ func _unhandled_input(event: InputEvent) -> void:
 			if _selected_idx > 0:
 				AudioManager.play_ui_click()
 				_apply_stage_selection(_selected_idx - 1, true)
+			get_viewport().set_input_as_handled()
 		elif k.keycode == KEY_RIGHT:
 			if _selected_idx < _stages.size() - 1:
 				AudioManager.play_ui_click()
 				_apply_stage_selection(_selected_idx + 1, true)
+			get_viewport().set_input_as_handled()
 		elif k.keycode == KEY_ENTER or k.keycode == KEY_KP_ENTER:
 			_on_enter_race_pressed()
+			get_viewport().set_input_as_handled()
 
 
 func _init_styleboxes() -> void:
@@ -155,13 +691,19 @@ func _init_styleboxes() -> void:
 
 
 func _build_background_layers() -> void:
+	_bg_layer = Control.new()
+	_bg_layer.name = "BgLayer"
+	_bg_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_bg_layer.mouse_filter = Control.MOUSE_FILTER_STOP if overlay_mode else Control.MOUSE_FILTER_IGNORE
+	add_child(_bg_layer)
+
 	# 1. Deep charcoal base color matching mockup left side (#11171C)
 	var base := ColorRect.new()
 	base.name = "BaseBg"
 	base.set_anchors_preset(Control.PRESET_FULL_RECT)
 	base.color = BASE_DARK_BG
 	base.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(base)
+	_bg_layer.add_child(base)
 
 	# 2. Subtle empty-stage studio atmosphere (visible when stage bg_texture is empty)
 	var studio_grad := Gradient.new()
@@ -188,26 +730,19 @@ func _build_background_layers() -> void:
 	_empty_bg_backdrop.stretch_mode = TextureRect.STRETCH_SCALE
 	_empty_bg_backdrop.texture = studio_tex
 	_empty_bg_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(_empty_bg_backdrop)
+	_bg_layer.add_child(_empty_bg_backdrop)
 
-	# 3. Stage full-bleed background slot (with smooth crossfade underlay)
-	_stage_bg_prev_rect = TextureRect.new()
-	_stage_bg_prev_rect.name = "StageBgPrevTexture"
-	_stage_bg_prev_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_stage_bg_prev_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_stage_bg_prev_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	_stage_bg_prev_rect.visible = false
-	_stage_bg_prev_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(_stage_bg_prev_rect)
-
-	_stage_bg_rect = TextureRect.new()
-	_stage_bg_rect.name = "StageBgTexture"
-	_stage_bg_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_stage_bg_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_stage_bg_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	_stage_bg_rect.visible = false
-	_stage_bg_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(_stage_bg_rect)
+	# 3. Stage full-bleed kinetic shader backdrop (Ken Burns + directional crossfade + subtle atmospheric wisps)
+	_stage_bg_shader_rect = ColorRect.new()
+	_stage_bg_shader_rect.name = "StageBgShaderRect"
+	_stage_bg_shader_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_stage_bg_shader_rect.color = BASE_DARK_BG
+	_stage_bg_shader_rect.visible = false
+	_stage_bg_shader_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_stage_bg_mat = ShaderMaterial.new()
+	_stage_bg_mat.shader = RACE_BG_SHADER
+	_stage_bg_shader_rect.material = _stage_bg_mat
+	_bg_layer.add_child(_stage_bg_shader_rect)
 
 	# 4. Left-to-right dark gradient scrim (matches exact dark-left vignette of reference)
 	var left_grad := Gradient.new()
@@ -236,7 +771,7 @@ func _build_background_layers() -> void:
 	left_scrim.stretch_mode = TextureRect.STRETCH_SCALE
 	left_scrim.texture = left_tex
 	left_scrim.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(left_scrim)
+	_bg_layer.add_child(left_scrim)
 
 	# 5. Bottom vignette scrim behind the 8-card carousel
 	var bot_grad := Gradient.new()
@@ -264,10 +799,49 @@ func _build_background_layers() -> void:
 	bot_scrim.stretch_mode = TextureRect.STRETCH_SCALE
 	bot_scrim.texture = bot_tex
 	bot_scrim.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(bot_scrim)
+	_bg_layer.add_child(bot_scrim)
+
+	# 6. Sharp 0px viewport telemetry hairline & corner L-brackets
+	_race_fx_canvas = Control.new()
+	_race_fx_canvas.name = "RaceTelemetryFx"
+	_race_fx_canvas.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_race_fx_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_race_fx_canvas.draw.connect(_draw_race_telemetry_fx)
+	_bg_layer.add_child(_race_fx_canvas)
+
+
+func _draw_race_telemetry_fx() -> void:
+	UiMotionFxScript.draw_telemetry_frame(
+		_race_fx_canvas, _fx_elapsed, UiMotionFxScript.COLOR_CYAN, 0.85, false, Vector2.ZERO, 20.0, 15.0
+	)
+
+
+func _draw_hero_accent_fx() -> void:
+	var cy := 5.0
+	var bar_w := 40.0
+	var cyan := UiMotionFxScript.COLOR_CYAN
+	_hero_accent_fx.draw_rect(Rect2(0.0, cy - 1.5, bar_w, 3.0), cyan, true)
+	var p := fmod(_fx_elapsed * 0.78, 1.9)
+	if p < 1.0:
+		var px := p * bar_w
+		var x0 := clampf(px - 7.0, 0.0, bar_w)
+		var x1 := clampf(px + 7.0, 0.0, bar_w)
+		if x1 > x0:
+			_hero_accent_fx.draw_rect(
+				Rect2(x0, cy - 1.5, x1 - x0, 3.0), Color(0.95, 1.0, 1.0, 0.94), true
+			)
+	UiMotionFxScript.draw_chevrons(
+		_hero_accent_fx, Vector2(bar_w + 11.0, cy), _fx_elapsed, cyan, 3, 0.78, 9.0, 3.6
+	)
 
 
 func _build_top_right_controls() -> void:
+	_top_right_anchor = Control.new()
+	_top_right_anchor.name = "TopRightSlideAnchor"
+	_top_right_anchor.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_top_right_anchor.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_top_right_anchor)
+
 	_top_right_nav = HBoxContainer.new()
 	_top_right_nav.name = "TopRightNav"
 	_top_right_nav.set_anchors_preset(Control.PRESET_TOP_RIGHT)
@@ -278,7 +852,7 @@ func _build_top_right_controls() -> void:
 	_top_right_nav.offset_left = -280.0
 	_top_right_nav.alignment = BoxContainer.ALIGNMENT_END
 	_top_right_nav.add_theme_constant_override("separation", 14)
-	add_child(_top_right_nav)
+	_top_right_anchor.add_child(_top_right_nav)
 
 	var nav_normal := StyleBoxFlat.new()
 	nav_normal.bg_color = Color(1.0, 1.0, 1.0, 0.985)
@@ -306,16 +880,12 @@ func _build_top_right_controls() -> void:
 	_back_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_back_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_back_btn.focus_mode = Control.FOCUS_NONE
-	_back_btn.tooltip_text = "返回主页 (ESC)"
+	_back_btn.tooltip_text = "%s (ESC)" % back_button_text
 	_back_btn.add_theme_stylebox_override("normal", nav_normal)
 	_back_btn.add_theme_stylebox_override("hover", nav_hover)
 	_back_btn.add_theme_stylebox_override("pressed", nav_pressed)
 	_back_btn.add_theme_stylebox_override("focus", nav_hover)
-	_back_btn.pressed.connect(
-		func() -> void:
-			AudioManager.play_ui_back()
-			GameState.go_home()
-	)
+	_back_btn.pressed.connect(close)
 	_top_right_nav.add_child(_back_btn)
 
 	var back_center := CenterContainer.new()
@@ -329,22 +899,42 @@ func _build_top_right_controls() -> void:
 	back_inner.add_theme_constant_override("separation", 8)
 	back_center.add_child(back_inner)
 
-	var back_arrow := TextureRect.new()
-	back_arrow.custom_minimum_size = Vector2(20.0, 20.0)
-	back_arrow.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	back_arrow.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	back_arrow.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	back_arrow.texture = ICON_ARROW_LEFT
-	back_arrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	back_inner.add_child(back_arrow)
+	var back_arrow_wrap := Control.new()
+	back_arrow_wrap.custom_minimum_size = Vector2(20.0, 20.0)
+	back_arrow_wrap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	back_arrow_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	back_inner.add_child(back_arrow_wrap)
 
-	var back_lbl := Label.new()
-	back_lbl.text = "返回主页"
-	back_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	back_lbl.add_theme_font_override("font", UI_FONT)
-	back_lbl.add_theme_font_size_override("font_size", 16)
-	back_lbl.add_theme_color_override("font_color", Color(0.067, 0.075, 0.094, 1.0))
-	back_inner.add_child(back_lbl)
+	_back_arrow = TextureRect.new()
+	_back_arrow.position = Vector2(0.0, 0.0)
+	_back_arrow.size = Vector2(20.0, 20.0)
+	_back_arrow.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_back_arrow.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_back_arrow.texture = ICON_ARROW_LEFT
+	_back_arrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	back_arrow_wrap.add_child(_back_arrow)
+
+	UiMotionFxScript.attach_card_fx(
+		_back_btn, UiMotionFxScript.COLOR_CYAN, Color(0.46, 0.92, 0.90, 0.24), 3.0
+	)
+	_back_btn.mouse_entered.connect(
+		func() -> void:
+			var tw := create_tween().set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+			tw.tween_property(_back_arrow, "position:x", -4.0, 0.16)
+	)
+	_back_btn.mouse_exited.connect(
+		func() -> void:
+			var tw := create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			tw.tween_property(_back_arrow, "position:x", 0.0, 0.16)
+	)
+
+	_back_lbl = Label.new()
+	_back_lbl.text = back_button_text
+	_back_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_back_lbl.add_theme_font_override("font", UI_FONT)
+	_back_lbl.add_theme_font_size_override("font_size", 16)
+	_back_lbl.add_theme_color_override("font_color", Color(0.067, 0.075, 0.094, 1.0))
+	back_inner.add_child(_back_lbl)
 
 	# Settings gear button — matched 48×48 square & 24×24 icon with Home
 	_settings_btn = Button.new()
@@ -375,6 +965,12 @@ func _build_top_right_controls() -> void:
 	_gear_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_settings_btn.add_child(_gear_icon)
 
+	var rs_gear_fx := UiMotionFxScript.attach_card_fx(
+		_settings_btn, UiMotionFxScript.COLOR_CYAN, Color(0.50, 0.94, 0.92, 0.28), 3.0
+	)
+	rs_gear_fx.show_rail = false
+	rs_gear_fx.show_top_bar = true
+
 	_settings_btn.mouse_entered.connect(
 		func() -> void:
 			var tw := create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
@@ -388,15 +984,30 @@ func _build_top_right_controls() -> void:
 
 
 func _build_hero_block() -> void:
-	var hero := Control.new()
-	hero.name = "HeroInfo"
-	hero.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	hero.offset_left = 56.0
-	hero.offset_top = 0.0
-	hero.offset_right = 760.0
-	hero.offset_bottom = 480.0
-	hero.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(hero)
+	_hero_anchor = Control.new()
+	_hero_anchor.name = "HeroSlideAnchor"
+	_hero_anchor.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_hero_anchor.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_hero_anchor)
+
+	_hero_root = Control.new()
+	_hero_root.name = "HeroInfo"
+	_hero_root.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	_hero_root.offset_left = 56.0
+	_hero_root.offset_top = 0.0
+	_hero_root.offset_right = 760.0
+	_hero_root.offset_bottom = 480.0
+	_hero_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hero_anchor.add_child(_hero_root)
+
+	# Cyan architectural accent rail + animated >>> chevrons right above Kicker
+	_hero_accent_fx = Control.new()
+	_hero_accent_fx.name = "HeroAccentFx"
+	_hero_accent_fx.position = Vector2(0.0, 120.0)
+	_hero_accent_fx.size = Vector2(180.0, 12.0)
+	_hero_accent_fx.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hero_accent_fx.draw.connect(_draw_hero_accent_fx)
+	_hero_root.add_child(_hero_accent_fx)
 
 	# Kicker: "01 / 08 · 鹭岛环岛赛事"
 	_kicker_label = Label.new()
@@ -406,7 +1017,7 @@ func _build_hero_block() -> void:
 	_kicker_label.add_theme_font_override("font", UI_FONT)
 	_kicker_label.add_theme_font_size_override("font_size", 20)
 	_kicker_label.add_theme_color_override("font_color", Color(0.84, 0.87, 0.91, 0.92))
-	hero.add_child(_kicker_label)
+	_hero_root.add_child(_kicker_label)
 
 	# Hero Title: "环岛极速赛"
 	_hero_title_label = Label.new()
@@ -419,7 +1030,7 @@ func _build_hero_block() -> void:
 	_hero_title_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.34))
 	_hero_title_label.add_theme_constant_override("shadow_offset_x", 0)
 	_hero_title_label.add_theme_constant_override("shadow_offset_y", 3)
-	hero.add_child(_hero_title_label)
+	_hero_root.add_child(_hero_title_label)
 
 	# English Subtitle: "ISLAND CIRCUIT · STAGE 01"
 	_subtitle_en_label = Label.new()
@@ -429,28 +1040,28 @@ func _build_hero_block() -> void:
 	_subtitle_en_label.add_theme_font_override("font", UI_FONT)
 	_subtitle_en_label.add_theme_font_size_override("font_size", 16)
 	_subtitle_en_label.add_theme_color_override("font_color", Color(0.76, 0.79, 0.83, 0.86))
-	hero.add_child(_subtitle_en_label)
+	_hero_root.add_child(_subtitle_en_label)
 
 	# Meta Row: "海滨环岛路 · 全长 4.2 KM · 难度 ★★☆☆☆ · 目标: 前 3 名"
-	var meta_row := HBoxContainer.new()
-	meta_row.name = "MetaRow"
-	meta_row.position = Vector2(1.0, 331.0)
-	meta_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	meta_row.add_theme_constant_override("separation", 0)
-	hero.add_child(meta_row)
+	_meta_row = HBoxContainer.new()
+	_meta_row.name = "MetaRow"
+	_meta_row.position = Vector2(1.0, 331.0)
+	_meta_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_meta_row.add_theme_constant_override("separation", 0)
+	_hero_root.add_child(_meta_row)
 
 	_meta_left_label = Label.new()
 	_meta_left_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_meta_left_label.add_theme_font_override("font", UI_FONT)
 	_meta_left_label.add_theme_font_size_override("font_size", 15)
 	_meta_left_label.add_theme_color_override("font_color", Color(0.84, 0.87, 0.91, 0.90))
-	meta_row.add_child(_meta_left_label)
+	_meta_row.add_child(_meta_left_label)
 
 	var stars_margin := MarginContainer.new()
 	stars_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stars_margin.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	stars_margin.add_theme_constant_override("margin_top", 1)
-	meta_row.add_child(stars_margin)
+	_meta_row.add_child(stars_margin)
 
 	_stars_row = HBoxContainer.new()
 	_stars_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -460,6 +1071,7 @@ func _build_hero_block() -> void:
 	for i in range(5):
 		var star := TextureRect.new()
 		star.custom_minimum_size = Vector2(14.0, 14.0)
+		star.pivot_offset = Vector2(7.0, 7.0)
 		star.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		star.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		star.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -470,7 +1082,7 @@ func _build_hero_block() -> void:
 	_meta_right_label.add_theme_font_override("font", UI_FONT)
 	_meta_right_label.add_theme_font_size_override("font_size", 15)
 	_meta_right_label.add_theme_color_override("font_color", Color(0.84, 0.87, 0.91, 0.90))
-	meta_row.add_child(_meta_right_label)
+	_meta_row.add_child(_meta_right_label)
 
 	# Primary CTA Button: "进入比赛 →"
 	_enter_btn = Button.new()
@@ -481,7 +1093,25 @@ func _build_hero_block() -> void:
 	_enter_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_enter_btn.focus_mode = Control.FOCUS_NONE
 	_enter_btn.pressed.connect(_on_enter_race_pressed)
-	hero.add_child(_enter_btn)
+	_hero_root.add_child(_enter_btn)
+
+	_hero_slide_items = [
+		{"node": _hero_accent_fx, "rest_x": 0.0},
+		{"node": _kicker_label, "rest_x": 0.0},
+		{"node": _hero_title_label, "rest_x": -3.0},
+		{"node": _subtitle_en_label, "rest_x": 1.0},
+		{"node": _meta_row, "rest_x": 1.0},
+		{"node": _enter_btn, "rest_x": 0.0},
+	]
+
+	_enter_btn_fx = UiMotionFxScript.attach_card_fx(
+		_enter_btn,
+		UiMotionFxScript.COLOR_CYAN,
+		Color(0.48, 0.94, 0.92, 0.30),
+		4.0,
+		4.4,
+		2.0
+	)
 
 	var cta_center := CenterContainer.new()
 	cta_center.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -531,8 +1161,8 @@ func _build_hero_block() -> void:
 		func() -> void:
 			if not GameState.is_race_stage_unlocked(_selected_idx):
 				return
-			var tw := create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-			tw.tween_property(_enter_btn_arrow, "position:x", 6.0, 0.16)
+			var tw := create_tween().set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+			tw.tween_property(_enter_btn_arrow, "position:x", 8.0, 0.16)
 	)
 	_enter_btn.mouse_exited.connect(
 		func() -> void:
@@ -542,35 +1172,41 @@ func _build_hero_block() -> void:
 
 
 func _build_stage_selector_strip() -> void:
-	var bottom_wrap := Control.new()
-	bottom_wrap.name = "StageSelectorArea"
-	bottom_wrap.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	bottom_wrap.offset_left = 56.0
-	bottom_wrap.offset_right = -56.0
-	bottom_wrap.offset_top = -234.0
-	bottom_wrap.offset_bottom = -42.0
-	bottom_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(bottom_wrap)
+	_bottom_anchor = Control.new()
+	_bottom_anchor.name = "BottomSlideAnchor"
+	_bottom_anchor.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_bottom_anchor.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_bottom_anchor)
+
+	_bottom_wrap = Control.new()
+	_bottom_wrap.name = "StageSelectorArea"
+	_bottom_wrap.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	_bottom_wrap.offset_left = 56.0
+	_bottom_wrap.offset_right = -56.0
+	_bottom_wrap.offset_top = -234.0
+	_bottom_wrap.offset_bottom = -42.0
+	_bottom_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bottom_anchor.add_child(_bottom_wrap)
 
 	# Section label: "关卡选择"
-	var sec_lbl := Label.new()
-	sec_lbl.name = "SectionLabel"
-	sec_lbl.position = Vector2(0.0, 0.0)
-	sec_lbl.text = "关卡选择"
-	sec_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	sec_lbl.add_theme_font_override("font", UI_BOLD_FONT)
-	sec_lbl.add_theme_font_size_override("font_size", 19)
-	sec_lbl.add_theme_color_override("font_color", Color(0.97, 0.98, 0.99, 0.96))
-	bottom_wrap.add_child(sec_lbl)
+	_section_label = Label.new()
+	_section_label.name = "SectionLabel"
+	_section_label.position = Vector2(0.0, 0.0)
+	_section_label.text = "关卡选择"
+	_section_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_section_label.add_theme_font_override("font", UI_BOLD_FONT)
+	_section_label.add_theme_font_size_override("font_size", 19)
+	_section_label.add_theme_color_override("font_color", Color(0.97, 0.98, 0.99, 0.96))
+	_bottom_wrap.add_child(_section_label)
 
-	# Strip host (height 156px, starting right under "关卡选择" at y=28)
+	# Strip host (height 154px, starting right under "关卡选择")
 	var strip := Control.new()
 	strip.name = "CardsStrip"
 	strip.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	strip.offset_top = -CARD_SELECTED_H
 	strip.offset_bottom = 0.0
 	strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bottom_wrap.add_child(strip)
+	_bottom_wrap.add_child(strip)
 
 	# Dotted connector line layer behind the cards
 	_connector_canvas = Control.new()
@@ -591,23 +1227,33 @@ func _build_stage_selector_strip() -> void:
 	for i in range(_stages.size()):
 		var stage := _stages[i]
 		var entry := _create_stage_card(i, stage)
-		_cards_row.add_child(entry["button"] as Button)
+		_cards_row.add_child(entry["slot"] as Control)
 		_card_entries.append(entry)
 
 
 func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
+	# Plain Control slot so HBoxContainer manages width/height while inner Button slides freely
+	var slot := Control.new()
+	slot.name = "StageCardSlot_%02d" % (idx + 1)
+	slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slot.size_flags_vertical = Control.SIZE_SHRINK_END
+	slot.custom_minimum_size = Vector2(0.0, CARD_UNSELECTED_H)
+	slot.clip_contents = false
+	slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
 	var btn := Button.new()
 	btn.name = "StageCard_%02d" % (idx + 1)
-	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	btn.size_flags_vertical = Control.SIZE_SHRINK_END
-	btn.custom_minimum_size = Vector2(0.0, CARD_UNSELECTED_H)
+	btn.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.pressed.connect(
 		func() -> void:
+			if overlay_mode and not _is_open:
+				return
 			AudioManager.play_ui_click()
 			_apply_stage_selection(idx, true)
 	)
+	slot.add_child(btn)
 
 	var margin := MarginContainer.new()
 	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -640,7 +1286,7 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 	bg_thumb_tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bg_thumb_tex.visible = false
 	var bg_path := str(stage.get("bg_texture", ""))
-	var loaded_bg := _load_cached_texture(bg_path)
+	var loaded_bg := _get_cached_texture(bg_path)
 	if loaded_bg != null:
 		bg_thumb_tex.texture = loaded_bg
 	preview_stack.add_child(bg_thumb_tex)
@@ -662,7 +1308,7 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 	curve_thumb_tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	curve_thumb_tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var thumb_path := str(stage.get("thumb_texture", ""))
-	var loaded_thumb := _load_cached_texture(thumb_path)
+	var loaded_thumb := _get_cached_texture(thumb_path)
 	if loaded_thumb != null:
 		curve_thumb_tex.texture = loaded_thumb
 	curve_thumb_tex.visible = curve_thumb_tex.texture != null
@@ -709,8 +1355,20 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 	sub_lbl.add_theme_color_override("font_color", Color(0.45, 0.49, 0.55, 1.0))
 	footer_vb.add_child(sub_lbl)
 
-	return {
+	# Sharp 0px sheen & top cyan accent bar overlay for stage card
+	var card_fx := UiMotionFxScript.attach_card_fx(
+		btn,
+		UiMotionFxScript.COLOR_CYAN,
+		Color(0.54, 0.96, 0.94, 0.24),
+		3.0
+	)
+	card_fx.show_rail = false
+	card_fx.show_top_bar = true
+	card_fx.show_corners = false
+
+	var entry := {
 		"index": idx,
+		"slot": slot,
 		"button": btn,
 		"margin": margin,
 		"vbox": vb,
@@ -723,79 +1381,209 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 		"title_lbl": title_lbl,
 		"lock_icon": lock_icon,
 		"sub_lbl": sub_lbl,
+		"fx": card_fx,
+		"hover_tw": null,
 	}
+
+	btn.mouse_entered.connect(
+		func() -> void:
+			if _is_animating or (overlay_mode and not _is_open) or idx == _selected_idx:
+				return
+			var old_tw: Tween = entry["hover_tw"]
+			if old_tw != null and old_tw.is_valid():
+				old_tw.kill()
+			var tw := create_tween().set_parallel(true)
+			entry["hover_tw"] = tw
+			tw.tween_property(btn, "position:y", -6.0, 0.16).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+			tw.tween_property(curve_thumb_tex, "modulate", Color(0.76, 0.98, 0.96, 1.0), 0.16)
+	)
+	btn.mouse_exited.connect(
+		func() -> void:
+			if _is_animating or (overlay_mode and not _is_open):
+				return
+			var old_tw: Tween = entry["hover_tw"]
+			if old_tw != null and old_tw.is_valid():
+				old_tw.kill()
+			var tw := create_tween().set_parallel(true)
+			entry["hover_tw"] = tw
+			tw.tween_property(btn, "position:y", 0.0, 0.16).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			var is_open := GameState.is_race_stage_unlocked(idx)
+			var rest_mod := Color(1.0, 1.0, 1.0, 0.96 if idx == _selected_idx else (0.92 if is_open else 0.72))
+			tw.tween_property(curve_thumb_tex, "modulate", rest_mod, 0.16)
+	)
+
+	return entry
 
 
 func _draw_connector_dots() -> void:
 	if _card_entries.size() < 2:
 		return
 	var line_y := CARD_SELECTED_H - CARD_UNSELECTED_H * 0.5
-	var dot_col := Color(1.0, 1.0, 1.0, 0.44)
-	for i in range(_card_entries.size() - 1):
-		var b0 := _card_entries[i]["button"] as Button
-		var b1 := _card_entries[i + 1]["button"] as Button
-		var gap_start := b0.position.x + b0.size.x
-		var gap_end := b1.position.x
+	var cyan := UiMotionFxScript.COLOR_CYAN
+	var total_gaps := _card_entries.size() - 1
+	var dots_per_gap := 4
+	var total_dots := total_gaps * dots_per_gap
+	var pulse_pos := fmod(_fx_elapsed * 9.5, float(total_dots) + 10.0) - 4.0
+
+	for i in range(total_gaps):
+		var s0 := _card_entries[i]["slot"] as Control
+		var s1 := _card_entries[i + 1]["slot"] as Control
+		var gap_start := s0.position.x + s0.size.x
+		var gap_end := s1.position.x
 		var gap_w := gap_end - gap_start
 		if gap_w <= 6.0:
 			continue
-		var count := 4
-		var step := (gap_w - 6.0) / float(count - 1)
-		for k in range(count):
+		var step := (gap_w - 6.0) / float(dots_per_gap - 1)
+		var passed := i < _selected_idx
+		for k in range(dots_per_gap):
+			var global_idx := float(i * dots_per_gap + k)
 			var x := gap_start + 3.0 + float(k) * step
-			_connector_canvas.draw_rect(Rect2(x - 1.0, line_y - 1.0, 2.0, 2.0), dot_col, true)
+			var d := absf(global_idx - pulse_pos)
+			var wave := exp(-d * d * 0.28)
+			var base_col := Color(cyan.r, cyan.g, cyan.b, 0.72) if passed else Color(1.0, 1.0, 1.0, 0.42)
+			var col := base_col.lerp(Color(0.88, 1.0, 1.0, 0.98), wave * 0.85)
+			var dot_sz := 2.0 + wave * 1.4
+			_connector_canvas.draw_rect(
+				Rect2(x - dot_sz * 0.5, line_y - dot_sz * 0.5, dot_sz, dot_sz), col, true
+			)
 
 
-func _load_cached_texture(path: String) -> Texture2D:
+func _get_cached_texture(path: String) -> Texture2D:
 	if path.is_empty():
 		return null
-	if _tex_cache.has(path):
-		return _tex_cache[path] as Texture2D
-	if not ResourceLoader.exists(path):
-		return null
-	var tex := load(path) as Texture2D
-	if tex != null:
-		_tex_cache[path] = tex
-	return tex
+	if _shared_tex_cache.has(path):
+		return _shared_tex_cache[path] as Texture2D
+	return null
+
+
+func _set_hero_background_texture(tex: Texture2D, animate: bool, dir: float = 1.0) -> void:
+	if _bg_fade_tween != null and _bg_fade_tween.is_valid():
+		_bg_fade_tween.kill()
+	if tex != null and _stage_bg_mat != null:
+		var had_prev := _active_bg_tex != null and _active_bg_tex != tex
+		var prev_tex := _active_bg_tex
+		_active_bg_tex = tex
+		_stage_age = 0.0
+		_bg_switch_dir = dir
+
+		_stage_bg_mat.set_shader_parameter("curr_tex", tex)
+		_stage_bg_mat.set_shader_parameter("curr_tex_size", Vector2(tex.get_size()))
+		_stage_bg_mat.set_shader_parameter("has_curr", 1.0)
+		_stage_bg_mat.set_shader_parameter("switch_dir", _bg_switch_dir)
+		_stage_bg_shader_rect.visible = true
+
+		if animate and had_prev:
+			_stage_bg_mat.set_shader_parameter("prev_tex", prev_tex)
+			_stage_bg_mat.set_shader_parameter("prev_tex_size", Vector2(prev_tex.get_size()))
+			_stage_bg_mat.set_shader_parameter("has_prev", 1.0)
+			_bg_blend = 0.0
+			_bg_switch_flash = 0.0
+			_stage_bg_mat.set_shader_parameter("blend", 0.0)
+			_stage_bg_mat.set_shader_parameter("switch_flash", 0.0)
+			_empty_bg_backdrop.visible = false
+			_bg_fade_tween = create_tween().set_parallel(true)
+			_bg_fade_tween.tween_method(
+				func(v: float) -> void: _bg_blend = v, 0.0, 1.0, 0.36
+			).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			_bg_fade_tween.tween_method(
+				func(v: float) -> void: _bg_switch_flash = v, 0.0, 1.0, 0.42
+			).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+			_bg_fade_tween.chain().tween_callback(
+				func() -> void:
+					_bg_blend = 1.0
+					_bg_switch_flash = 0.0
+					if _stage_bg_mat != null:
+						_stage_bg_mat.set_shader_parameter("has_prev", 0.0)
+						_stage_bg_mat.set_shader_parameter("blend", 1.0)
+						_stage_bg_mat.set_shader_parameter("switch_flash", 0.0)
+			)
+		elif animate and not had_prev:
+			_stage_bg_mat.set_shader_parameter("has_prev", 0.0)
+			_bg_blend = 0.0
+			_bg_switch_flash = 0.0
+			_stage_bg_mat.set_shader_parameter("blend", 0.0)
+			_bg_fade_tween = create_tween()
+			_bg_fade_tween.tween_method(
+				func(v: float) -> void: _bg_blend = v, 0.0, 1.0, 0.28
+			).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			_bg_fade_tween.finished.connect(
+				func() -> void: _empty_bg_backdrop.visible = false
+			)
+		else:
+			_stage_bg_mat.set_shader_parameter("has_prev", 0.0)
+			_bg_blend = 1.0
+			_bg_switch_flash = 0.0
+			_stage_bg_mat.set_shader_parameter("blend", 1.0)
+			_stage_bg_mat.set_shader_parameter("switch_flash", 0.0)
+			_empty_bg_backdrop.visible = false
+	else:
+		_active_bg_tex = null
+		if _stage_bg_mat != null:
+			_stage_bg_mat.set_shader_parameter("has_curr", 0.0)
+			_stage_bg_mat.set_shader_parameter("has_prev", 0.0)
+		if _stage_bg_shader_rect != null:
+			_stage_bg_shader_rect.visible = false
+		_empty_bg_backdrop.visible = true
+
+
+func _play_hero_stage_switch_anim(dir: float, diff_stars: int) -> void:
+	if _is_animating:
+		return
+	if _hero_switch_tween != null and _hero_switch_tween.is_valid():
+		_hero_switch_tween.kill()
+	_hero_switch_tween = create_tween().set_parallel(true)
+
+	var anim_rows := [
+		{"node": _kicker_label, "rest_x": 0.0},
+		{"node": _hero_title_label, "rest_x": -3.0},
+		{"node": _subtitle_en_label, "rest_x": 1.0},
+		{"node": _meta_row, "rest_x": 1.0},
+	]
+	for i in range(anim_rows.size()):
+		var node := anim_rows[i]["node"] as Control
+		var rest_x := float(anim_rows[i]["rest_x"])
+		var delay := float(i) * 0.024
+		node.position.x = rest_x + dir * 24.0
+		node.modulate.a = 0.16
+		_tw(_hero_switch_tween, node, "position:x", rest_x, 0.26, delay, Tween.TRANS_EXPO, Tween.EASE_OUT)
+		_tw(_hero_switch_tween, node, "modulate:a", 1.0, 0.18, delay, Tween.TRANS_CUBIC, Tween.EASE_OUT)
+
+	# Sequential difficulty star pop-in cascade
+	for i in range(mini(diff_stars, _stars_row.get_child_count())):
+		var star := _stars_row.get_child(i) as TextureRect
+		star.scale = Vector2(0.45, 0.45)
+		_tw(
+			_hero_switch_tween,
+			star,
+			"scale",
+			Vector2.ONE,
+			0.22,
+			0.06 + float(i) * 0.036,
+			Tween.TRANS_BACK,
+			Tween.EASE_OUT
+		)
+
+	if _enter_btn_fx != null and GameState.is_race_stage_unlocked(_selected_idx):
+		_enter_btn_fx.trigger_sheen(0.44)
 
 
 func _apply_stage_selection(idx: int, animate: bool) -> void:
 	if _stages.is_empty():
 		return
+	var prev_idx := _selected_idx
 	_selected_idx = clampi(idx, 0, _stages.size() - 1)
+	var switch_dir := 1.0 if _selected_idx >= prev_idx else -1.0
+	var actually_changed := _selected_idx != prev_idx
 	GameState.select_race_stage(_selected_idx)
 	var stage := _stages[_selected_idx]
 	var unlocked := GameState.is_race_stage_unlocked(_selected_idx)
 
-	# Update hero background slot (with smooth crossfade when switching stages)
+	# Update hero background slot (with smooth directional crossfade when switching stages)
 	var bg_path := str(stage.get("bg_texture", ""))
-	var tex := _load_cached_texture(bg_path)
-	if _bg_fade_tween != null and _bg_fade_tween.is_valid():
-		_bg_fade_tween.kill()
+	var tex := _get_cached_texture(bg_path)
 	if tex != null:
-		if animate and _stage_bg_rect.visible and _stage_bg_rect.texture != null and _stage_bg_rect.texture != tex:
-			_stage_bg_prev_rect.texture = _stage_bg_rect.texture
-			_stage_bg_prev_rect.visible = true
-			_stage_bg_rect.texture = tex
-			_stage_bg_rect.modulate.a = 0.0
-			_stage_bg_rect.visible = true
-			_empty_bg_backdrop.visible = false
-			_bg_fade_tween = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-			_bg_fade_tween.tween_property(_stage_bg_rect, "modulate:a", 1.0, 0.26)
-			_bg_fade_tween.finished.connect(
-				func() -> void:
-					_stage_bg_prev_rect.visible = false
-			)
-		else:
-			_stage_bg_prev_rect.visible = false
-			_stage_bg_rect.texture = tex
-			_stage_bg_rect.modulate.a = 1.0
-			_stage_bg_rect.visible = true
-			_empty_bg_backdrop.visible = false
-	else:
-		_stage_bg_prev_rect.visible = false
-		_stage_bg_rect.texture = null
-		_stage_bg_rect.visible = false
+		_set_hero_background_texture(tex, animate, switch_dir)
+	elif _active_bg_tex == null:
 		_empty_bg_backdrop.visible = true
 
 	# Update hero texts
@@ -838,6 +1626,8 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 		_enter_btn_label.add_theme_color_override("font_color", Color(0.075, 0.094, 0.118, 1.0))
 		_enter_btn_arrow_wrap.visible = true
 		_enter_btn_lock.visible = false
+		if _enter_btn_fx != null:
+			_enter_btn_fx.visible = true
 	else:
 		_enter_btn.mouse_default_cursor_shape = Control.CURSOR_FORBIDDEN
 		_enter_btn.add_theme_stylebox_override("normal", _sb_cta_locked)
@@ -847,12 +1637,18 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 		_enter_btn_label.add_theme_color_override("font_color", Color(0.86, 0.89, 0.93, 0.88))
 		_enter_btn_arrow_wrap.visible = false
 		_enter_btn_lock.visible = true
+		if _enter_btn_fx != null:
+			_enter_btn_fx.visible = false
+
+	if animate and actually_changed:
+		_play_hero_stage_switch_anim(switch_dir, diff)
 
 	# Update all 8 stage cards
 	for entry in _card_entries:
 		var ci := int(entry["index"])
 		var is_sel := ci == _selected_idx
 		var is_open := GameState.is_race_stage_unlocked(ci)
+		var slot := entry["slot"] as Control
 		var btn := entry["button"] as Button
 		var margin := entry["margin"] as MarginContainer
 		var vb := entry["vbox"] as VBoxContainer
@@ -865,15 +1661,23 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 		var title_lbl := entry["title_lbl"] as Label
 		var lock_icon := entry["lock_icon"] as TextureRect
 		var sub_lbl := entry["sub_lbl"] as Label
+		var card_fx := entry["fx"] as UiMotionFxScript.CardSheenOverlay
 
 		var target_h := CARD_SELECTED_H if is_sel else CARD_UNSELECTED_H
 		if animate:
-			var tw := create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-			tw.tween_property(btn, "custom_minimum_size:y", target_h, 0.18)
+			var tw := create_tween().set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+			tw.tween_property(slot, "custom_minimum_size:y", target_h, 0.20)
 		else:
-			btn.custom_minimum_size = Vector2(0.0, target_h)
+			slot.custom_minimum_size = Vector2(0.0, target_h)
+
+		if not _is_animating:
+			btn.position.y = 0.0
 
 		if is_sel:
+			if card_fx != null:
+				card_fx.set_pinned(true, animate)
+				if animate and actually_changed:
+					card_fx.trigger_sheen(0.42)
 			btn.add_theme_stylebox_override("normal", _sb_card_selected)
 			btn.add_theme_stylebox_override("hover", _sb_card_selected)
 			btn.add_theme_stylebox_override("pressed", _sb_card_selected)
@@ -900,6 +1704,8 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 			sub_lbl.visible = true
 			sub_lbl.text = "当前关卡" if is_open else "通关前置解锁"
 		else:
+			if card_fx != null:
+				card_fx.set_pinned(false, animate)
 			btn.add_theme_stylebox_override("normal", _sb_card_unselected)
 			btn.add_theme_stylebox_override("hover", _sb_card_unselected_hover)
 			btn.add_theme_stylebox_override("pressed", _sb_card_unselected_hover)
@@ -928,6 +1734,8 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 
 
 func _on_enter_race_pressed() -> void:
+	if overlay_mode and not _is_open:
+		return
 	if not GameState.is_race_stage_unlocked(_selected_idx):
 		AudioManager.play_ui_back()
 		return
@@ -936,6 +1744,8 @@ func _on_enter_race_pressed() -> void:
 
 
 func _toggle_settings() -> void:
+	if overlay_mode and not _is_open:
+		return
 	if _settings_overlay != null:
 		_settings_overlay.toggle()
 
@@ -952,24 +1762,24 @@ func _build_settings_overlay() -> void:
 			]
 		)
 	)
-	_settings_overlay.opened.connect(_fade_top_nav.bind(false))
-	_settings_overlay.closed.connect(_fade_top_nav.bind(true))
+	_settings_overlay.opened.connect(_animate_chrome_for_settings.bind(false))
+	_settings_overlay.closed.connect(_animate_chrome_for_settings.bind(true))
 	add_child(_settings_overlay)
 
 
-func _fade_top_nav(show_nav: bool) -> void:
-	if _top_right_nav == null:
+func _animate_chrome_for_settings(show_chrome: bool) -> void:
+	if overlay_mode and not _is_open:
 		return
-	if _nav_fade_tween != null and _nav_fade_tween.is_valid():
-		_nav_fade_tween.kill()
-	var target_a := 1.0 if show_nav else 0.0
-	var dur := 0.20 if show_nav else 0.14
-	var delay := 0.16 if show_nav else 0.0
-	_nav_fade_tween = create_tween()
-	(
-		_nav_fade_tween
-		. tween_property(_top_right_nav, "modulate:a", target_a, dur)
-		. set_delay(delay)
-		. set_trans(Tween.TRANS_CUBIC)
-		. set_ease(Tween.EASE_OUT)
-	)
+	if _settings_dim_tween != null and _settings_dim_tween.is_valid():
+		_settings_dim_tween.kill()
+	var target_a := 1.0 if show_chrome else 0.0
+	var dur := 0.24 if show_chrome else 0.16
+	var delay := 0.12 if show_chrome else 0.0
+	var ease_t := Tween.EASE_OUT if show_chrome else Tween.EASE_IN
+	_settings_dim_tween = create_tween().set_parallel(true)
+	_tw(_settings_dim_tween, _top_right_anchor, "modulate:a", target_a, dur, delay, Tween.TRANS_CUBIC, ease_t)
+	_tw(_settings_dim_tween, _top_right_anchor, "position:x", 0.0 if show_chrome else 64.0, dur, delay, Tween.TRANS_CUBIC, ease_t)
+	_tw(_settings_dim_tween, _hero_anchor, "modulate:a", target_a, dur, delay, Tween.TRANS_CUBIC, ease_t)
+	_tw(_settings_dim_tween, _hero_anchor, "position:x", 0.0 if show_chrome else -180.0, dur, delay, Tween.TRANS_CUBIC, ease_t)
+	_tw(_settings_dim_tween, _bottom_anchor, "modulate:a", target_a, dur, delay, Tween.TRANS_CUBIC, ease_t)
+	_tw(_settings_dim_tween, _bottom_anchor, "position:y", 0.0 if show_chrome else 96.0, dur, delay, Tween.TRANS_CUBIC, ease_t)

@@ -420,6 +420,71 @@
       "ebrake": 900.0,
       "turbo_boost": 0.28,
       "top_speed_kmh": 325.0
+    },
+    "FERRARI_488_CHALLENGE_EVO": {
+      "source": "estimated_real_spec",
+      "torque_unit": "Nm",
+      "mass_kg": 1380.0,
+      "torque_curve": [
+        240.0,
+        410.0,
+        660.0,
+        760.0,
+        760.0,
+        745.0,
+        710.0,
+        650.0,
+        560.0
+      ],
+      "idle_rpm": 950.0,
+      "redline_rpm": 8000.0,
+      "max_rpm": 8300.0,
+      "gears": [
+        3.35,
+        2.24,
+        1.68,
+        1.32,
+        1.06,
+        0.87,
+        0.72
+      ],
+      "final_drive": 3.55,
+      "reverse_ratio": 3.1,
+      "shift_time": 0.11,
+      "wheel_base": 2.65,
+      "front_axle": 1.38,
+      "aero_coeff": 0.42,
+      "front_weight_bias": 0.46,
+      "drag_coeff": 0.35,
+      "aero_cg": 46.0,
+      "wheel_radius_front": 0.355,
+      "wheel_radius_rear": 0.36,
+      "grip_scale_front": 1.24,
+      "grip_scale_rear": 1.28,
+      "dynamic_grip_front": 2.15,
+      "dynamic_grip_rear": 2.22,
+      "static_grip_front": 2.45,
+      "static_grip_rear": 2.54,
+      "steering_ratio": 0.88,
+      "yaw_control": [
+        0.24,
+        0.58,
+        0.92,
+        1.14
+      ],
+      "yaw_speed": 0.36,
+      "torque_split": 0.0,
+      "differential": [
+        0.82,
+        0.82,
+        0.0
+      ],
+      "brake_lock": 3.2,
+      "brake_front": 600.0,
+      "brake_rear": 490.0,
+      "ebrake": 920.0,
+      "turbo_boost": 0.3,
+      "top_speed_kmh": 332.0
     }
   },
   "cameras": {

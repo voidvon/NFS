@@ -3,7 +3,7 @@ extends Node
 const MODELS_DIR: String = "res://assets/models"
 const HANDLING_JSON_PATH: String = "res://resources/nfsmw_handling.json"
 const NFS17_HANDLING_JSON_PATH: String = "res://resources/nfs17_handling.json"
-const DEFAULT_CAR_ID: String = "AMG_GT_BLACK_SERIES"
+const DEFAULT_CAR_ID: String = "FERRARI_488_CHALLENGE_EVO"
 const SETTINGS_PATH: String = "user://settings.cfg"
 const CONTROL_MODE_TILT: String = "tilt"
 const CONTROL_MODE_BUTTONS: String = "buttons"
@@ -32,6 +32,7 @@ signal mobile_controls_changed
 signal time_of_day_changed(mode: String)
 signal graphics_quality_changed(quality: String)
 
+const SCENE_BOOT: String = "res://scenes/boot_loading.tscn"
 const SCENE_HOME: String = "res://scenes/home.tscn"
 const SCENE_GARAGE: String = "res://scenes/garage.tscn"
 const SCENE_RACE_SELECT: String = "res://scenes/race_select.tscn"
@@ -180,6 +181,7 @@ const RACE_STAGES: Array[Dictionary] = [
 ]
 
 const CAR_ORDER: Array[String] = [
+	"FERRARI_488_CHALLENGE_EVO",
 	"AMG_GT_BLACK_SERIES",
 	"BMWM3GTRE46",
 	"BMWM3GTR",
@@ -189,6 +191,20 @@ const CAR_ORDER: Array[String] = [
 ]
 
 const CAR_META: Dictionary = {
+	"FERRARI_488_CHALLENGE_EVO":
+	{
+		"name": "法拉利 488 Challenge Evo",
+		"short_name": "488 Evo",
+		"badge": "A8 · S 级",
+		"source": "Asphalt 8",
+		"accent": Color(0.92, 0.14, 0.16, 1.0),
+		"top_speed_kmh": 332.0,
+		"accel": 0.96,
+		"handling": 0.96,
+		"nitro": 0.92,
+		"speed_rating": 0.96,
+		"summary": "3.9L V8 双涡轮赛道版跃马，极致下压力与锋利入弯姿态。",
+	},
 	"AMG_GT_BLACK_SERIES":
 	{
 		"name": "梅赛德斯-AMG GT Black Series",
@@ -291,7 +307,9 @@ var _cars: Array[Dictionary] = []
 var _handling_data: Dictionary = {}
 var _nfs17_data: Dictionary = {}
 var _scene_cache: Dictionary = {}
+var _resource_cache: Dictionary = {}
 var _transition_in_progress: bool = false
+var _pending_home_mode: String = ""
 var _fps_layer: CanvasLayer = null
 var _fps_panel: PanelContainer = null
 var _fps_main_label: Label = null
@@ -1125,6 +1143,80 @@ func get_car_path(car_id: String) -> String:
 	return str(car.get("path", ""))
 
 
+func get_cached_resource(path: String) -> Resource:
+	if _resource_cache.has(path):
+		return _resource_cache[path] as Resource
+	if _scene_cache.has(path):
+		return _scene_cache[path] as Resource
+	return null
+
+
+func preload_resource_async(
+	path: String,
+	type_hint: String = "",
+	on_progress: Callable = Callable()
+) -> Resource:
+	if path.is_empty():
+		return null
+	var existing := get_cached_resource(path)
+	if existing != null:
+		if on_progress.is_valid():
+			on_progress.call(1.0)
+		return existing
+	if not ResourceLoader.exists(path):
+		if on_progress.is_valid():
+			on_progress.call(1.0)
+		return null
+
+	var use_sub_threads := not OS.has_feature("web")
+	var progress_arr: Array = []
+	var status := ResourceLoader.load_threaded_get_status(path, progress_arr)
+	if status == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
+		var err := ResourceLoader.load_threaded_request(path, type_hint, use_sub_threads)
+		if err != OK:
+			var sync_res := load(path)
+			if sync_res != null:
+				_resource_cache[path] = sync_res
+				if sync_res is PackedScene:
+					_scene_cache[path] = sync_res
+			if on_progress.is_valid():
+				on_progress.call(1.0)
+			return sync_res
+
+	while true:
+		var cached := get_cached_resource(path)
+		if cached != null:
+			if on_progress.is_valid():
+				on_progress.call(1.0)
+			return cached
+		progress_arr.clear()
+		status = ResourceLoader.load_threaded_get_status(path, progress_arr)
+		if status == ResourceLoader.THREAD_LOAD_LOADED:
+			var loaded_res := ResourceLoader.load_threaded_get(path)
+			if loaded_res != null:
+				_resource_cache[path] = loaded_res
+				if loaded_res is PackedScene:
+					_scene_cache[path] = loaded_res
+			if on_progress.is_valid():
+				on_progress.call(1.0)
+			return loaded_res
+		elif status == ResourceLoader.THREAD_LOAD_FAILED or status == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
+			var fallback := load(path)
+			if fallback != null:
+				_resource_cache[path] = fallback
+				if fallback is PackedScene:
+					_scene_cache[path] = fallback
+			if on_progress.is_valid():
+				on_progress.call(1.0)
+			return fallback
+		else:
+			if on_progress.is_valid():
+				var pct := float(progress_arr[0]) if not progress_arr.is_empty() else 0.0
+				on_progress.call(clampf(pct, 0.0, 0.99))
+		await get_tree().process_frame
+	return null
+
+
 ## Asynchronously loads a car's GLB PackedScene via ResourceLoader threaded API
 ## and caches it in _scene_cache so subsequent instantiate_car_visual() calls are instant.
 func preload_car_async(
@@ -1212,7 +1304,18 @@ func preload_cars_async(
 		on_progress.call(1.0, car_ids.size(), car_ids.size(), "")
 
 
+func consume_pending_home_mode() -> String:
+	var mode := _pending_home_mode
+	_pending_home_mode = ""
+	return mode
+
+
 func go_home() -> void:
+	_pending_home_mode = ""
+	var cur := get_tree().current_scene
+	if cur != null and cur.has_method("return_to_lobby"):
+		cur.call("return_to_lobby")
+		return
 	_navigate_async(
 		SCENE_HOME,
 		"返回大厅",
@@ -1222,15 +1325,24 @@ func go_home() -> void:
 
 
 func go_garage() -> void:
+	var cur := get_tree().current_scene
+	if cur != null and cur.has_method("open_garage"):
+		cur.call("open_garage")
+		return
+	_pending_home_mode = "garage"
 	_navigate_async(
-		SCENE_GARAGE,
+		SCENE_HOME,
 		"进入车库",
-		"提示：点击下方卡片或按左右方向键切换车辆，3D 模型按需异步加载",
+		"提示：点击下方卡片或按左右方向键切换车辆，可拖拽 360° 审车",
 		false
 	)
 
 
 func go_race_select() -> void:
+	var cur := get_tree().current_scene
+	if cur != null and cur.has_method("open_race_select"):
+		cur.call("open_race_select")
+		return
 	_navigate_async(
 		SCENE_RACE_SELECT,
 		"鹭岛环岛赛事",

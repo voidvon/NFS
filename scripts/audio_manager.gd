@@ -109,6 +109,7 @@ const TRANS_BANK_DEFS: Dictionary = {
 }
 
 const CAR_ENGINE_BANKS: Dictionary = {
+	"FERRARI_488_CHALLENGE_EVO": {"bank": "m3", "trans": "race", "trans_gain": -13.5},
 	"AMG_GT_BLACK_SERIES": {"bank": "amg", "trans": "sports", "trans_gain": -17.0},
 	"BMWM3GTRE46": {"bank": "m3", "trans": "race", "trans_gain": -12.0},
 	"BMWM3GTR": {"bank": "m3", "trans": "sports", "trans_gain": -16.0},
@@ -348,6 +349,22 @@ func _ensure_drive_loops_assigned() -> void:
 	_drive_loops_loaded = true
 
 
+## Asynchronously preloads frontend music and core UI SFX during cold boot.
+func preload_frontend_audio_async(on_progress: Callable = Callable()) -> void:
+	var paths: Array[String] = [
+		FRONTEND_TRACK,
+		"ui/ui_event_menu_in.wav",
+		"ui/ui_generic_press.wav",
+		"ui/ui_generic_back.wav",
+		"ui/ui_swipe_change.wav",
+	]
+	var total := maxi(paths.size(), 1)
+	for i in range(paths.size()):
+		await _load_stream_async(paths[i])
+		if on_progress.is_valid():
+			on_progress.call(float(i + 1) / float(total))
+
+
 ## Asynchronously preloads road/ambience/nitro loops and the specified car's engine/transmission bank
 ## so entering Free Roam or Race never stalls the main thread on audio disk/network reads.
 func preload_drive_audio_async(car_id: String, on_progress: Callable = Callable()) -> void:
@@ -359,7 +376,7 @@ func preload_drive_audio_async(car_id: String, on_progress: Callable = Callable(
 		"sfx/nitro_on.wav",
 		"sfx/nitro_off.wav",
 	]
-	var cfg: Dictionary = CAR_ENGINE_BANKS.get(car_id, CAR_ENGINE_BANKS["AMG_GT_BLACK_SERIES"])
+	var cfg: Dictionary = CAR_ENGINE_BANKS.get(car_id, CAR_ENGINE_BANKS["FERRARI_488_CHALLENGE_EVO"])
 	var eng_def: Dictionary = ENGINE_BANK_DEFS[str(cfg["bank"])]
 	var trans_def: Dictionary = TRANS_BANK_DEFS[str(cfg["trans"])]
 	for d in eng_def["on"] as Array:
@@ -529,7 +546,7 @@ func attach_player_car(car: Node3D, car_id: String) -> void:
 	if _car.has_signal("shifted_gear"):
 		_car.connect("shifted_gear", _on_car_shift)
 
-	var cfg: Dictionary = CAR_ENGINE_BANKS.get(car_id, CAR_ENGINE_BANKS["AMG_GT_BLACK_SERIES"])
+	var cfg: Dictionary = CAR_ENGINE_BANKS.get(car_id, CAR_ENGINE_BANKS["FERRARI_488_CHALLENGE_EVO"])
 	var eng_def: Dictionary = ENGINE_BANK_DEFS[str(cfg["bank"])]
 	var trans_def: Dictionary = TRANS_BANK_DEFS[str(cfg["trans"])]
 	_eng_bank_p_min = float(eng_def["p_min"])
@@ -779,6 +796,10 @@ func play_ui_back() -> void:
 
 func play_ui_swipe() -> void:
 	_play_ui("ui/ui_swipe_change.wav", -3.5, 1.0)
+
+
+func play_boot_ready() -> void:
+	_play_ui("ui/ui_event_menu_in.wav", -2.0, 1.04)
 
 
 func play_countdown_tick(is_go: bool) -> void:

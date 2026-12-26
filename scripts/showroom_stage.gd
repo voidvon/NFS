@@ -5,6 +5,8 @@ const MIN_PITCH_DEG: float = 2.0
 const MAX_PITCH_DEG: float = 48.0
 const ORBIT_SENSITIVITY: float = 0.34
 const INERTIA_DAMPING: float = 5.2
+const PODIUM_BASE_DISTANCE: float = 6.50
+const PODIUM_TARGET_CENTER: Vector3 = Vector3(0.0, 0.57, 0.0)
 
 const GARAGE_GLB_PATH: String = "res://assets/models/env/a8_garage_2021.glb"
 const LM_MAIN_PATH: String = "res://assets/textures/env/a8_garage_2021_lm.png"
@@ -15,28 +17,41 @@ const LAYER_GARAGE: int = 1
 const LAYER_CAR_STUDIO: int = 2
 
 @export var auto_rotate: bool = false
-@export var auto_rotate_speed_deg: float = 4.0
+@export var auto_rotate_speed_deg: float = 2.5
 @export var default_yaw_deg: float = -128.0
 @export var default_pitch_deg: float = 10.8
 @export var default_distance: float = 6.3
+@export var default_distance_scale: float = 1.0
+@export var default_fov: float = 38.0
 @export var screen_shift_right: float = -0.88
+@export var screen_shift_up: float = 0.0
 @export var subtle_camera_drift: bool = true
 
 var _yaw_deg: float = -128.0
 var _pitch_deg: float = 10.8
-var _distance: float = 6.3
+var _distance: float = PODIUM_BASE_DISTANCE
+var _fov_deg: float = 38.0
+var _screen_shift_right: float = -0.88
+var _screen_shift_up: float = 0.0
+var _base_distance: float = PODIUM_BASE_DISTANCE
 var _min_distance: float = 3.4
-var _max_distance: float = 9.8
+var _max_distance: float = 10.2
 var _yaw_vel: float = 0.0
 var _pitch_vel: float = 0.0
 var _dragging: bool = false
 var _accent_color: Color = Color(0.38, 0.87, 0.84, 1.0)
-var _target_center: Vector3 = Vector3(0.0, 0.64, 0.0)
+var _target_center: Vector3 = PODIUM_TARGET_CENTER
 var _goal_yaw_deg: float = -128.0
-var _goal_pitch_deg: float = 13.0
-var _goal_distance: float = 6.3
+var _goal_pitch_deg: float = 10.8
+var _goal_distance: float = PODIUM_BASE_DISTANCE
+var _goal_fov_deg: float = 38.0
+var _goal_screen_shift_right: float = -0.88
+var _goal_screen_shift_up: float = 0.0
+var _transition_rate: float = 6.0
 var _has_transition: bool = false
 var _drift_time: float = 0.0
+var _drift_blend: float = 1.0
+var _current_car_id: String = ""
 
 var _camera: Camera3D
 var _world_env: Environment
@@ -45,6 +60,9 @@ var _garage_root: Node3D
 var _bay_root: Node3D
 var _fx_root: Node3D
 var _hero_spot: SpotLight3D
+var _car_overhead: SpotLight3D
+var _car_reveal_pulse: float = 0.0
+var _studio_light_time: float = 0.0
 var _lm_shader: Shader = preload("res://shaders/a8_garage_lm.gdshader")
 var _water_shader: Shader = preload("res://shaders/a8_garage_water.gdshader")
 var _mist_shader: Shader = preload("res://shaders/a8_garage_mist.gdshader")
@@ -53,7 +71,19 @@ var _mist_shader: Shader = preload("res://shaders/a8_garage_mist.gdshader")
 func _ready() -> void:
 	_yaw_deg = default_yaw_deg
 	_pitch_deg = default_pitch_deg
+	_base_distance = PODIUM_BASE_DISTANCE
+	default_distance = clampf(_base_distance * default_distance_scale, _min_distance, _max_distance)
 	_distance = default_distance
+	_target_center = PODIUM_TARGET_CENTER
+	_fov_deg = default_fov
+	_screen_shift_right = screen_shift_right
+	_screen_shift_up = screen_shift_up
+	_goal_yaw_deg = _yaw_deg
+	_goal_pitch_deg = _pitch_deg
+	_goal_distance = _distance
+	_goal_fov_deg = _fov_deg
+	_goal_screen_shift_right = _screen_shift_right
+	_goal_screen_shift_up = _screen_shift_up
 	_build_environment()
 	_build_a8_garage_2021()
 	_bay_root = GarageBayBuilder.build_into(self)
@@ -78,15 +108,27 @@ func _on_graphics_quality_changed(_quality: String) -> void:
 func _process(delta: float) -> void:
 	var dirty := false
 	if _has_transition and not _dragging:
-		var w := 1.0 - exp(-7.0 * delta)
+		var w := 1.0 - exp(-_transition_rate * delta)
 		_yaw_deg += wrapf(_goal_yaw_deg - _yaw_deg, -180.0, 180.0) * w
 		_pitch_deg = lerpf(_pitch_deg, _goal_pitch_deg, w)
 		_distance = lerpf(_distance, _goal_distance, w)
+		_screen_shift_right = lerpf(_screen_shift_right, _goal_screen_shift_right, w)
+		_screen_shift_up = lerpf(_screen_shift_up, _goal_screen_shift_up, w)
+		_fov_deg = lerpf(_fov_deg, _goal_fov_deg, w)
 		if (
-			absf(wrapf(_goal_yaw_deg - _yaw_deg, -180.0, 180.0)) < 0.15
-			and absf(_pitch_deg - _goal_pitch_deg) < 0.12
-			and absf(_distance - _goal_distance) < 0.02
+			absf(wrapf(_goal_yaw_deg - _yaw_deg, -180.0, 180.0)) < 0.08
+			and absf(_pitch_deg - _goal_pitch_deg) < 0.06
+			and absf(_distance - _goal_distance) < 0.01
+			and absf(_screen_shift_right - _goal_screen_shift_right) < 0.005
+			and absf(_screen_shift_up - _goal_screen_shift_up) < 0.005
+			and absf(_fov_deg - _goal_fov_deg) < 0.05
 		):
+			_yaw_deg = _goal_yaw_deg
+			_pitch_deg = _goal_pitch_deg
+			_distance = _goal_distance
+			_screen_shift_right = _goal_screen_shift_right
+			_screen_shift_up = _goal_screen_shift_up
+			_fov_deg = _goal_fov_deg
 			_has_transition = false
 		dirty = true
 	elif not _dragging:
@@ -102,10 +144,23 @@ func _process(delta: float) -> void:
 			dirty = true
 		elif subtle_camera_drift:
 			_drift_time += delta
+			_drift_blend = minf(_drift_blend + delta * 0.85, 1.0)
 			dirty = true
 
 	if dirty:
 		_apply_camera_transform()
+
+	# Subtle studio spotlight breathing + smooth overhead reveal settle on car switch (zero camera jitter)
+	_studio_light_time += delta
+	if _car_reveal_pulse > 0.002:
+		_car_reveal_pulse *= exp(-5.4 * delta)
+		if _car_reveal_pulse < 0.002:
+			_car_reveal_pulse = 0.0
+	var breathe := 1.0 + 0.025 * sin(_studio_light_time * 1.15)
+	if _hero_spot != null:
+		_hero_spot.light_energy = 6.8 * (breathe + _car_reveal_pulse * 0.26)
+	if _car_overhead != null:
+		_car_overhead.light_energy = 5.2 * (breathe + _car_reveal_pulse * 0.20)
 
 
 func handle_input(event: InputEvent) -> void:
@@ -117,14 +172,17 @@ func handle_input(event: InputEvent) -> void:
 				return
 			_dragging = mb.pressed
 			if _dragging:
+				_bake_drift_into_angles()
 				_has_transition = false
 				_yaw_vel = 0.0
 				_pitch_vel = 0.0
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
+			_bake_drift_into_angles()
 			_has_transition = false
 			_distance = clampf(_distance - 0.38, _min_distance, _max_distance)
 			_apply_camera_transform()
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
+			_bake_drift_into_angles()
 			_has_transition = false
 			_distance = clampf(_distance + 0.38, _min_distance, _max_distance)
 			_apply_camera_transform()
@@ -139,6 +197,7 @@ func handle_input(event: InputEvent) -> void:
 		_apply_camera_transform()
 	elif event is InputEventPanGesture:
 		var pg := event as InputEventPanGesture
+		_bake_drift_into_angles()
 		_has_transition = false
 		_yaw_deg += pg.delta.x * 2.4
 		_pitch_deg = clampf(_pitch_deg - pg.delta.y * 1.6, MIN_PITCH_DEG, MAX_PITCH_DEG)
@@ -146,12 +205,22 @@ func handle_input(event: InputEvent) -> void:
 	elif event is InputEventMagnifyGesture:
 		var mg := event as InputEventMagnifyGesture
 		if mg.factor > 0.0:
+			_bake_drift_into_angles()
 			_has_transition = false
 			_distance = clampf(_distance / mg.factor, _min_distance, _max_distance)
 			_apply_camera_transform()
 
 
+func get_current_car_id() -> String:
+	return _current_car_id
+
+
 func show_car(car_id: String, accent: Color) -> void:
+	if car_id == _current_car_id and _car_mount != null and _car_mount.get_child_count() > 0:
+		set_accent_color(accent)
+		return
+	var had_previous_car := not _current_car_id.is_empty()
+	_current_car_id = car_id
 	for child in _car_mount.get_children():
 		_car_mount.remove_child(child)
 		child.queue_free()
@@ -170,34 +239,90 @@ func show_car(car_id: String, accent: Color) -> void:
 			if qm != null:
 				qm.size = Vector2(bsize.x * 1.28, bsize.z * 1.18)
 			shadow_mi.visible = true
-	_target_center = Vector3(0.0, bsize.y * 0.44, 0.0)
-	var radius := bsize.length() * 0.5
-	default_distance = clampf(radius * 2.54, 5.8, 6.75)
-	_min_distance = maxf(radius * 1.35, 3.3)
-	_max_distance = radius * 4.0
-	_goal_distance = default_distance
-	_distance = default_distance
 
+	# Keep the podium camera completely steady (no target jump, no zoom pulse, no drift snap)
+	# when browsing between vehicles on the same turntable; add only a clean studio spotlight reveal settle.
+	if had_previous_car:
+		_car_reveal_pulse = 1.0
 	set_accent_color(accent)
-	_apply_camera_transform()
 
 
 func set_accent_color(accent: Color) -> void:
 	_accent_color = accent
 
 
-func reset_view() -> void:
+func _bake_drift_into_angles() -> void:
+	if _drift_blend > 0.001 and subtle_camera_drift and not auto_rotate:
+		_yaw_deg += sin(_drift_time * 0.24) * 1.1 * _drift_blend
+		_pitch_deg = clampf(
+			_pitch_deg + sin(_drift_time * 0.19) * 0.30 * _drift_blend,
+			MIN_PITCH_DEG,
+			MAX_PITCH_DEG
+		)
+	_drift_time = 0.0
+	_drift_blend = 0.0
+
+
+func transition_to_preset(
+	yaw_deg: float,
+	pitch_deg: float,
+	distance_scale: float,
+	shift_right: float,
+	shift_up: float = 0.0,
+	fov_deg: float = 38.0,
+	immediate: bool = false,
+	rate: float = 5.8
+) -> void:
+	default_yaw_deg = yaw_deg
+	default_pitch_deg = pitch_deg
+	default_distance_scale = distance_scale
+	screen_shift_right = shift_right
+	screen_shift_up = shift_up
+	default_fov = fov_deg
+	default_distance = clampf(_base_distance * default_distance_scale, _min_distance, _max_distance)
+
 	_yaw_vel = 0.0
 	_pitch_vel = 0.0
-	_drift_time = 0.0
+	_bake_drift_into_angles()
+
 	_goal_yaw_deg = default_yaw_deg
 	_goal_pitch_deg = default_pitch_deg
 	_goal_distance = default_distance
+	_goal_screen_shift_right = screen_shift_right
+	_goal_screen_shift_up = screen_shift_up
+	_goal_fov_deg = default_fov
+
+	if immediate:
+		_has_transition = false
+		_yaw_deg = _goal_yaw_deg
+		_pitch_deg = _goal_pitch_deg
+		_distance = _goal_distance
+		_screen_shift_right = _goal_screen_shift_right
+		_screen_shift_up = _goal_screen_shift_up
+		_fov_deg = _goal_fov_deg
+		_apply_camera_transform()
+	else:
+		_transition_rate = rate
+		_has_transition = true
+
+
+func reset_view() -> void:
+	_yaw_vel = 0.0
+	_pitch_vel = 0.0
+	_bake_drift_into_angles()
+	_goal_yaw_deg = default_yaw_deg
+	_goal_pitch_deg = default_pitch_deg
+	_goal_distance = default_distance
+	_goal_screen_shift_right = screen_shift_right
+	_goal_screen_shift_up = screen_shift_up
+	_goal_fov_deg = default_fov
+	_transition_rate = 6.8
 	_has_transition = true
 
 
 func set_camera_angles(yaw_deg: float, pitch_deg: float, distance: float) -> void:
 	_has_transition = false
+	_bake_drift_into_angles()
 	_yaw_deg = yaw_deg
 	_pitch_deg = pitch_deg
 	_distance = distance
@@ -386,17 +511,17 @@ func _build_environment() -> void:
 	car_fill.shadow_enabled = false
 	add_child(car_fill)
 
-	var car_overhead := SpotLight3D.new()
-	car_overhead.name = "CarOverheadSoftbox"
-	car_overhead.light_cull_mask = LAYER_CAR_STUDIO
-	car_overhead.position = Vector3(0.0, 5.2, 0.0)
-	car_overhead.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
-	car_overhead.light_color = Color(0.96, 0.98, 1.0, 1.0)
-	car_overhead.light_energy = 5.2
-	car_overhead.spot_range = 12.0
-	car_overhead.spot_angle = 54.0
-	car_overhead.spot_attenuation = 0.72
-	add_child(car_overhead)
+	_car_overhead = SpotLight3D.new()
+	_car_overhead.name = "CarOverheadSoftbox"
+	_car_overhead.light_cull_mask = LAYER_CAR_STUDIO
+	_car_overhead.position = Vector3(0.0, 5.2, 0.0)
+	_car_overhead.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	_car_overhead.light_color = Color(0.96, 0.98, 1.0, 1.0)
+	_car_overhead.light_energy = 5.2
+	_car_overhead.spot_range = 12.0
+	_car_overhead.spot_angle = 54.0
+	_car_overhead.spot_attenuation = 0.72
+	add_child(_car_overhead)
 
 	# Local reflection probe for high-contrast dark studio + ceiling strip reflections on car paint
 	var probe := ReflectionProbe.new()
@@ -428,7 +553,9 @@ func _build_a8_garage_2021() -> void:
 	if not ResourceLoader.exists(GARAGE_GLB_PATH):
 		push_warning("ShowroomStage: missing %s" % GARAGE_GLB_PATH)
 		return
-	var packed := load(GARAGE_GLB_PATH) as PackedScene
+	var packed := GameState.get_cached_resource(GARAGE_GLB_PATH) as PackedScene
+	if packed == null:
+		packed = load(GARAGE_GLB_PATH) as PackedScene
 	if packed == null:
 		push_warning("ShowroomStage: failed to load %s" % GARAGE_GLB_PATH)
 		return
@@ -438,8 +565,12 @@ func _build_a8_garage_2021() -> void:
 	add_child(_garage_root)
 	_set_layers_recursive(_garage_root, LAYER_GARAGE)
 
-	var lm_main := load(LM_MAIN_PATH) as Texture2D
-	var lm_details := load(LM_DETAILS_PATH) as Texture2D
+	var lm_main := GameState.get_cached_resource(LM_MAIN_PATH) as Texture2D
+	if lm_main == null:
+		lm_main = load(LM_MAIN_PATH) as Texture2D
+	var lm_details := GameState.get_cached_resource(LM_DETAILS_PATH) as Texture2D
+	if lm_details == null:
+		lm_details = load(LM_DETAILS_PATH) as Texture2D
 	_upgrade_garage_materials(_garage_root, lm_main, lm_details)
 
 
@@ -611,7 +742,9 @@ func _build_atmosphere_fx() -> void:
 	_fx_root.name = "A8AtmosphereFX"
 	add_child(_fx_root)
 
-	var fog_band_tex := load(FOG_BAND_TEX_PATH) as Texture2D
+	var fog_band_tex := GameState.get_cached_resource(FOG_BAND_TEX_PATH) as Texture2D
+	if fog_band_tex == null:
+		fog_band_tex = load(FOG_BAND_TEX_PATH) as Texture2D
 	if fog_band_tex == null:
 		return
 
@@ -686,11 +819,12 @@ func _add_mist_ribbon(
 func _apply_camera_transform() -> void:
 	if _camera == null:
 		return
+	_camera.fov = _fov_deg
 	var drift_yaw := 0.0
 	var drift_pitch := 0.0
 	if subtle_camera_drift and not auto_rotate and not _dragging and not _has_transition:
-		drift_yaw = sin(_drift_time * 0.24) * 1.1
-		drift_pitch = cos(_drift_time * 0.19) * 0.32
+		drift_yaw = sin(_drift_time * 0.24) * 1.1 * _drift_blend
+		drift_pitch = sin(_drift_time * 0.19) * 0.30 * _drift_blend
 
 	var yaw := deg_to_rad(_yaw_deg + drift_yaw)
 	var pitch := deg_to_rad(_pitch_deg + drift_pitch)
@@ -704,9 +838,9 @@ func _apply_camera_transform() -> void:
 	)
 	var cam_pos := _target_center + offset
 	_camera.look_at_from_position(cam_pos, _target_center, Vector3.UP)
-	if absf(screen_shift_right) > 0.001:
-		var cam_right := _camera.global_transform.basis.x
-		var shifted_target := _target_center + cam_right * screen_shift_right
+	if absf(_screen_shift_right) > 0.001 or absf(_screen_shift_up) > 0.001:
+		var cam_basis := _camera.global_transform.basis
+		var shift_vec := cam_basis.x * _screen_shift_right + cam_basis.y * _screen_shift_up
 		_camera.look_at_from_position(
-			cam_pos + cam_right * screen_shift_right, shifted_target, Vector3.UP
+			cam_pos + shift_vec, _target_center + shift_vec, Vector3.UP
 		)

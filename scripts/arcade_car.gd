@@ -39,7 +39,7 @@ const SURFACE_PARAMS: Dictionary = {
 signal impact_occurred(intensity: float)
 signal shifted_gear(new_gear: int)
 
-@export var car_id: String = "AMG_GT_BLACK_SERIES"
+@export var car_id: String = "FERRARI_488_CHALLENGE_EVO"
 @export var is_player: bool = true
 
 var use_external_input: bool = false

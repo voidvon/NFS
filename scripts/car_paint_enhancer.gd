@@ -6,6 +6,11 @@ const CAR_PAINT_SHADER_PATH: String = "res://shaders/car_paint.gdshader"
 static var _cached_shader: Shader = null
 
 
+static func set_cached_shader(s: Shader) -> void:
+	if s != null:
+		_cached_shader = s
+
+
 static func _get_shader() -> Shader:
 	if _cached_shader == null and ResourceLoader.exists(CAR_PAINT_SHADER_PATH):
 		_cached_shader = load(CAR_PAINT_SHADER_PATH) as Shader

@@ -246,6 +246,149 @@
     "min_reverse_time": 2.0
   },
   "cars": {
+    "FERRARI_488_CHALLENGE_EVO": {
+      "source_config": "ferrari_488_challenge_evo_track.config",
+      "mass_kg": 1380.0,
+      "yaw_inertia": 2740.0,
+      "half_extents": [
+        1.03,
+        0.34,
+        2.385
+      ],
+      "wheel_base": 2.65,
+      "cg_to_front": 1.38,
+      "cg_to_rear": 1.27,
+      "wheel_radius": 0.358,
+      "chassis_rest_height": 0.435,
+      "max_steering_angle_deg": 31.0,
+      "brake_decel_kph_s": 136.0,
+      "chassis_roll_damping": 0.88,
+      "angular_velocity_damping": 0.96,
+      "downforce_coeff": 1.05,
+      "drag_coeff": 1.72,
+      "max_steering_correction_torque": 31500.0,
+      "drift_steering_torque_scale": 1.04,
+      "drift_grip_scale": 1.04,
+      "drift_speed_loss_scale": 0.96,
+      "front_friction_scale": 2.42,
+      "rear_friction_scale": 2.44,
+      "front_friction_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          5.3,
+          2.08
+        ],
+        [
+          13.0,
+          2.06
+        ],
+        [
+          16.0,
+          2.06
+        ],
+        [
+          30.0,
+          2.06
+        ],
+        [
+          45.0,
+          2.06
+        ]
+      ],
+      "rear_friction_curve": [
+        [
+          0.0,
+          2.08
+        ],
+        [
+          6.5,
+          2.4
+        ],
+        [
+          13.0,
+          2.44
+        ],
+        [
+          16.0,
+          2.48
+        ],
+        [
+          30.0,
+          2.78
+        ],
+        [
+          45.0,
+          2.84
+        ]
+      ],
+      "gear_top_speeds_kph": [
+        125.0,
+        168.0,
+        210.0,
+        252.0,
+        294.0,
+        332.0
+      ],
+      "accel_curve_t_kph": [
+        [
+          0.0,
+          0.001
+        ],
+        [
+          1.62,
+          144.0
+        ],
+        [
+          3.55,
+          206.0
+        ],
+        [
+          6.45,
+          264.0
+        ],
+        [
+          12.1,
+          304.0
+        ],
+        [
+          18.6,
+          325.0
+        ],
+        [
+          28.0,
+          332.0
+        ]
+      ],
+      "ref_lat_accel": [
+        [
+          50.0,
+          45.5
+        ],
+        [
+          100.0,
+          51.2
+        ],
+        [
+          150.0,
+          54.1
+        ],
+        [
+          200.0,
+          58.0
+        ],
+        [
+          300.0,
+          44.2
+        ],
+        [
+          400.0,
+          36.0
+        ]
+      ]
+    },
     "AMG_GT_BLACK_SERIES": {
       "source_config": "mercedesbenz_sls_amg_2010_default.config",
       "mass_kg": 1500.0,
