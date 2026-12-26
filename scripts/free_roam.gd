@@ -2,6 +2,7 @@ extends Node3D
 
 var _world: XiamenWorldManager
 var _huandao: HuandaoTrackBuilder
+var _env_bundle: Dictionary = {}
 var _player_car: ArcadeCar
 var _camera: ChaseCamera
 var _pause_overlay: PauseOverlay
@@ -13,6 +14,8 @@ var _scene_ready: bool = false
 var _track_wp_hint: int = HuandaoTrackBuilder.START_SAMPLE_IDX
 var _hud_area_accum: float = 1.0
 var _last_hud_zone: String = "演武大桥"
+var _time_hours: float = XiamenTimeOfDay.HOUR_DAY
+var _tod_update_accum: float = 0.0
 
 @onready var _hud: RacingHud = $HUD/RacingHud
 
@@ -20,7 +23,7 @@ var _last_hud_zone: String = "演武大桥"
 func _ready() -> void:
 	if not LoadingOverlay.is_showing():
 		LoadingOverlay.show_loading(
-			"厦门岛自由模式", "正在初始化渲染环境…", 0.08, "提示：按 M 打开全岛地图并分段传送 · 按 T 开关自动油门"
+			"厦门岛自由模式", "正在初始化渲染环境…", 0.08, "提示：按 M 打开全岛地图 · 按 N 切换白天/日落/夜间/动态时间"
 		)
 	else:
 		LoadingOverlay.set_progress(0.42, "正在初始化天空与光照环境…")
@@ -129,6 +132,10 @@ func _ready() -> void:
 
 	_hud.pause_pressed.connect(_pause_overlay.open)
 
+	if not GameState.time_of_day_changed.is_connected(_on_time_mode_changed):
+		GameState.time_of_day_changed.connect(_on_time_mode_changed)
+	_on_time_mode_changed(GameState.time_of_day)
+
 	AudioManager.play_music_mode("drive")
 	AudioManager.attach_player_car(_player_car, car_id)
 	_update_hud(1.0)
@@ -207,6 +214,24 @@ func _toggle_full_map() -> void:
 func _exit_tree() -> void:
 	if GameState.mobile_controls_changed.is_connected(_sync_touch_controls):
 		GameState.mobile_controls_changed.disconnect(_sync_touch_controls)
+	if GameState.time_of_day_changed.is_connected(_on_time_mode_changed):
+		GameState.time_of_day_changed.disconnect(_on_time_mode_changed)
+
+
+func _on_time_mode_changed(_mode: String) -> void:
+	_time_hours = GameState.get_active_time_hours()
+	_tod_update_accum = 0.0
+	_apply_time_hours(_time_hours)
+
+
+func _apply_time_hours(hours: float) -> void:
+	var cars: Array = [_player_car] if _player_car != null else []
+	var state := XiamenTimeOfDay.apply_time_to_scene(_env_bundle, hours, _world, _huandao, cars)
+	if _hud != null:
+		var clk := XiamenTimeOfDay.format_clock(hours)
+		var phase := str(state.get("phase_name", ""))
+		var suffix := " · 动态" if GameState.is_dynamic_time_mode() else ""
+		_hud.set_time_label("%s %s%s" % [clk, phase, suffix])
 
 
 func _toggle_touch_controls() -> void:
@@ -255,6 +280,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_V:
 		_toggle_touch_controls()
 		return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_N:
+		GameState.cycle_time_of_day()
+		return
 	if event.is_action_pressed("game_pause"):
 		if _full_map_panel.visible:
 			_full_map_panel.visible = false
@@ -272,6 +300,13 @@ func _unhandled_input(event: InputEvent) -> void:
 func _process(delta: float) -> void:
 	if not _scene_ready:
 		return
+	if GameState.is_dynamic_time_mode():
+		_time_hours = fposmod(_time_hours + delta * XiamenTimeOfDay.DYNAMIC_HOURS_PER_SEC, 24.0)
+		GameState.dynamic_time_hours = _time_hours
+		_tod_update_accum += delta
+		if _tod_update_accum >= 0.05:
+			_tod_update_accum = 0.0
+			_apply_time_hours(_time_hours)
 	if _player_car != null:
 		_world.update_streaming(_player_car.global_position)
 		if _player_car.global_position.y < -14.0:
@@ -320,44 +355,5 @@ func _update_hud(delta: float = 0.08) -> void:
 
 
 func _setup_environment() -> void:
-	var env := Environment.new()
-	var sky_shader := load("res://shaders/xiamen_sky.gdshader") as Shader
-	var sky_mat := ShaderMaterial.new()
-	sky_mat.shader = sky_shader
-	var sky_tex := load("res://assets/textures/env/sky_coastal_chn.png") as Texture2D
-	if sky_tex != null:
-		sky_mat.set_shader_parameter("sky_atlas", sky_tex)
-	sky_mat.set_shader_parameter("sun_dir", Vector3(0.55, 0.42, -0.72))
-
-	var sky := Sky.new()
-	sky.sky_material = sky_mat
-
-	env.background_mode = Environment.BG_SKY
-	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.95
-	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.04
-	env.glow_enabled = false
-	env.fog_enabled = true
-	env.fog_light_color = Color(0.74, 0.87, 0.96, 1.0)
-	env.fog_density = 0.00058
-	env.fog_sky_affect = 0.18
-
-	var we := WorldEnvironment.new()
-	we.environment = env
-	add_child(we)
-
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-42.0, -38.0, 0.0)
-	sun.light_color = Color(1.0, 0.96, 0.88, 1.0)
-	sun.light_energy = 1.38
-	sun.shadow_enabled = true
-	if OS.has_feature("android") or OS.has_feature("ios"):
-		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-		sun.directional_shadow_max_distance = 75.0
-	else:
-		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-		sun.directional_shadow_max_distance = 150.0
-	add_child(sun)
+	_time_hours = GameState.get_active_time_hours()
+	_env_bundle = XiamenTimeOfDay.create_environment_at_hour(self, _time_hours)

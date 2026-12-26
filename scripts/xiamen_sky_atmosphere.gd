@@ -26,7 +26,16 @@ var _clouds: Array[Dictionary] = []  # {node, base_pos, drift_x, drift_z, phase}
 var _heli_root: Node3D
 var _heli_rotor_top: Node3D
 var _heli_rotor_tail: Node3D
+var _heli_night_fx: Node3D
 var _heli_phase: float = 0.25  # Starts right over Yanwu Bridge / Baicheng Bay ahead of start line!
+var _balloons_root: Node3D
+var _paragliders_root: Node3D
+var _seagulls_root: Node3D
+var _balloon_mats: Array[StandardMaterial3D] = []
+var _cloud_mats: Array[StandardMaterial3D] = []
+var _heli_fx_entries: Array[Dictionary] = []  # {mat, base_color}
+var _is_night_mode: bool = false
+var _last_tod_state: Dictionary = {}
 var _stats: Dictionary = {}
 
 
@@ -89,7 +98,50 @@ func build_atmosphere() -> void:
 	_build_seagull_flocks(is_mobile)
 	_build_3d_clouds(is_mobile)
 	_build_offshore_islands_and_mountains(is_mobile)
+	if not _last_tod_state.is_empty():
+		apply_time_of_day(_last_tod_state)
+	else:
+		set_night_mode(_is_night_mode)
 	_update_dynamic_actors(0.0)
+
+
+func set_night_mode(is_night: bool) -> void:
+	apply_time_of_day(
+		XiamenTimeOfDay.evaluate_time(
+			XiamenTimeOfDay.HOUR_NIGHT if is_night else XiamenTimeOfDay.HOUR_DAY
+		)
+	)
+
+
+func apply_time_of_day(state: Dictionary) -> void:
+	if state.is_empty():
+		return
+	_last_tod_state = state
+	var nf := clampf(float(state.get("night_factor", 0.0)), 0.0, 1.0)
+	var lf := clampf(float(state.get("lights_factor", nf)), 0.0, 1.0)
+	var show_day_actors := float(state.get("day_actors_visible", 1.0 - nf)) >= 0.45
+	_is_night_mode = nf >= 0.5
+
+	if _balloons_root != null and is_instance_valid(_balloons_root):
+		_balloons_root.visible = show_day_actors
+	if _paragliders_root != null and is_instance_valid(_paragliders_root):
+		_paragliders_root.visible = show_day_actors
+	if _seagulls_root != null and is_instance_valid(_seagulls_root):
+		_seagulls_root.visible = show_day_actors
+
+	var show_heli_fx := lf > 0.15
+	if _heli_night_fx != null and is_instance_valid(_heli_night_fx):
+		_heli_night_fx.visible = show_heli_fx
+	for entry in _heli_fx_entries:
+		var m := entry["mat"] as StandardMaterial3D
+		var bc := entry["base_color"] as Color
+		if m != null:
+			m.albedo_color = Color(bc.r * lf, bc.g * lf, bc.b * lf, 1.0)
+
+	var cloud_col := state.get("cloud_color", Color(1.0, 0.99, 0.97, 0.68)) as Color
+	for cm in _cloud_mats:
+		if cm != null:
+			cm.albedo_color = cloud_col
 
 
 func get_stats() -> Dictionary:
@@ -266,12 +318,16 @@ func _build_hot_air_balloons(is_mobile: bool) -> void:
 		for k in ["Balloon_0", "Balloon_1", "Balloon_2", "Balloon_3"]:
 			if d.has(k):
 				var item: Dictionary = d[k]
-				variants.append({"mesh": item["mesh"], "mat": _prep_mat(item["mat"], "balloon")})
+				var bmat := _prep_mat(item["mat"], "balloon")
+				if bmat is StandardMaterial3D:
+					_balloon_mats.append(bmat as StandardMaterial3D)
+				variants.append({"mesh": item["mesh"], "mat": bmat})
 	if variants.is_empty():
 		return
 
 	var root := Node3D.new()
 	root.name = "HotAirBalloons"
+	_balloons_root = root
 	add_child(root)
 
 	# Curated placements along the entire 7.35 km Huandao coastal skyline:
@@ -338,6 +394,7 @@ func _build_paragliders(is_mobile: bool) -> void:
 
 	var root := Node3D.new()
 	root.name = "CoastalParagliders"
+	_paragliders_root = root
 	add_child(root)
 
 	# [center, rx, rz, alt, speed, phase, scale, variant]
@@ -388,8 +445,73 @@ func _build_patrol_helicopter() -> void:
 	_heli_root.name = "PatrolHelicopter"
 	_heli_root.add_child(inst)
 	_prepare_heli_nodes(inst)
+	_build_heli_night_fx()
 	add_child(_heli_root)
 	_stats["helicopter"] = 1
+
+
+func _build_heli_night_fx() -> void:
+	if _heli_root == null:
+		return
+	_heli_night_fx = Node3D.new()
+	_heli_night_fx.name = "HeliNightFX"
+	_heli_night_fx.visible = _is_night_mode
+	_heli_fx_entries.clear()
+
+	var flare_tex: Texture2D = null
+	var fpath := "res://assets/textures/env/fx_night_flare.png"
+	if ResourceLoader.exists(fpath):
+		flare_tex = load(fpath) as Texture2D
+
+	var beacon_specs := [
+		[Vector3(-1.4, 0.3, 0.0), Color(2.2, 0.22, 0.16, 1.0), Vector2(2.6, 1.4)],
+		[Vector3(1.4, 0.3, 0.0), Color(0.24, 2.0, 0.55, 1.0), Vector2(2.6, 1.4)],
+		[Vector3(0.0, 1.1, 4.2), Color(2.4, 0.25, 0.18, 1.0), Vector2(2.8, 1.6)],
+	]
+	for b_var in beacon_specs:
+		var b: Array = b_var
+		var qm := QuadMesh.new()
+		qm.size = b[2] as Vector2
+		var mat := StandardMaterial3D.new()
+		mat.albedo_texture = flare_tex
+		mat.albedo_color = b[1] as Color
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_heli_fx_entries.append({"mat": mat, "base_color": b[1] as Color})
+		qm.material = mat
+		var mi := MeshInstance3D.new()
+		mi.mesh = qm
+		mi.position = b[0] as Vector3
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_heli_night_fx.add_child(mi)
+
+	# Soft downward night coastal patrol searchlight cone
+	var cone_m := CylinderMesh.new()
+	cone_m.top_radius = 0.25
+	cone_m.bottom_radius = 6.5
+	cone_m.height = 42.0
+	cone_m.radial_segments = 12
+	cone_m.cap_top = false
+	cone_m.cap_bottom = false
+	var cone_mat := StandardMaterial3D.new()
+	cone_mat.albedo_color = Color(0.18, 0.22, 0.30, 1.0)
+	cone_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	cone_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	cone_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	cone_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_heli_fx_entries.append({"mat": cone_mat, "base_color": Color(0.18, 0.22, 0.30, 1.0)})
+	cone_m.material = cone_mat
+	var cone_mi := MeshInstance3D.new()
+	cone_mi.mesh = cone_m
+	cone_mi.position = Vector3(0.0, -21.0, -8.5)
+	cone_mi.rotation_degrees = Vector3(-22.0, 0.0, 0.0)
+	cone_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_heli_night_fx.add_child(cone_mi)
+
+	_heli_root.add_child(_heli_night_fx)
 
 
 func _prepare_heli_nodes(node: Node) -> void:
@@ -421,6 +543,7 @@ func _build_seagull_flocks(is_mobile: bool) -> void:
 
 	var root := Node3D.new()
 	root.name = "CoastalSeagulls"
+	_seagulls_root = root
 	add_child(root)
 
 	# 3 scenic coastal flocks: Yanwu Bridge sea side, Baicheng/Hulishan cove, Huandao East bay
@@ -473,7 +596,10 @@ func _build_3d_clouds(is_mobile: bool) -> void:
 		var k := "Cloud_%d" % i
 		if raw.has(k):
 			var item: Dictionary = raw[k]
-			variants.append({"mesh": item["mesh"], "mat": _prep_mat(item["mat"], "cloud")})
+			var cmat := _prep_mat(item["mat"], "cloud")
+			if cmat is StandardMaterial3D:
+				_cloud_mats.append(cmat as StandardMaterial3D)
+			variants.append({"mesh": item["mesh"], "mat": cmat})
 	if variants.is_empty():
 		return
 

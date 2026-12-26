@@ -11,6 +11,7 @@
 
 ## 车辆与场景资产分工（现状）
 - **操控物理基准**：`Need for Speed Most Wanted C/GLOBAL/attributes.bin`（NFS:MW 2005，`resources/nfsmw_handling.json`），保持 **严格仅漂移充氮气**（起始 `nitro_amount = 0.0`，无被动直行充能）。
+- **赛事规模规则**：所有竞速赛事的同场参赛车辆数量**至少为 5 辆及以上**（默认玩家 1 辆 + AI 对手 5 辆，共 6 辆，严禁少于 5 辆）。
 - **环境贴图来源**：《狂野飙车8》环境贴图（`assets/textures/env/`）。
 - **主赛道起点**：双子塔（世茂海峡大厦）下方演武大桥路段（`HuandaoTrackBuilder.START_SAMPLE_IDX = 114`）。
 

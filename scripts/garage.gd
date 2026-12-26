@@ -41,7 +41,7 @@ func _ready() -> void:
 
 	_bg_container.gui_input.connect(_stage.handle_input)
 	_back_btn.pressed.connect(func() -> void: AudioManager.play_ui_back(); GameState.go_home())
-	_race_btn.pressed.connect(func() -> void: AudioManager.play_ui_click(); GameState.go_race())
+	_race_btn.pressed.connect(func() -> void: AudioManager.play_ui_click(); GameState.go_race_select())
 	_roam_btn.pressed.connect(func() -> void: AudioManager.play_ui_click(); GameState.go_free_roam())
 
 	_build_car_loading_indicator()

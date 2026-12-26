@@ -2,38 +2,50 @@ class_name ShowroomStage
 extends Node3D
 
 const MIN_PITCH_DEG: float = 2.0
-const MAX_PITCH_DEG: float = 54.0
+const MAX_PITCH_DEG: float = 48.0
 const ORBIT_SENSITIVITY: float = 0.34
 const INERTIA_DAMPING: float = 5.2
 
+const GARAGE_GLB_PATH: String = "res://assets/models/env/a8_garage_2021.glb"
+const LM_MAIN_PATH: String = "res://assets/textures/env/a8_garage_2021_lm.png"
+const LM_DETAILS_PATH: String = "res://assets/textures/env/a8_garage_2021_details_lm.png"
+const FOG_BAND_TEX_PATH: String = "res://assets/textures/env/a8_garage_fog_band.png"
+
+const LAYER_GARAGE: int = 1
+const LAYER_CAR_STUDIO: int = 2
+
 @export var auto_rotate: bool = false
 @export var auto_rotate_speed_deg: float = 4.0
-@export var default_yaw_deg: float = -54.0
-@export var default_pitch_deg: float = 8.5
-@export var default_distance: float = 5.25
-@export var screen_shift_right: float = -0.92
+@export var default_yaw_deg: float = -128.0
+@export var default_pitch_deg: float = 13.0
+@export var default_distance: float = 6.3
+@export var screen_shift_right: float = -0.88
 @export var subtle_camera_drift: bool = true
 
-var _yaw_deg: float = -54.0
-var _pitch_deg: float = 8.5
-var _distance: float = 5.25
-var _min_distance: float = 3.5
-var _max_distance: float = 9.5
+var _yaw_deg: float = -128.0
+var _pitch_deg: float = 13.0
+var _distance: float = 6.3
+var _min_distance: float = 3.4
+var _max_distance: float = 9.8
 var _yaw_vel: float = 0.0
 var _pitch_vel: float = 0.0
 var _dragging: bool = false
 var _accent_color: Color = Color(0.38, 0.87, 0.84, 1.0)
-var _target_center: Vector3 = Vector3(0.0, 0.68, 0.0)
-var _goal_yaw_deg: float = -54.0
-var _goal_pitch_deg: float = 8.5
-var _goal_distance: float = 5.25
+var _target_center: Vector3 = Vector3(0.0, 0.64, 0.0)
+var _goal_yaw_deg: float = -128.0
+var _goal_pitch_deg: float = 13.0
+var _goal_distance: float = 6.3
 var _has_transition: bool = false
 var _drift_time: float = 0.0
 
 var _camera: Camera3D
 var _car_mount: Node3D
-var _fill_light: SpotLight3D
-var _concrete_shader: Shader = preload("res://shaders/showroom_concrete.gdshader")
+var _garage_root: Node3D
+var _fx_root: Node3D
+var _hero_spot: SpotLight3D
+var _lm_shader: Shader = preload("res://shaders/a8_garage_lm.gdshader")
+var _water_shader: Shader = preload("res://shaders/a8_garage_water.gdshader")
+var _mist_shader: Shader = preload("res://shaders/a8_garage_mist.gdshader")
 
 
 func _ready() -> void:
@@ -41,8 +53,8 @@ func _ready() -> void:
 	_pitch_deg = default_pitch_deg
 	_distance = default_distance
 	_build_environment()
-	_build_concrete_pavilion()
-	_build_exterior_racetrack_vista()
+	_build_a8_garage_2021()
+	_build_atmosphere_fx()
 	_apply_camera_transform()
 
 
@@ -128,14 +140,16 @@ func show_car(car_id: String, accent: Color) -> void:
 		child.queue_free()
 
 	var visual := GameState.instantiate_car_visual(car_id)
+	# Put hero car on both Layer 1 (casts shadow on podium) & Layer 2 (receives crisp studio lighting)
+	_set_layers_recursive(visual, LAYER_GARAGE | LAYER_CAR_STUDIO)
 	_car_mount.add_child(visual)
 
 	var bsize: Vector3 = visual.get_meta("bounds_size", Vector3(2.0, 1.3, 4.5))
-	_target_center = Vector3(0.0, bsize.y * 0.48, 0.0)
+	_target_center = Vector3(0.0, bsize.y * 0.44, 0.0)
 	var radius := bsize.length() * 0.5
-	default_distance = clampf(radius * 2.15, 4.85, 6.2)
-	_min_distance = maxf(radius * 1.30, 3.2)
-	_max_distance = radius * 3.8
+	default_distance = clampf(radius * 2.54, 5.8, 6.75)
+	_min_distance = maxf(radius * 1.35, 3.3)
+	_max_distance = radius * 4.0
 	_goal_distance = default_distance
 	_distance = default_distance
 
@@ -165,19 +179,26 @@ func set_camera_angles(yaw_deg: float, pitch_deg: float, distance: float) -> voi
 	_apply_camera_transform()
 
 
+func _set_layers_recursive(node: Node, mask: int) -> void:
+	if node is VisualInstance3D:
+		(node as VisualInstance3D).layers = mask
+	for child in node.get_children():
+		_set_layers_recursive(child, mask)
+
+
 func _build_environment() -> void:
 	var env := Environment.new()
 	var sky_mat := ProceduralSkyMaterial.new()
-	# Clean cool-blue zenith (visible through skylight) transitioning into warm golden-hour horizon
-	sky_mat.sky_top_color = Color(0.42, 0.57, 0.74, 1.0)
-	sky_mat.sky_horizon_color = Color(0.95, 0.84, 0.70, 1.0)
-	sky_mat.sky_curve = 0.22
-	sky_mat.ground_bottom_color = Color(0.32, 0.30, 0.28, 1.0)
-	sky_mat.ground_horizon_color = Color(0.76, 0.70, 0.62, 1.0)
-	sky_mat.ground_curve = 0.14
-	sky_mat.sun_angle_max = 28.0
-	sky_mat.sun_curve = 0.10
-	sky_mat.energy_multiplier = 1.25
+	# Deep moody dark-slate twilight sky matching authentic Asphalt 8 2021 Garage tone
+	sky_mat.sky_top_color = Color(0.015, 0.022, 0.036, 1.0)
+	sky_mat.sky_horizon_color = Color(0.065, 0.088, 0.125, 1.0)
+	sky_mat.sky_curve = 0.28
+	sky_mat.ground_bottom_color = Color(0.010, 0.014, 0.020, 1.0)
+	sky_mat.ground_horizon_color = Color(0.045, 0.058, 0.080, 1.0)
+	sky_mat.ground_curve = 0.22
+	sky_mat.sun_angle_max = 12.0
+	sky_mat.sun_curve = 0.16
+	sky_mat.energy_multiplier = 0.58
 
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
@@ -185,80 +206,138 @@ func _build_environment() -> void:
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.88
+	env.ambient_light_energy = 0.34
 	env.ambient_light_sky_contribution = 0.85
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.06
+	env.tonemap_exposure = 0.98
 	env.tonemap_white = 4.2
 	var is_mobile := OS.has_feature("android") or OS.has_feature("ios")
-	var is_web := OS.has_feature("web")
-	env.ssao_enabled = (not is_mobile) and (not is_web)
-	env.ssao_radius = 1.15
-	env.ssao_intensity = 1.35
+	# Keep SSAO off for Mobile & WebGL2 compatibility
+	env.ssao_enabled = false
 	env.glow_enabled = not is_mobile
-	env.glow_intensity = 0.22
-	env.glow_bloom = 0.06
-	env.glow_hdr_threshold = 1.15
+	env.glow_intensity = 0.38
+	env.glow_bloom = 0.10
+	env.glow_hdr_threshold = 0.96
+	# Depth haze so far concrete walls soften into moody smoky atmosphere
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.95, 0.85, 0.72, 1.0)
-	env.fog_light_energy = 0.95
-	env.fog_sun_scatter = 0.45
-	env.fog_density = 0.0042
-	env.fog_sky_affect = 0.22
+	env.fog_light_color = Color(0.11, 0.14, 0.19, 1.0)
+	env.fog_light_energy = 0.52
+	env.fog_density = 0.0095
+	env.fog_sky_affect = 0.05
 
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
 
-	# Golden-hour low-angle sun streaming from exterior track opening (+X, -Z direction) into the pavilion
-	var sun_light := DirectionalLight3D.new()
-	sun_light.name = "GoldenSunLight"
-	# Points from exterior left-horizon toward the car and right concrete wall
-	sun_light.rotation_degrees = Vector3(-13.5, 162.0, 0.0)
-	sun_light.light_color = Color(1.0, 0.88, 0.72, 1.0)
-	sun_light.light_energy = 2.35
-	sun_light.shadow_enabled = true
-	sun_light.shadow_blur = 1.65
-	sun_light.shadow_bias = 0.03
-	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun_light.directional_shadow_max_distance = 55.0
-	add_child(sun_light)
+	# --- LAYER 1 (GARAGE ARCHITECTURE + PODIUM SHADOW) ---
+	# Focused overhead spotlight illuminating ONLY the podium & casting grounded car shadow
+	_hero_spot = SpotLight3D.new()
+	_hero_spot.name = "PodiumSpot"
+	_hero_spot.light_cull_mask = LAYER_GARAGE
+	_hero_spot.position = Vector3(-1.5, 6.4, -1.7)
+	_hero_spot.look_at_from_position(Vector3(-1.5, 6.4, -1.7), Vector3(0.0, 0.1, 0.0), Vector3.UP)
+	_hero_spot.light_color = Color(0.92, 0.96, 1.0, 1.0)
+	_hero_spot.light_energy = 6.8
+	_hero_spot.spot_range = 15.0
+	_hero_spot.spot_angle = 41.0
+	_hero_spot.spot_attenuation = 1.25
+	_hero_spot.shadow_enabled = true
+	_hero_spot.shadow_blur = 2.0
+	_hero_spot.shadow_bias = 0.03
+	add_child(_hero_spot)
 
-	# Cool soft skylight fill pouring through the overhead concrete skylight opening
-	var sky_fill := DirectionalLight3D.new()
-	sky_fill.name = "SkylightFill"
-	sky_fill.rotation_degrees = Vector3(-62.0, -35.0, 0.0)
-	sky_fill.light_color = Color(0.78, 0.88, 1.0, 1.0)
-	sky_fill.light_energy = 0.62
-	add_child(sky_fill)
+	# Subtle cool-blue headlight / wet floor bounce in front of the car bumper
+	var front_blue := OmniLight3D.new()
+	front_blue.name = "FrontBlueFloorBounce"
+	front_blue.light_cull_mask = LAYER_GARAGE
+	front_blue.position = Vector3(-1.1, 0.65, -2.9)
+	front_blue.light_color = Color(0.28, 0.56, 1.0, 1.0)
+	front_blue.light_energy = 1.2
+	front_blue.omni_range = 5.4
+	front_blue.omni_attenuation = 1.55
+	add_child(front_blue)
 
-	# Subtle warm ground-bounce key on the rear-left hero side of the car
-	_fill_light = SpotLight3D.new()
-	_fill_light.name = "HeroBounceSpot"
-	_fill_light.position = Vector3(-4.2, 2.9, 2.4)
-	_fill_light.look_at_from_position(_fill_light.position, Vector3(0.0, 0.65, 0.2), Vector3.UP)
-	_fill_light.light_color = Color(1.0, 0.94, 0.86, 1.0)
-	_fill_light.light_energy = 2.6
-	_fill_light.spot_range = 14.0
-	_fill_light.spot_angle = 46.0
-	_fill_light.spot_attenuation = 0.85
-	add_child(_fill_light)
+	# Cool cyan-ice ambient lift over the indoor water pool & sloped ramp edge
+	var water_light := OmniLight3D.new()
+	water_light.name = "WaterPoolCyanBounce"
+	water_light.light_cull_mask = LAYER_GARAGE
+	water_light.position = Vector3(1.0, 2.2, 16.0)
+	water_light.light_color = Color(0.32, 0.78, 0.98, 1.0)
+	water_light.light_energy = 1.9
+	water_light.omni_range = 18.0
+	water_light.omni_attenuation = 1.35
+	add_child(water_light)
 
-	# Subtle reflection probe so the car's clearcoat reflects the concrete pavilion & golden exterior
+	# Warm golden-cream distant glow peeking behind the left foggy corridor opening
+	var warm_left := OmniLight3D.new()
+	warm_left.name = "LeftCorridorWarmGlow"
+	warm_left.light_cull_mask = LAYER_GARAGE
+	warm_left.position = Vector3(12.2, 2.2, -1.8)
+	warm_left.light_color = Color(1.0, 0.80, 0.58, 1.0)
+	warm_left.light_energy = 1.55
+	warm_left.omni_range = 16.0
+	warm_left.omni_attenuation = 1.45
+	add_child(warm_left)
+
+	# --- LAYER 2 (HERO CAR STUDIO LIGHTING - VIVID PAINT AGAINST DARK HANGAR) ---
+	var car_key := DirectionalLight3D.new()
+	car_key.name = "CarStudioKey"
+	car_key.light_cull_mask = LAYER_CAR_STUDIO
+	car_key.rotation_degrees = Vector3(-48.0, 26.0, 0.0)
+	car_key.light_color = Color(1.0, 0.98, 0.94, 1.0)
+	car_key.light_energy = 1.58
+	car_key.shadow_enabled = false
+	add_child(car_key)
+
+	var car_rim := DirectionalLight3D.new()
+	car_rim.name = "CarStudioRim"
+	car_rim.light_cull_mask = LAYER_CAR_STUDIO
+	car_rim.rotation_degrees = Vector3(-18.0, -148.0, 0.0)
+	car_rim.light_color = Color(0.68, 0.86, 1.0, 1.0)
+	car_rim.light_energy = 1.18
+	car_rim.shadow_enabled = false
+	add_child(car_rim)
+
+	var car_fill := DirectionalLight3D.new()
+	car_fill.name = "CarStudioFill"
+	car_fill.light_cull_mask = LAYER_CAR_STUDIO
+	car_fill.rotation_degrees = Vector3(-24.0, -42.0, 0.0)
+	car_fill.light_color = Color(0.82, 0.88, 1.0, 1.0)
+	car_fill.light_energy = 0.62
+	car_fill.shadow_enabled = false
+	add_child(car_fill)
+
+	var car_overhead := SpotLight3D.new()
+	car_overhead.name = "CarOverheadSoftbox"
+	car_overhead.light_cull_mask = LAYER_CAR_STUDIO
+	car_overhead.position = Vector3(0.0, 5.2, 0.0)
+	car_overhead.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	car_overhead.light_color = Color(0.96, 0.98, 1.0, 1.0)
+	car_overhead.light_energy = 5.2
+	car_overhead.spot_range = 12.0
+	car_overhead.spot_angle = 54.0
+	car_overhead.spot_attenuation = 0.72
+	add_child(car_overhead)
+
+	# Local reflection probe for high-contrast dark studio + ceiling strip reflections on car paint
 	var probe := ReflectionProbe.new()
-	probe.name = "PavilionReflectionProbe"
-	probe.position = Vector3(0.0, 2.2, 0.0)
-	probe.size = Vector3(26.0, 11.0, 26.0)
-	probe.intensity = 0.82
-	probe.ambient_mode = ReflectionProbe.AMBIENT_ENVIRONMENT
+	probe.name = "GarageReflectionProbe"
+	probe.position = Vector3(0.0, 2.5, 0.0)
+	probe.size = Vector3(44.0, 18.0, 56.0)
+	probe.intensity = 1.15
+	probe.cull_mask = LAYER_GARAGE
+	probe.ambient_mode = ReflectionProbe.AMBIENT_COLOR
+	probe.ambient_color = Color(0.11, 0.14, 0.19, 1.0)
+	probe.ambient_color_energy = 0.85
 	probe.update_mode = ReflectionProbe.UPDATE_ONCE
 	add_child(probe)
 
 	_camera = Camera3D.new()
-	_camera.fov = 37.0
+	_camera.fov = 38.0
 	_camera.near = 0.1
-	_camera.far = 260.0
+	_camera.far = 3600.0
+	_camera.cull_mask = LAYER_GARAGE | LAYER_CAR_STUDIO
 	add_child(_camera)
 
 	_car_mount = Node3D.new()
@@ -266,275 +345,263 @@ func _build_environment() -> void:
 	add_child(_car_mount)
 
 
-func _make_concrete_mat(
-	base_col: Color,
-	dark_col: Color,
-	roughness_val: float,
-	panel_w: float,
-	panel_h: float,
-	seam: float,
-	ties: float,
-	floor_mode: float = 0.0,
-	n_scale: float = 1.0
-) -> ShaderMaterial:
-	var m := ShaderMaterial.new()
-	m.shader = _concrete_shader
-	m.set_shader_parameter("base_color", Vector3(base_col.r, base_col.g, base_col.b))
-	m.set_shader_parameter("dark_tint", Vector3(dark_col.r, dark_col.g, dark_col.b))
-	m.set_shader_parameter("base_roughness", roughness_val)
-	m.set_shader_parameter("metallic_val", 0.04 if floor_mode > 0.5 else 0.015)
-	m.set_shader_parameter("panel_width", panel_w)
-	m.set_shader_parameter("panel_height", panel_h)
-	m.set_shader_parameter("seam_strength", seam)
-	m.set_shader_parameter("tie_hole_strength", ties)
-	m.set_shader_parameter("is_floor", floor_mode)
-	m.set_shader_parameter("noise_scale", n_scale)
-	return m
+func _build_a8_garage_2021() -> void:
+	if not ResourceLoader.exists(GARAGE_GLB_PATH):
+		push_warning("ShowroomStage: missing %s" % GARAGE_GLB_PATH)
+		return
+	var packed := load(GARAGE_GLB_PATH) as PackedScene
+	if packed == null:
+		push_warning("ShowroomStage: failed to load %s" % GARAGE_GLB_PATH)
+		return
+
+	_garage_root = packed.instantiate() as Node3D
+	_garage_root.name = "A8Garage2021"
+	add_child(_garage_root)
+	_set_layers_recursive(_garage_root, LAYER_GARAGE)
+
+	var lm_main := load(LM_MAIN_PATH) as Texture2D
+	var lm_details := load(LM_DETAILS_PATH) as Texture2D
+	_upgrade_garage_materials(_garage_root, lm_main, lm_details)
 
 
-func _add_box(
-	parent: Node3D,
-	box_size: Vector3,
+func _upgrade_garage_materials(node: Node, lm_main: Texture2D, lm_details: Texture2D) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		var mesh := mi.mesh
+		if mesh != null:
+			var scount := mesh.get_surface_count()
+			for s in range(scount):
+				var mat := mi.get_active_material(s)
+				if mat == null:
+					continue
+				var mname := mat.resource_name
+				var std := mat as StandardMaterial3D
+				var base_tex: Texture2D = std.albedo_texture if std != null else null
+
+				if mname.begins_with("lm_") or mname.begins_with("lmdet_"):
+					var lm_tex := lm_details if mname.begins_with("lmdet_") else lm_main
+					if base_tex != null and lm_tex != null:
+						var sm := ShaderMaterial.new()
+						sm.shader = _lm_shader
+						sm.set_shader_parameter("albedo_tex", base_tex)
+						sm.set_shader_parameter("lightmap_tex", lm_tex)
+						var is_marble := mname.contains("marble")
+						var is_metal := mname.contains("metal")
+						var is_dark := mname.contains("dark")
+						var is_underwater := mname.contains("underwater")
+						var is_details := mname.begins_with("lmdet_")
+						if is_marble:
+							# Dark wet-polished charcoal podium & hangar floor with rich mottled concrete detail
+							sm.set_shader_parameter("tint_color", Vector3(0.76, 0.80, 0.86))
+							sm.set_shader_parameter("lm_energy", 0.74)
+							sm.set_shader_parameter("lm_contrast", 1.32)
+							sm.set_shader_parameter("lm_emission_share", 0.34)
+							sm.set_shader_parameter("lm_min_floor", 0.048)
+							sm.set_shader_parameter("albedo_direct_scale", 0.84)
+							sm.set_shader_parameter("roughness_val", 0.19)
+							sm.set_shader_parameter("metallic_val", 0.12)
+							sm.set_shader_parameter("specular_val", 0.88)
+							sm.set_shader_parameter("floor_gloss_boost", 0.95)
+							sm.set_shader_parameter("fresnel_sheen", 0.12)
+							sm.set_shader_parameter("fresnel_color", Vector3(0.30, 0.40, 0.56))
+						elif is_underwater:
+							sm.set_shader_parameter("tint_color", Vector3(0.18, 0.34, 0.44))
+							sm.set_shader_parameter("lm_energy", 0.42)
+							sm.set_shader_parameter("lm_contrast", 1.60)
+							sm.set_shader_parameter("lm_emission_share", 0.25)
+							sm.set_shader_parameter("lm_min_floor", 0.012)
+							sm.set_shader_parameter("albedo_direct_scale", 0.35)
+							sm.set_shader_parameter("roughness_val", 0.78)
+						else:
+							# Deep charcoal concrete walls, sloped ramp & louvered columns (readable dark geometry)
+							var wall_energy := 0.54 if is_dark else (0.62 if is_details else 0.60)
+							sm.set_shader_parameter("tint_color", Vector3(0.76, 0.78, 0.84))
+							sm.set_shader_parameter("lm_energy", wall_energy)
+							sm.set_shader_parameter("lm_contrast", 1.52 if is_dark else 1.44)
+							sm.set_shader_parameter("lm_emission_share", 0.38)
+							sm.set_shader_parameter("lm_min_floor", 0.026 if is_dark else 0.036)
+							sm.set_shader_parameter("albedo_direct_scale", 0.46)
+							sm.set_shader_parameter("roughness_val", 0.34 if is_metal else 0.66)
+							sm.set_shader_parameter("metallic_val", 0.62 if is_metal else 0.04)
+							sm.set_shader_parameter("specular_val", 0.52)
+							sm.set_shader_parameter("floor_gloss_boost", 0.0)
+							sm.set_shader_parameter(
+								"fresnel_sheen", 0.035 if not is_details else 0.0
+							)
+						mi.set_surface_override_material(s, sm)
+				elif mname.begins_with("glow_"):
+					var gm := StandardMaterial3D.new()
+					gm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+					gm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+					gm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+					gm.cull_mode = BaseMaterial3D.CULL_DISABLED
+					gm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+					gm.albedo_texture = base_tex
+					if mname == "glow_glow_softlight1":
+						# Keep the circular podium outer halo ultra-subtle so the amber ring dominates
+						gm.albedo_color = Color(0.22, 0.44, 0.78, 0.025)
+					elif mi.name == "glow_back":
+						# Keep back wall vertical panel glow subtle dark-moody rather than blinding white
+						gm.albedo_color = Color(0.72, 0.80, 0.90, 0.14)
+					elif mname.contains("blue"):
+						gm.albedo_color = Color(0.26, 0.56, 1.0, 0.22)
+					elif mname.contains("floor"):
+						gm.albedo_color = Color(0.45, 0.66, 0.92, 0.07)
+					elif mname == "glow_glow_large_soft":
+						# Gentle warm haze peeking behind the far left corridor wall
+						gm.albedo_color = Color(1.0, 0.84, 0.64, 0.10)
+					elif mname.contains("soft"):
+						gm.albedo_color = Color(0.42, 0.64, 0.88, 0.06)
+					elif mname.contains("ies"):
+						gm.albedo_color = Color(0.92, 0.88, 0.82, 0.10)
+					else:
+						# Crisp thin white architectural LED light strips on dark walls & ramp
+						gm.albedo_color = Color(0.96, 0.98, 1.0, 0.86)
+					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					mi.set_surface_override_material(s, gm)
+				elif mname == "water_water_pool":
+					var wsm := ShaderMaterial.new()
+					wsm.shader = _water_shader
+					if base_tex != null:
+						wsm.set_shader_parameter("water_tex", base_tex)
+					wsm.set_shader_parameter("deep_color", Vector3(0.032, 0.072, 0.105))
+					wsm.set_shader_parameter("shallow_edge_color", Vector3(0.36, 0.72, 0.86))
+					wsm.set_shader_parameter("sky_reflect_color", Vector3(0.22, 0.42, 0.56))
+					wsm.set_shader_parameter("edge_glow_strength", 0.78)
+					wsm.set_shader_parameter("alpha_val", 0.94)
+					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					mi.set_surface_override_material(s, wsm)
+				elif mname == "water_water_lighten_vc":
+					var wlm := StandardMaterial3D.new()
+					wlm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+					wlm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+					wlm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+					wlm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+					wlm.vertex_color_use_as_albedo = true
+					wlm.albedo_texture = base_tex
+					wlm.albedo_color = Color(0.46, 0.84, 0.98, 0.36)
+					wlm.render_priority = 1
+					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					mi.set_surface_override_material(s, wlm)
+				elif mname == "water_water_pool_refl":
+					# Prevent z-fighting with water_water_pool (custom shader handles ripples)
+					var wrm := StandardMaterial3D.new()
+					wrm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+					wrm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+					wrm.albedo_color = Color(0.0, 0.0, 0.0, 0.0)
+					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					mi.set_surface_override_material(s, wrm)
+				elif mname.begins_with("bg_") or mname.begins_with("cloud_"):
+					var bm := StandardMaterial3D.new()
+					bm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+					bm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+					bm.cull_mode = BaseMaterial3D.CULL_DISABLED
+					bm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+					bm.albedo_texture = base_tex
+					bm.vertex_color_use_as_albedo = true
+					if mname.contains("mist"):
+						bm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+						bm.albedo_color = Color(0.28, 0.38, 0.52, 0.14)
+					elif mname.begins_with("cloud_"):
+						bm.albedo_color = Color(0.22, 0.28, 0.38, 0.55)
+					else:
+						bm.albedo_color = Color(0.18, 0.24, 0.34, 0.92)
+					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					mi.set_surface_override_material(s, bm)
+				elif mname == "decal_roadmarks":
+					# Vivid warm amber-orange podium circle & floor stripes matching A8 screenshot
+					var dm := StandardMaterial3D.new()
+					dm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+					dm.albedo_texture = base_tex
+					dm.albedo_color = Color(1.0, 0.72, 0.28, 0.92)
+					dm.emission_enabled = true
+					dm.emission_texture = base_tex
+					dm.emission = Color(0.92, 0.52, 0.12, 1.0)
+					dm.emission_energy_multiplier = 0.42
+					dm.roughness = 0.36
+					dm.vertex_color_use_as_albedo = true
+					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					mi.set_surface_override_material(s, dm)
+
+	for child in node.get_children():
+		_upgrade_garage_materials(child, lm_main, lm_details)
+
+
+func _build_atmosphere_fx() -> void:
+	_fx_root = Node3D.new()
+	_fx_root.name = "A8AtmosphereFX"
+	add_child(_fx_root)
+
+	var fog_band_tex := load(FOG_BAND_TEX_PATH) as Texture2D
+	if fog_band_tex == null:
+		return
+
+	# Clean, uncluttered low mist curtains with soft depth-buffer & floor fade (zero hard seams)
+	# 1. Left far corridor wall base (soft warm-grey mist)
+	_add_mist_ribbon(
+		fog_band_tex,
+		Vector3(10.6, 1.32, -2.4),
+		Vector3(0.0, -76.0, 0.0),
+		Vector2(18.0, 2.6),
+		Color(0.80, 0.78, 0.76, 0.24),
+		Vector2(0.011, 0.0),
+		Vector2(-0.007, 0.0),
+		0.02
+	)
+	# 2. Water pool & sloped ramp edge (delicate icy-cyan mist)
+	_add_mist_ribbon(
+		fog_band_tex,
+		Vector3(-1.0, 1.08, 15.0),
+		Vector3(0.0, -14.0, 0.0),
+		Vector2(24.0, 2.5),
+		Color(0.58, 0.78, 0.88, 0.22),
+		Vector2(0.010, 0.0),
+		Vector2(-0.006, 0.0),
+		-0.18
+	)
+	# 3. Opposite-side far surround mist for seamless 360-degree garage orbit
+	_add_mist_ribbon(
+		fog_band_tex,
+		Vector3(-11.2, 1.35, 1.5),
+		Vector3(0.0, 84.0, 0.0),
+		Vector2(20.0, 2.7),
+		Color(0.62, 0.70, 0.80, 0.16),
+		Vector2(0.009, 0.0),
+		Vector2(-0.005, 0.0),
+		0.02
+	)
+
+
+func _add_mist_ribbon(
+	tex: Texture2D,
 	pos: Vector3,
-	mat: Material,
-	rot_deg: Vector3 = Vector3.ZERO,
-	cast_shadow: bool = true
-) -> MeshInstance3D:
+	rot_deg: Vector3,
+	quad_size: Vector2,
+	col: Color,
+	speed_a: Vector2,
+	speed_b: Vector2,
+	floor_y: float
+) -> void:
 	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = box_size
-	mi.mesh = bm
-	mi.material_override = mat
+	var qm := QuadMesh.new()
+	qm.size = quad_size
+	mi.mesh = qm
 	mi.position = pos
 	mi.rotation_degrees = rot_deg
-	mi.cast_shadow = (
-		GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		if cast_shadow
-		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	)
-	parent.add_child(mi)
-	return mi
+	mi.layers = LAYER_GARAGE
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.sorting_offset = 1.5
 
-
-func _build_concrete_pavilion() -> void:
-	var arch := Node3D.new()
-	arch.name = "ConcretePavilion"
-	add_child(arch)
-
-	# 1. Polished architectural concrete floor slab
-	var floor_mat := _make_concrete_mat(
-		Color(0.56, 0.54, 0.51),
-		Color(0.35, 0.34, 0.32),
-		0.33,
-		3.2,
-		3.2,
-		0.52,
-		0.0,
-		1.0,
-		0.85
-	)
-	var floor_mi := MeshInstance3D.new()
-	var floor_plane := PlaneMesh.new()
-	floor_plane.size = Vector2(36.0, 36.0)
-	floor_mi.mesh = floor_plane
-	floor_mi.material_override = floor_mat
-	floor_mi.position = Vector3(1.5, -0.008, 0.5)
-	arch.add_child(floor_mi)
-
-	# Subtle dark contact shadow disc directly beneath the car to ground the tires richly
-	var wall_mat := _make_concrete_mat(
-		Color(0.58, 0.56, 0.52),
-		Color(0.38, 0.37, 0.35),
-		0.82,
-		2.4,
-		1.5,
-		0.55,
-		0.72,
-		0.0,
-		1.0
-	)
-	var dark_wall_mat := _make_concrete_mat(
-		Color(0.36, 0.36, 0.35),
-		Color(0.20, 0.21, 0.22),
-		0.86,
-		2.6,
-		1.6,
-		0.45,
-		0.50,
-		0.0,
-		1.0
-	)
-	var beam_mat := _make_concrete_mat(
-		Color(0.54, 0.53, 0.50),
-		Color(0.35, 0.35, 0.34),
-		0.80,
-		2.8,
-		1.4,
-		0.48,
-		0.42,
-		0.0,
-		0.95
-	)
-
-	# Camera looks from (-X, +Z) toward (+X, -Z).
-	# Build a brutalist pit-garage concrete portal framing the exterior golden-hour racetrack:
-	#
-	# A. Right-side monumental architectural concrete wall (frames car rear & top-right UI card)
-	_add_box(arch, Vector3(1.4, 7.6, 22.0), Vector3(6.8, 3.8, 2.2), wall_mat)
-	# Recessed vertical reveal / secondary buttress along right wall for geometric shadow play
-	_add_box(arch, Vector3(1.8, 7.6, 5.2), Vector3(7.4, 3.8, -10.8), wall_mat)
-	# Rear-right concrete wall behind camera-right (prevents void when orbiting)
-	_add_box(arch, Vector3(16.0, 7.6, 1.4), Vector3(0.0, 3.8, 12.6), dark_wall_mat)
-
-	# B. Left-side massive shadowed concrete pier/wall (sits behind left white title & menu cards!)
-	# Positioned at (-X, -Z) side of the opening so screen-left has rich dark-concrete contrast
-	_add_box(arch, Vector3(2.8, 7.6, 7.5), Vector3(-4.6, 3.8, -8.2), dark_wall_mat)
-	_add_box(arch, Vector3(1.6, 7.6, 11.0), Vector3(-9.2, 3.8, 2.5), dark_wall_mat)
-
-	# C. Hero overhead concrete beams & skylight opening (signature architectural geometry in reference)
-	# Main deep lintel spanning over the exterior portal opening (from left pier to right wall)
-	_add_box(arch, Vector3(14.5, 1.55, 1.8), Vector3(1.1, 4.35, -5.6), beam_mat)
-	# Recessed upper fascia beam stepping back above the portal
-	_add_box(arch, Vector3(15.5, 1.8, 2.6), Vector3(1.4, 5.85, -4.4), beam_mat)
-
-	# Right-side cantilevered concrete ceiling soffit covering the car rear & right bay
-	_add_box(arch, Vector3(10.5, 1.15, 12.5), Vector3(4.2, 5.05, 1.2), beam_mat)
-	# Cross-beam on camera-left framing the bright rectangular skylight opening!
-	_add_box(arch, Vector3(6.2, 1.35, 11.5), Vector3(-7.0, 5.35, 1.5), dark_wall_mat)
-	# Transverse sky-frame beam near camera top
-	_add_box(arch, Vector3(17.5, 1.4, 2.2), Vector3(-0.8, 5.6, 5.6), beam_mat)
-	# Diagonal dramatic structural rib crossing upper-left skylight frame (mirrors reference beam silhouette)
-	_add_box(arch, Vector3(10.2, 1.15, 1.35), Vector3(-2.6, 5.15, -1.8), beam_mat, Vector3(0.0, 14.0, 0.0))
-
-	# Concrete curb edge where pavilion slab meets exterior pit apron
-	_add_box(arch, Vector3(12.0, 0.14, 0.45), Vector3(0.4, 0.07, -14.2), beam_mat, Vector3.ZERO, false)
-
-
-func _build_exterior_racetrack_vista() -> void:
-	var ext := Node3D.new()
-	ext.name = "ExteriorRacetrackVista"
-	add_child(ext)
-
-	# Materials (lightweight StandardMaterial3D — 100% WebGL2 & Mobile safe)
-	var grass_mat := StandardMaterial3D.new()
-	grass_mat.albedo_color = Color(0.32, 0.39, 0.24, 1.0)
-	grass_mat.roughness = 0.94
-
-	var asphalt_mat := StandardMaterial3D.new()
-	asphalt_mat.albedo_color = Color(0.24, 0.25, 0.27, 1.0)
-	asphalt_mat.roughness = 0.72
-
-	var curb_red_mat := StandardMaterial3D.new()
-	curb_red_mat.albedo_color = Color(0.76, 0.22, 0.18, 1.0)
-	curb_red_mat.roughness = 0.82
-
-	var curb_white_mat := StandardMaterial3D.new()
-	curb_white_mat.albedo_color = Color(0.88, 0.87, 0.84, 1.0)
-	curb_white_mat.roughness = 0.82
-
-	var barrier_mat := StandardMaterial3D.new()
-	barrier_mat.albedo_color = Color(0.72, 0.71, 0.69, 1.0)
-	barrier_mat.roughness = 0.75
-
-	var grandstand_roof_mat := StandardMaterial3D.new()
-	grandstand_roof_mat.albedo_color = Color(0.86, 0.85, 0.82, 1.0)
-	grandstand_roof_mat.roughness = 0.60
-
-	var grandstand_body_mat := StandardMaterial3D.new()
-	grandstand_body_mat.albedo_color = Color(0.56, 0.55, 0.53, 1.0)
-	grandstand_body_mat.roughness = 0.84
-
-	var seat_tier_mat := StandardMaterial3D.new()
-	seat_tier_mat.albedo_color = Color(0.42, 0.43, 0.45, 1.0)
-	seat_tier_mat.roughness = 0.88
-
-	var hill_near_mat := StandardMaterial3D.new()
-	hill_near_mat.albedo_color = Color(0.46, 0.45, 0.39, 1.0)
-	hill_near_mat.roughness = 0.96
-
-	var hill_far_mat := StandardMaterial3D.new()
-	hill_far_mat.albedo_color = Color(0.64, 0.60, 0.54, 1.0)
-	hill_far_mat.roughness = 0.98
-
-	# Wide exterior meadow ground beyond the concrete apron
-	var meadow := MeshInstance3D.new()
-	var mp := PlaneMesh.new()
-	mp.size = Vector2(260.0, 220.0)
-	meadow.mesh = mp
-	meadow.material_override = grass_mat
-	meadow.position = Vector3(25.0, -0.06, -110.0)
-	ext.add_child(meadow)
-
-	# Curved racetrack sweeping across the exterior view (centered around z = -34..-42)
-	var track_segments := 22
-	var arc_center := Vector3(16.0, 0.0, -56.0)
-	var arc_radius := 28.0
-	for i in range(track_segments):
-		var a0 := deg_to_rad(145.0 - float(i) * 5.4)
-		var a1 := deg_to_rad(145.0 - float(i + 1) * 5.4)
-		var amid := (a0 + a1) * 0.5
-		var pos := arc_center + Vector3(cos(amid) * arc_radius, 0.0, sin(amid) * arc_radius)
-		var seg_len := arc_radius * absf(a1 - a0) * 1.18
-		var yaw := atan2(cos(amid), -sin(amid))
-
-		# Asphalt strip
-		_add_box(ext, Vector3(seg_len, 0.06, 9.2), Vector3(pos.x, -0.01, pos.z), asphalt_mat, Vector3(0.0, rad_to_deg(yaw), 0.0), false)
-
-		# Inner & outer red/white racing curbs
-		var c_mat := curb_red_mat if (i % 2 == 0) else curb_white_mat
-		var r_in := arc_radius - 4.95
-		var p_in := arc_center + Vector3(cos(amid) * r_in, 0.02, sin(amid) * r_in)
-		_add_box(ext, Vector3(seg_len * 0.96, 0.09, 0.85), p_in, c_mat, Vector3(0.0, rad_to_deg(yaw), 0.0), false)
-
-		var r_out := arc_radius + 4.95
-		var p_out := arc_center + Vector3(cos(amid) * r_out, 0.02, sin(amid) * r_out)
-		_add_box(ext, Vector3(seg_len * 0.96, 0.09, 0.85), p_out, c_mat, Vector3(0.0, rad_to_deg(yaw), 0.0), false)
-
-		# Outer low white track barrier wall
-		var r_bar := arc_radius + 7.2
-		var p_bar := arc_center + Vector3(cos(amid) * r_bar, 0.45, sin(amid) * r_bar)
-		_add_box(ext, Vector3(seg_len * 1.02, 0.9, 0.35), p_bar, barrier_mat, Vector3(0.0, rad_to_deg(yaw), 0.0), false)
-
-	# Mid-ground modern racing circuit grandstand (positioned cleanly in the portal opening above the car roof!)
-	var gs := Node3D.new()
-	gs.name = "CircuitGrandstand"
-	gs.position = Vector3(13.5, 0.0, -34.0)
-	gs.rotation_degrees = Vector3(0.0, -26.0, 0.0)
-	ext.add_child(gs)
-	# Base wall + stepped seating tiers
-	_add_box(gs, Vector3(24.0, 1.5, 7.5), Vector3(0.0, 0.75, 0.0), grandstand_body_mat, Vector3.ZERO, false)
-	for tier in range(5):
-		var ty := 1.85 + float(tier) * 0.62
-		var tz := -0.4 - float(tier) * 1.05
-		_add_box(gs, Vector3(23.4, 0.48, 0.92), Vector3(0.0, ty, tz), seat_tier_mat, Vector3.ZERO, false)
-	# Back wall
-	_add_box(gs, Vector3(24.0, 6.2, 0.6), Vector3(0.0, 3.1, -5.6), grandstand_body_mat, Vector3.ZERO, false)
-	# Sleek cantilevered white roof slab
-	_add_box(gs, Vector3(25.8, 0.55, 9.6), Vector3(0.0, 6.8, -1.2), grandstand_roof_mat, Vector3(5.0, 0.0, 0.0), false)
-	# Support columns
-	for col_x in [-10.5, -3.5, 3.5, 10.5]:
-		_add_box(gs, Vector3(0.32, 6.4, 0.32), Vector3(col_x, 3.2, -4.8), barrier_mat, Vector3.ZERO, false)
-
-	# Soft rolling distant hills silhouetted against the warm golden horizon
-	var hill_specs: Array[Dictionary] = [
-		{"pos": Vector3(-28.0, -4.0, -118.0), "scale": Vector3(46.0, 12.5, 22.0), "mat": hill_near_mat},
-		{"pos": Vector3(22.0, -5.0, -132.0), "scale": Vector3(62.0, 15.0, 26.0), "mat": hill_far_mat},
-		{"pos": Vector3(84.0, -4.5, -116.0), "scale": Vector3(52.0, 13.5, 24.0), "mat": hill_near_mat},
-		{"pos": Vector3(-72.0, -5.0, -98.0), "scale": Vector3(42.0, 11.0, 22.0), "mat": hill_far_mat},
-	]
-	for spec in hill_specs:
-		var h_mi := MeshInstance3D.new()
-		var sm := SphereMesh.new()
-		sm.radius = 1.0
-		sm.height = 2.0
-		sm.radial_segments = 24
-		sm.rings = 12
-		h_mi.mesh = sm
-		h_mi.material_override = spec["mat"] as Material
-		h_mi.position = spec["pos"] as Vector3
-		h_mi.scale = spec["scale"] as Vector3
-		h_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		ext.add_child(h_mi)
+	var sm := ShaderMaterial.new()
+	sm.shader = _mist_shader
+	sm.set_shader_parameter("fog_tex", tex)
+	sm.set_shader_parameter("fog_color", col)
+	sm.set_shader_parameter("scroll_speed_a", speed_a)
+	sm.set_shader_parameter("scroll_speed_b", speed_b)
+	sm.set_shader_parameter("floor_y", floor_y)
+	sm.set_shader_parameter("floor_fade_h", 0.92)
+	mi.material_override = sm
+	_fx_root.add_child(mi)
 
 
 func _apply_camera_transform() -> void:
@@ -558,8 +625,9 @@ func _apply_camera_transform() -> void:
 	)
 	var cam_pos := _target_center + offset
 	_camera.look_at_from_position(cam_pos, _target_center, Vector3.UP)
-	# Shift camera laterally so the hero car frames cleanly to the right of the left-side UI stack.
 	if absf(screen_shift_right) > 0.001:
 		var cam_right := _camera.global_transform.basis.x
 		var shifted_target := _target_center + cam_right * screen_shift_right
-		_camera.look_at_from_position(cam_pos + cam_right * screen_shift_right, shifted_target, Vector3.UP)
+		_camera.look_at_from_position(
+			cam_pos + cam_right * screen_shift_right, shifted_target, Vector3.UP
+		)

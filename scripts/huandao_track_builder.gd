@@ -29,6 +29,17 @@ var route_polyline_2d: PackedVector2Array = PackedVector2Array()
 var _mats: Dictionary = {}
 var _prop_protos: Dictionary = {}  # id -> Array[Dictionary{mesh, xform, mat}]
 var _pending_prop_loads: Dictionary = {}
+var _night_flare_mm: MultiMeshInstance3D
+var _night_pool_mm: MultiMeshInstance3D
+var _night_flare_mat: StandardMaterial3D
+var _night_pool_mat: StandardMaterial3D
+var _tunnel_flare_mat: StandardMaterial3D
+var _tunnel_pool_mat: StandardMaterial3D
+var _tunnel_guide_mat: StandardMaterial3D
+var _tunnel_light_positions: PackedVector3Array = PackedVector3Array()
+var _tunnel_omni_pool: Array[OmniLight3D] = []
+var _is_night_mode: bool = false
+var _lights_factor: float = 0.0
 
 
 func preload_track_assets_async() -> void:
@@ -384,15 +395,19 @@ func _init_materials() -> void:
 	apron_mat.uv1_world_triplanar = true
 	apron_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	_mats["coping_apron"] = apron_mat
-	_mats["tunnel_inner"] = _make_mat(
+	var tunnel_inner := _make_mat(
 		"concrete_panel.png",
-		Color(0.28, 0.30, 0.35),
-		0.90,
-		0.04,
+		Color(0.42, 0.44, 0.48),
+		0.86,
+		0.05,
 		false,
 		Vector3(0.08, 0.08, 0.08),
 		true
 	)
+	tunnel_inner.emission_enabled = true
+	tunnel_inner.emission = Color(0.56, 0.44, 0.30, 1.0)
+	tunnel_inner.emission_energy_multiplier = 0.18
+	_mats["tunnel_inner"] = tunnel_inner
 	_mats["tunnel_portal"] = _make_mat(
 		"concrete_panel.png",
 		Color(0.86, 0.88, 0.89),
@@ -696,6 +711,10 @@ func _build_tunnels() -> void:
 	var coping_st := SurfaceTool.new()
 	coping_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var led_xforms: Array[Transform3D] = []
+	var tunnel_flare_xforms: Array[Transform3D] = []
+	var tunnel_pool_xforms: Array[Transform3D] = []
+	var tunnel_guide_xforms: Array[Transform3D] = []
+	_tunnel_light_positions.clear()
 
 	var arch_r := road_half_width + 1.65  # 0.15m clearance behind 0.10m-thick guardrail outer face
 	var arch_segs := 12
@@ -706,7 +725,18 @@ func _build_tunnels() -> void:
 		var t_kind := str(t.get("tunnel_kind", "mountain"))
 
 		if t_kind == "underpass":
-			_build_underpass_tunnel(t, t_name, arch_r, inner_st, trench_st, coping_st, led_xforms)
+			_build_underpass_tunnel(
+				t,
+				t_name,
+				arch_r,
+				inner_st,
+				trench_st,
+				coping_st,
+				led_xforms,
+				tunnel_flare_xforms,
+				tunnel_pool_xforms,
+				tunnel_guide_xforms
+			)
 			continue
 
 		var i0 := clampi(int(t["start_idx"]), 0, samples.size() - 2)
@@ -757,16 +787,30 @@ func _build_tunnels() -> void:
 		for i in range(i0 + 1, i1):
 			var s: Dictionary = samples[i]
 			var cs := float(s["s"])
-			if cs - last_ls < 18.0:
+			if cs - last_ls < 16.0:
 				continue
 			last_ls = cs
+			var road_y := float(s["y"]) + TRACK_Y_OFFSET
 			var p := Vector3(
 				float(s["x"]),
-				float(s["y"]) + TRACK_Y_OFFSET + TUNNEL_CLEAR_HEIGHT - 0.55,
+				road_y + TUNNEL_CLEAR_HEIGHT - 0.55,
 				float(s["z"])
 			)
 			var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
-			led_xforms.append(Transform3D(Basis.looking_at(fwd, Vector3.UP), p))
+			var rgt := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
+			var led_basis := Basis.looking_at(fwd, Vector3.UP)
+			led_xforms.append(Transform3D(led_basis, p))
+			_tunnel_light_positions.append(p - Vector3(0.0, 0.45, 0.0))
+			tunnel_flare_xforms.append(Transform3D(Basis.IDENTITY, p - Vector3(0.0, 0.28, 0.0)))
+			var pool_p := Vector3(float(s["x"]), road_y + 0.068, float(s["z"]))
+			var pool_basis := Basis(Vector3.RIGHT, -PI * 0.5)
+			tunnel_pool_xforms.append(Transform3D(pool_basis, pool_p))
+			for side: float in [-1.0, 1.0]:
+				var gp: Vector3 = (
+					Vector3(float(s["x"]), road_y + 1.35, float(s["z"]))
+					+ rgt * (side * (road_half_width + 1.12))
+				)
+				tunnel_guide_xforms.append(Transform3D(led_basis, gp))
 
 		for end_pair in [[i0, -1.0], [i1, 1.0]]:
 			var idx: int = end_pair[0]
@@ -806,9 +850,139 @@ func _build_tunnels() -> void:
 
 	if not led_xforms.is_empty():
 		var led_m := BoxMesh.new()
-		led_m.size = Vector3(4.8, 0.18, 1.2)
+		led_m.size = Vector3(5.6, 0.22, 1.45)
 		led_m.material = _mats["tunnel_led"]
 		_add_multimesh("TunnelCeilingLights", led_m, led_xforms, false)
+
+	_build_tunnel_lighting_fx(tunnel_flare_xforms, tunnel_pool_xforms, tunnel_guide_xforms)
+
+
+func _build_tunnel_lighting_fx(
+	flare_xforms: Array[Transform3D],
+	pool_xforms: Array[Transform3D],
+	guide_xforms: Array[Transform3D],
+) -> void:
+	if not flare_xforms.is_empty():
+		var fmat := StandardMaterial3D.new()
+		var fpath := "%s/fx_night_flare.png" % ENV_TEX_DIR
+		if ResourceLoader.exists(fpath):
+			fmat.albedo_texture = load(fpath) as Texture2D
+		fmat.albedo_color = Color(1.05, 0.86, 0.58, 1.0)
+		fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		fmat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		fmat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		fmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_tunnel_flare_mat = fmat
+
+		var fm := QuadMesh.new()
+		fm.size = Vector2(6.6, 1.9)
+		fm.material = fmat
+		_add_multimesh("TunnelLampFlares", fm, flare_xforms, false)
+
+	if not pool_xforms.is_empty():
+		var pmat := StandardMaterial3D.new()
+		var ppath := "%s/fx_night_pool.png" % ENV_TEX_DIR
+		if ResourceLoader.exists(ppath):
+			pmat.albedo_texture = load(ppath) as Texture2D
+		pmat.albedo_color = Color(0.45, 0.36, 0.24, 1.0)
+		pmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		pmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		pmat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		pmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_tunnel_pool_mat = pmat
+
+		var pm := QuadMesh.new()
+		pm.size = Vector2(24.5, 21.0)
+		pm.material = pmat
+		_add_multimesh("TunnelRoadPools", pm, pool_xforms, false)
+
+	if not guide_xforms.is_empty():
+		var gmat := StandardMaterial3D.new()
+		gmat.albedo_color = Color(1.0, 0.90, 0.68, 1.0)
+		gmat.emission_enabled = true
+		gmat.emission = Color(1.0, 0.82, 0.44, 1.0)
+		gmat.emission_energy_multiplier = 2.6
+		_tunnel_guide_mat = gmat
+
+		var gm := BoxMesh.new()
+		gm.size = Vector3(0.14, 0.26, 2.8)
+		gm.material = gmat
+		_add_multimesh("TunnelSideGuides", gm, guide_xforms, false)
+
+	# 3-light dynamic OmniLight3D ceiling pool (WebGL 2 & Mobile safe, zero shadows):
+	# Snaps onto the 3 nearest tunnel LED fixtures around the camera/car so real overhead
+	# warm highlights sweep across the car hood & asphalt inside covered tunnels.
+	for old_l in _tunnel_omni_pool:
+		if old_l != null and is_instance_valid(old_l):
+			old_l.queue_free()
+	_tunnel_omni_pool.clear()
+	for idx in range(3):
+		var ol := OmniLight3D.new()
+		ol.name = "TunnelPoolLight_%d" % idx
+		ol.light_color = Color(1.0, 0.87, 0.68, 1.0)
+		ol.light_energy = 3.2
+		ol.omni_range = 34.0
+		ol.omni_attenuation = 0.92
+		ol.shadow_enabled = false
+		ol.visible = false
+		add_child(ol)
+		_tunnel_omni_pool.append(ol)
+
+
+func _process(_delta: float) -> void:
+	if _tunnel_light_positions.is_empty() or _tunnel_omni_pool.is_empty():
+		return
+	var vp := get_viewport()
+	if vp == null:
+		return
+	var cam := vp.get_camera_3d()
+	if cam == null:
+		return
+	var focus := cam.global_position - cam.global_basis.z * 14.0
+	update_tunnel_lights(focus)
+
+
+func update_tunnel_lights(focus_pos: Vector3) -> void:
+	var n := _tunnel_light_positions.size()
+	if n == 0 or _tunnel_omni_pool.is_empty():
+		return
+	const MAX_DIST_SQ: float = 95.0 * 95.0
+	var best_idx: Array[int] = [-1, -1, -1]
+	var best_d2: Array[float] = [MAX_DIST_SQ, MAX_DIST_SQ, MAX_DIST_SQ]
+
+	for i in range(n):
+		var d2 := focus_pos.distance_squared_to(_tunnel_light_positions[i])
+		if d2 < best_d2[2]:
+			if d2 < best_d2[0]:
+				best_d2[2] = best_d2[1]
+				best_idx[2] = best_idx[1]
+				best_d2[1] = best_d2[0]
+				best_idx[1] = best_idx[0]
+				best_d2[0] = d2
+				best_idx[0] = i
+			elif d2 < best_d2[1]:
+				best_d2[2] = best_d2[1]
+				best_idx[2] = best_idx[1]
+				best_d2[1] = d2
+				best_idx[1] = i
+			else:
+				best_d2[2] = d2
+				best_idx[2] = i
+
+	var base_energy := lerpf(2.8, 4.8, _lights_factor)
+	for slot in range(mini(_tunnel_omni_pool.size(), 3)):
+		var ol := _tunnel_omni_pool[slot]
+		var li := best_idx[slot]
+		if li < 0:
+			ol.visible = false
+			continue
+		var dist := sqrt(best_d2[slot])
+		var fade := clampf(1.0 - (dist - 55.0) / 40.0, 0.0, 1.0)
+		ol.visible = fade > 0.02
+		if ol.visible:
+			ol.global_position = _tunnel_light_positions[li]
+			ol.light_energy = base_energy * fade
 
 
 func _build_underpass_tunnel(
@@ -819,6 +993,9 @@ func _build_underpass_tunnel(
 	trench_st: SurfaceTool,
 	coping_st: SurfaceTool,
 	led_xforms: Array[Transform3D],
+	tunnel_flare_xforms: Array[Transform3D],
+	tunnel_pool_xforms: Array[Transform3D],
+	tunnel_guide_xforms: Array[Transform3D],
 ) -> void:
 	var ri0 := clampi(int(t.get("ramp_start_idx", t["start_idx"])), 0, samples.size() - 2)
 	var ci0 := clampi(int(t.get("covered_start_idx", t["start_idx"])), ri0 + 1, samples.size() - 2)
@@ -1050,19 +1227,52 @@ func _build_underpass_tunnel(
 			Vector2(0.0, sb)
 		)
 
-	# Warm overhead LED strips inside covered underpass box every 15m
+	# Warm overhead LED strips + road pools + wall guides inside covered underpass box every 14m
 	var last_ls := -999.0
 	for i in range(ci0 + 1, ci1):
 		var s: Dictionary = samples[i]
 		var cs := float(s["s"])
-		if cs - last_ls < 15.0:
+		if cs - last_ls < 14.0:
 			continue
 		last_ls = cs
-		var p := Vector3(
-			float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET + box_h - 0.25, float(s["z"])
-		)
+		var road_y := float(s["y"]) + TRACK_Y_OFFSET
+		var p := Vector3(float(s["x"]), road_y + box_h - 0.25, float(s["z"]))
 		var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
-		led_xforms.append(Transform3D(Basis.looking_at(fwd, Vector3.UP), p))
+		var rgt := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
+		var led_basis := Basis.looking_at(fwd, Vector3.UP)
+		led_xforms.append(Transform3D(led_basis, p))
+		_tunnel_light_positions.append(p - Vector3(0.0, 0.35, 0.0))
+		tunnel_flare_xforms.append(Transform3D(Basis.IDENTITY, p - Vector3(0.0, 0.20, 0.0)))
+		var pool_p := Vector3(float(s["x"]), road_y + 0.068, float(s["z"]))
+		tunnel_pool_xforms.append(Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), pool_p))
+		for side: float in [-1.0, 1.0]:
+			var gp: Vector3 = (
+				Vector3(float(s["x"]), road_y + 1.20, float(s["z"]))
+				+ rgt * (side * (wall_r - 0.16))
+			)
+			tunnel_guide_xforms.append(Transform3D(led_basis, gp))
+
+	# Add warm approach lighting pools & wall guides on open underpass entry/exit ramps too
+	for ramp_range in [[ri0, ci0], [ci1, ri1]]:
+		var r_last_s := -999.0
+		for i in range(int(ramp_range[0]) + 1, int(ramp_range[1])):
+			var s: Dictionary = samples[i]
+			var cs := float(s["s"])
+			if cs - r_last_s < 18.0:
+				continue
+			r_last_s = cs
+			var road_y := float(s["y"]) + TRACK_Y_OFFSET
+			var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
+			var rgt := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
+			var led_basis := Basis.looking_at(fwd, Vector3.UP)
+			var pool_p := Vector3(float(s["x"]), road_y + 0.068, float(s["z"]))
+			tunnel_pool_xforms.append(Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), pool_p))
+			for side: float in [-1.0, 1.0]:
+				var gp: Vector3 = (
+					Vector3(float(s["x"]), road_y + 1.15, float(s["z"]))
+					+ rgt * (side * (wall_r - 0.16))
+				)
+				tunnel_guide_xforms.append(Transform3D(led_basis, gp))
 
 	# 3. Clean portal headwalls & green signs at both underground entrances (strictly outside z >= 0
 	#    so top_beam bottom never overlaps the covered tunnel roof ceiling).
@@ -1153,6 +1363,8 @@ func _add_tunnel_portal(idx: int, dir_sign: float, t_name: String, arch_r: float
 func _build_streetlamps() -> void:
 	var lamp_xforms: Array[Transform3D] = []
 	var bulb_xforms: Array[Transform3D] = []
+	var flare_xforms: Array[Transform3D] = []
+	var pool_xforms: Array[Transform3D] = []
 	var last_s := -999.0
 	var use_a8_lamp := _prop_protos.has("streetlamp_modern")
 	for i in range(samples.size()):
@@ -1175,11 +1387,20 @@ func _build_streetlamps() -> void:
 			if use_a8_lamp:
 				# streetlamp_modern.glb arms span +-Z; b_perp aligns +-Z across the road
 				lamp_xforms.append(Transform3D(b_perp.scaled(Vector3.ONE * 0.92), base))
+				# Additive A8 anamorphic flares centered right inside both hanging streetlamp lanterns
+				var h_in := base - r * (side * 1.54) + Vector3(0.0, 7.05, 0.0)
+				var h_out := base + r * (side * 1.54) + Vector3(0.0, 7.05, 0.0)
+				flare_xforms.append(Transform3D(Basis.IDENTITY, h_in))
+				flare_xforms.append(Transform3D(Basis.IDENTITY, h_out))
 			else:
 				lamp_xforms.append(Transform3D(b_fwd, base + Vector3(0.0, 4.1, 0.0)))
-				bulb_xforms.append(
-					Transform3D(b_fwd, base - r * (side * 1.6) + Vector3(0.0, 8.15, 0.0))
-				)
+				var bpos := base - r * (side * 1.6) + Vector3(0.0, 8.15, 0.0)
+				bulb_xforms.append(Transform3D(b_fwd, bpos))
+				flare_xforms.append(Transform3D(Basis.IDENTITY, bpos))
+			# Warm golden ground light pool painted on the asphalt under each streetlamp
+			var pool_pos := p + r * (side * (road_half_width - 2.4)) + Vector3(0.0, 0.065, 0.0)
+			var pool_basis := b_fwd * Basis(Vector3.RIGHT, -PI * 0.5)
+			pool_xforms.append(Transform3D(pool_basis, pool_pos))
 
 	if use_a8_lamp:
 		_emit_prop_multimesh("HuandaoA8Streetlamps", "streetlamp_modern", lamp_xforms, false)
@@ -1196,6 +1417,147 @@ func _build_streetlamps() -> void:
 		bulb_m.size = Vector3(1.1, 0.22, 0.45)
 		bulb_m.material = _mats["lamp_bulb"]
 		_add_multimesh("HuandaoLampBulbs", bulb_m, bulb_xforms, false)
+
+	_build_night_streetlamp_fx(flare_xforms, pool_xforms)
+
+
+func _build_night_streetlamp_fx(
+	flare_xforms: Array[Transform3D], pool_xforms: Array[Transform3D]
+) -> void:
+	if not flare_xforms.is_empty():
+		var flare_mat := StandardMaterial3D.new()
+		var ftex_path := "%s/fx_night_flare.png" % ENV_TEX_DIR
+		if ResourceLoader.exists(ftex_path):
+			flare_mat.albedo_texture = load(ftex_path) as Texture2D
+		flare_mat.albedo_color = Color(1.55, 1.18, 0.62, 1.0)
+		flare_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		flare_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		flare_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		flare_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		flare_mat.no_depth_test = false
+		flare_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_night_flare_mat = flare_mat
+
+		var fm := QuadMesh.new()
+		fm.size = Vector2(3.9, 1.85)
+		fm.material = flare_mat
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = fm
+		mm.instance_count = flare_xforms.size()
+		for idx in range(flare_xforms.size()):
+			mm.set_instance_transform(idx, flare_xforms[idx])
+		_night_flare_mm = MultiMeshInstance3D.new()
+		_night_flare_mm.name = "HuandaoNightLampFlares"
+		_night_flare_mm.multimesh = mm
+		_night_flare_mm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_night_flare_mm.visible = _is_night_mode
+		add_child(_night_flare_mm)
+
+	if not pool_xforms.is_empty():
+		var pool_mat := StandardMaterial3D.new()
+		var ptex_path := "%s/fx_night_pool.png" % ENV_TEX_DIR
+		if ResourceLoader.exists(ptex_path):
+			pool_mat.albedo_texture = load(ptex_path) as Texture2D
+		pool_mat.albedo_color = Color(0.46, 0.31, 0.14, 1.0)
+		pool_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		pool_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		pool_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		pool_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_night_pool_mat = pool_mat
+
+		var pm := QuadMesh.new()
+		pm.size = Vector2(15.5, 15.5)
+		pm.material = pool_mat
+		var pmm := MultiMesh.new()
+		pmm.transform_format = MultiMesh.TRANSFORM_3D
+		pmm.mesh = pm
+		pmm.instance_count = pool_xforms.size()
+		for idx in range(pool_xforms.size()):
+			pmm.set_instance_transform(idx, pool_xforms[idx])
+		_night_pool_mm = MultiMeshInstance3D.new()
+		_night_pool_mm.name = "HuandaoNightRoadPools"
+		_night_pool_mm.multimesh = pmm
+		_night_pool_mm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_night_pool_mm.visible = _is_night_mode
+		add_child(_night_pool_mm)
+
+
+func set_night_mode(is_night: bool) -> void:
+	apply_time_of_day(
+		XiamenTimeOfDay.evaluate_time(
+			XiamenTimeOfDay.HOUR_NIGHT if is_night else XiamenTimeOfDay.HOUR_DAY
+		)
+	)
+
+
+func apply_time_of_day(state: Dictionary) -> void:
+	if state.is_empty():
+		return
+	var lf := clampf(float(state.get("lights_factor", 0.0)), 0.0, 1.0)
+	var sheen := clampf(float(state.get("road_sheen", lf)), 0.0, 1.0)
+	_lights_factor = lf
+	_is_night_mode = lf >= 0.5
+	var show_fx := lf > 0.02
+
+	if _night_flare_mm != null and is_instance_valid(_night_flare_mm):
+		_night_flare_mm.visible = show_fx
+	if _night_flare_mat != null:
+		_night_flare_mat.albedo_color = Color(1.55 * lf, 1.18 * lf, 0.62 * lf, 1.0)
+
+	if _night_pool_mm != null and is_instance_valid(_night_pool_mm):
+		_night_pool_mm.visible = show_fx
+	if _night_pool_mat != null:
+		_night_pool_mat.albedo_color = Color(0.46 * lf, 0.31 * lf, 0.14 * lf, 1.0)
+
+	var asphalt := _mats.get("asphalt") as StandardMaterial3D
+	if asphalt != null:
+		asphalt.roughness = lerpf(0.88, 0.48, sheen)
+		asphalt.metallic_specular = lerpf(0.28, 0.64, sheen)
+
+	var bulb := _mats.get("lamp_bulb") as StandardMaterial3D
+	if bulb != null:
+		bulb.emission_energy_multiplier = lerpf(1.6, 4.5, lf)
+
+	var start_b := _mats.get("start_banner") as StandardMaterial3D
+	if start_b != null:
+		start_b.emission_enabled = show_fx
+		start_b.emission = Color(0.14, 0.58, 0.96, 1.0)
+		start_b.emission_energy_multiplier = 1.25 * lf
+
+	var finish_b := _mats.get("finish_banner") as StandardMaterial3D
+	if finish_b != null:
+		finish_b.emission_enabled = show_fx
+		finish_b.emission = Color(0.98, 0.34, 0.12, 1.0)
+		finish_b.emission_energy_multiplier = 1.25 * lf
+
+	var sign_g := _mats.get("sign_green") as StandardMaterial3D
+	if sign_g != null:
+		sign_g.emission_enabled = show_fx
+		sign_g.emission = Color(0.08, 0.46, 0.30, 1.0)
+		sign_g.emission_energy_multiplier = 0.55 * lf
+
+	# Richly lit highway tunnels at dusk & night (warm indirect bounce + overhead LED pools + side guides)
+	var t_inner := _mats.get("tunnel_inner") as StandardMaterial3D
+	if t_inner != null:
+		t_inner.emission_enabled = true
+		t_inner.emission = Color(0.56, 0.44, 0.30, 1.0)
+		t_inner.emission_energy_multiplier = lerpf(0.18, 0.34, lf)
+
+	var t_led := _mats.get("tunnel_led") as StandardMaterial3D
+	if t_led != null:
+		t_led.emission_energy_multiplier = lerpf(2.8, 4.2, lf)
+
+	if _tunnel_flare_mat != null:
+		var tf := lerpf(0.22, 0.82, lf)
+		_tunnel_flare_mat.albedo_color = Color(1.05 * tf, 0.86 * tf, 0.58 * tf, 1.0)
+
+	if _tunnel_pool_mat != null:
+		var tp := lerpf(0.22, 0.44, lf)
+		_tunnel_pool_mat.albedo_color = Color(0.92 * tp, 0.74 * tp, 0.48 * tp, 1.0)
+
+	if _tunnel_guide_mat != null:
+		_tunnel_guide_mat.emission_energy_multiplier = lerpf(1.4, 2.8, lf)
 
 
 func _build_race_furniture() -> void:

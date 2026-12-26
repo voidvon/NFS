@@ -13,15 +13,6 @@
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_card_normal"]
 bg_color = Color(1.0, 1.0, 1.0, 0.985)
-corner_radius_top_left = 10
-corner_radius_top_right = 10
-corner_radius_bottom_right = 10
-corner_radius_bottom_left = 10
-shadow_color = Color(0.0, 0.0, 0.0, 0.24)
-shadow_size = 14
-shadow_offset = Vector2(0, 5)
-anti_aliasing = true
-anti_aliasing_size = 1.2
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_card_hover"]
 bg_color = Color(0.98, 0.995, 1.0, 1.0)
@@ -30,15 +21,6 @@ border_width_top = 1
 border_width_right = 1
 border_width_bottom = 1
 border_color = Color(0.38, 0.87, 0.84, 0.72)
-corner_radius_top_left = 10
-corner_radius_top_right = 10
-corner_radius_bottom_right = 10
-corner_radius_bottom_left = 10
-shadow_color = Color(0.0, 0.0, 0.0, 0.32)
-shadow_size = 18
-shadow_offset = Vector2(0, 7)
-anti_aliasing = true
-anti_aliasing_size = 1.2
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_card_pressed"]
 bg_color = Color(0.92, 0.94, 0.96, 1.0)
@@ -47,15 +29,6 @@ border_width_top = 1
 border_width_right = 1
 border_width_bottom = 1
 border_color = Color(0.28, 0.76, 0.74, 0.85)
-corner_radius_top_left = 10
-corner_radius_top_right = 10
-corner_radius_bottom_right = 10
-corner_radius_bottom_left = 10
-shadow_color = Color(0.0, 0.0, 0.0, 0.20)
-shadow_size = 8
-shadow_offset = Vector2(0, 2)
-anti_aliasing = true
-anti_aliasing_size = 1.2
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_spec_card"]
 content_margin_left = 20.0
@@ -63,15 +36,6 @@ content_margin_top = 17.0
 content_margin_right = 20.0
 content_margin_bottom = 18.0
 bg_color = Color(1.0, 1.0, 1.0, 0.985)
-corner_radius_top_left = 10
-corner_radius_top_right = 10
-corner_radius_bottom_right = 10
-corner_radius_bottom_left = 10
-shadow_color = Color(0.0, 0.0, 0.0, 0.22)
-shadow_size = 14
-shadow_offset = Vector2(0, 5)
-anti_aliasing = true
-anti_aliasing_size = 1.2
 
 [sub_resource type="StyleBoxEmpty" id="StyleBoxEmpty_gear"]
 
@@ -133,10 +97,9 @@ theme_override_constants/separation = 4
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(1.0, 1.0, 1.0, 1.0)
-theme_override_colors/font_shadow_color = Color(0.0, 0.0, 0.0, 0.36)
+theme_override_colors/font_shadow_color = Color(0.0, 0.0, 0.0, 0.48)
 theme_override_constants/shadow_offset_x = 0
 theme_override_constants/shadow_offset_y = 3
-theme_override_constants/shadow_outline_size = 5
 theme_override_fonts/font = ExtResource("3_title_font")
 theme_override_font_sizes/font_size = 86
 text = "鹭岛飞车"
@@ -144,12 +107,12 @@ text = "鹭岛飞车"
 [node name="BrandSubtitle" type="Label" parent="UI/LeftColumn/BrandBlock"]
 layout_mode = 2
 mouse_filter = 2
-theme_override_colors/font_color = Color(0.84, 0.86, 0.90, 0.90)
-theme_override_colors/font_shadow_color = Color(0.0, 0.0, 0.0, 0.40)
+theme_override_colors/font_color = Color(0.90, 0.92, 0.96, 0.92)
+theme_override_colors/font_shadow_color = Color(0.0, 0.0, 0.0, 0.52)
 theme_override_constants/shadow_offset_x = 0
-theme_override_constants/shadow_offset_y = 1
+theme_override_constants/shadow_offset_y = 2
 theme_override_fonts/font = ExtResource("4_sub_font")
-theme_override_font_sizes/font_size = 14
+theme_override_font_sizes/font_size = 15
 text = "3D 街道竞速 · LUDAO RACING"
 
 [node name="HeaderSpacer" type="Control" parent="UI/LeftColumn"]

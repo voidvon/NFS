@@ -1,0 +1,7 @@
+[gd_resource type="SystemFont" format=3]
+
+[resource]
+font_names = PackedStringArray("PingFang SC", "Hiragino Sans GB", "SF Pro Display", "Helvetica Neue", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Sans-Serif")
+font_weight = 500
+subpixel_positioning = 1
+hinting = 2

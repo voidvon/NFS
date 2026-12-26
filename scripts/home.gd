@@ -34,6 +34,7 @@ var _set_sens_row: HBoxContainer
 var _set_sens_slider: HSlider
 var _set_sens_val: Label
 var _set_fps_btn: Button
+var _set_tod_btn: Button
 var _set_music_btn: Button
 var _set_audio_btn: Button
 
@@ -56,18 +57,30 @@ func _ready() -> void:
 		GameState.apply_mobile_viewport_scale(_viewport)
 
 	_stage = ShowroomStage.new()
-	_stage.default_yaw_deg = -54.0
-	_stage.default_pitch_deg = 8.5
-	_stage.default_distance = 5.25
-	_stage.screen_shift_right = -0.92
+	_stage.default_yaw_deg = -128.0
+	_stage.default_pitch_deg = 13.0
+	_stage.default_distance = 6.3
+	_stage.screen_shift_right = -0.88
 	_stage.auto_rotate = false
 	_stage.subtle_camera_drift = true
 	_viewport.add_child(_stage)
 
 	_bg_container.gui_input.connect(_stage.handle_input)
-	_race_btn.pressed.connect(func() -> void: AudioManager.play_ui_click(); GameState.go_race())
-	_roam_btn.pressed.connect(func() -> void: AudioManager.play_ui_click(); GameState.go_free_roam())
-	_garage_btn.pressed.connect(func() -> void: AudioManager.play_ui_click(); GameState.go_garage())
+	_race_btn.pressed.connect(
+		func() -> void:
+			AudioManager.play_ui_click()
+			GameState.go_race_select()
+	)
+	_roam_btn.pressed.connect(
+		func() -> void:
+			AudioManager.play_ui_click()
+			GameState.go_free_roam()
+	)
+	_garage_btn.pressed.connect(
+		func() -> void:
+			AudioManager.play_ui_click()
+			GameState.go_garage()
+	)
 	_settings_btn.pressed.connect(_toggle_settings_modal)
 
 	_wire_card_hover(_race_btn)
@@ -102,7 +115,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		var k := event as InputEventKey
 		if k.pressed and not k.echo:
 			if k.keycode == KEY_ENTER or k.keycode == KEY_KP_ENTER:
-				GameState.go_race()
+				GameState.go_race_select()
 			elif k.keycode == KEY_G:
 				GameState.go_garage()
 			elif k.keycode == KEY_F:
@@ -197,21 +210,17 @@ func _draw_capsule(ctrl: Control, x: float, y: float, w: float, h: float, col: C
 
 func _format_lobby_car_name(car: Dictionary) -> String:
 	var cid := str(car.get("id", ""))
-	match cid:
-		"AMG_GT_BLACK_SERIES":
-			return "AMG GT Black Series"
-		"BMWM3GTRE46":
-			return "宝马 M3 GTR E46"
-		"BMWM3GTR":
-			return "宝马 M3 GTR"
-		"911GT2":
-			return "保时捷 911 GT2"
-		"911TURBO":
-			return "保时捷 911 Turbo S"
-		"997S":
-			return "保时捷 911 Carrera S"
-		_:
-			return str(car.get("short_name", car.get("name", cid)))
+	const DISPLAY_NAMES := {
+		"AMG_GT_BLACK_SERIES": "AMG GT Black Series",
+		"BMWM3GTRE46": "宝马 M3 GTR E46",
+		"BMWM3GTR": "宝马 M3 GTR",
+		"911GT2": "保时捷 911 GT2",
+		"911TURBO": "保时捷 911 Turbo S",
+		"997S": "保时捷 911 Carrera S",
+	}
+	if DISPLAY_NAMES.has(cid):
+		return str(DISPLAY_NAMES[cid])
+	return str(car.get("short_name", car.get("name", cid)))
 
 
 func _refresh_selected_car() -> void:
@@ -268,8 +277,7 @@ func _load_selected_car_async(car_id: String, short_name: String, accent: Color)
 		func(p: float) -> void:
 			if tok == _car_load_token and is_inside_tree():
 				_set_car_loading_progress(p, "正在加载 3D 车模 · %s" % short_name),
-		func() -> bool:
-			return tok != _car_load_token or not is_inside_tree()
+		func() -> bool: return tok != _car_load_token or not is_inside_tree()
 	)
 	if tok != _car_load_token or not is_inside_tree():
 		return
@@ -296,11 +304,7 @@ func _build_car_loading_indicator() -> void:
 	_car_loading_card.offset_bottom = -44.0
 
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(1.0, 1.0, 1.0, 0.96)
-	sb.set_corner_radius_all(10)
-	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.20)
-	sb.shadow_size = 12
-	sb.shadow_offset = Vector2(0, 4)
+	sb.bg_color = Color(1.0, 1.0, 1.0, 0.985)
 	sb.content_margin_left = 16.0
 	sb.content_margin_right = 16.0
 	sb.content_margin_top = 10.0
@@ -395,10 +399,6 @@ func _build_settings_modal() -> void:
 	card.custom_minimum_size = Vector2(400, 0)
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(1.0, 1.0, 1.0, 0.99)
-	sb.set_corner_radius_all(12)
-	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.34)
-	sb.shadow_size = 24
-	sb.shadow_offset = Vector2(0, 8)
 	sb.content_margin_left = 24.0
 	sb.content_margin_right = 24.0
 	sb.content_margin_top = 20.0
@@ -473,7 +473,9 @@ func _build_settings_modal() -> void:
 	_set_sens_slider.step = 0.05
 	_set_sens_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_set_sens_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_set_sens_slider.value_changed.connect(func(v: float) -> void: GameState.set_tilt_sensitivity(v))
+	_set_sens_slider.value_changed.connect(
+		func(v: float) -> void: GameState.set_tilt_sensitivity(v)
+	)
 	_set_sens_row.add_child(_set_sens_slider)
 
 	_set_sens_val = Label.new()
@@ -505,6 +507,15 @@ func _build_settings_modal() -> void:
 	)
 	opt_row.add_child(_set_fps_btn)
 
+	_set_tod_btn = _make_modal_btn("动态昼夜", false, 36)
+	_set_tod_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_set_tod_btn.pressed.connect(
+		func() -> void:
+			AudioManager.play_ui_click()
+			GameState.cycle_time_of_day()
+	)
+	opt_row.add_child(_set_tod_btn)
+
 	_set_music_btn = _make_modal_btn("音乐: 开", false, 36)
 	_set_music_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_set_music_btn.pressed.connect(
@@ -529,7 +540,7 @@ func _build_settings_modal() -> void:
 	opt_row.add_child(_set_audio_btn)
 
 	var hint := Label.new()
-	hint.text = "快捷键：Enter 赛事 · F 自由模式 · G 车库 · R 复位视角"
+	hint.text = "快捷键：Enter 赛事 · F 自由模式 · G 车库 · N 切换时段(白天/日落/夜间/动态) · R 复位视角"
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.add_theme_font_override("font", BODY_FONT)
 	hint.add_theme_font_size_override("font_size", 11)
@@ -549,6 +560,9 @@ func _refresh_settings_ui() -> void:
 
 	_set_fps_btn.text = "帧率: 开" if GameState.show_fps_overlay else "帧率: 关"
 	_style_modal_btn(_set_fps_btn, GameState.show_fps_overlay)
+
+	_set_tod_btn.text = GameState.get_time_mode_label()
+	_style_modal_btn(_set_tod_btn, GameState.time_of_day != GameState.TIME_MODE_DAY)
 
 	var music_idx := AudioServer.get_bus_index("Music")
 	var music_on := music_idx < 0 or not AudioServer.is_bus_mute(music_idx)

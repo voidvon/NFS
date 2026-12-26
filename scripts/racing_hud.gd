@@ -33,6 +33,7 @@ var lap_current: int = 1
 var lap_total: int = 1
 var countdown_seconds: float = 0.0
 var area_name: String = "环岛干道"
+var time_label: String = ""
 
 var minimap: HudMinimap = null
 
@@ -111,6 +112,12 @@ func configure_mode(p_show_rank: bool, p_show_countdown: bool) -> void:
 	show_countdown = p_show_countdown
 	_layout_children()
 	queue_redraw()
+
+
+func set_time_label(p_time_label: String) -> void:
+	if p_time_label != time_label:
+		time_label = p_time_label
+		queue_redraw()
 
 
 func update_telemetry(
@@ -778,6 +785,18 @@ func _draw_minimap_area_label(s: float) -> void:
 		0.72,
 		Vector2(0.0, 1.8 * s)
 	)
+	if not time_label.is_empty():
+		var sub_sz := maxi(int(roundf(13.0 * s)), 9)
+		var stw := _hud_font.get_string_size(time_label, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_sz).x
+		_draw_shadow_string(
+			_hud_font,
+			Vector2(center_x - stw * 0.5, base_y + 20.0 * s),
+			time_label,
+			sub_sz,
+			Color(0.86, 0.92, 1.0, 0.88),
+			0.65,
+			Vector2(0.0, 1.4 * s)
+		)
 
 
 func _cubic_bezier(p0: Vector2, p1: Vector2, p2: Vector2, p3: Vector2, t: float) -> Vector2:

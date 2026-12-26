@@ -40,6 +40,9 @@ var _materials: Dictionary = {}
 var _road_mats: Dictionary = {}
 var _bldg_mats: Dictionary = {}
 var _bldg_shader: Shader
+var _ocean_mat: ShaderMaterial
+var _twin_towers_root: Node3D
+var _is_night_mode: bool = false
 var _chunk_root: Node3D
 var _home_spawn: Transform3D = Transform3D.IDENTITY
 var _island_poly: PackedVector2Array = PackedVector2Array()
@@ -651,6 +654,26 @@ func _init_materials() -> void:
 		"roof_terracotta_tiles.png", "", Color(1.0, 0.94, 0.90), 0.76, 0.76, 0.03, 0.03, true
 	)
 
+	# Assign per-facade night window emission weights (zero on structural roofs/stone/concrete/stucco)
+	var emit_weights := {
+		"modern_light": 0.95,
+		"modern_glass": 1.05,
+		"modern_03": 0.82,
+		"modern_04": 1.00,
+		"modern_05": 0.95,
+		"modern_06": 1.05,
+		"glass_teal": 0.90,
+		"brick_warm": 0.88,
+	}
+	for k_var in emit_weights.keys():
+		var k: String = str(k_var)
+		var bm := _bldg_mats.get(k) as ShaderMaterial
+		if bm != null:
+			bm.set_shader_parameter("night_window_emit", float(emit_weights[k]))
+	var air_g := _materials.get("airport_glass") as ShaderMaterial
+	if air_g != null:
+		air_g.set_shader_parameter("night_window_emit", 1.50)
+
 
 func _build_ocean() -> void:
 	var sea := MeshInstance3D.new()
@@ -680,6 +703,7 @@ func _build_ocean() -> void:
 	if mask_tex != null:
 		sm.set_shader_parameter("use_ocean_mask", true)
 		sm.set_shader_parameter("ocean_mask", mask_tex)
+	_ocean_mat = sm
 	sea.material_override = sm
 	sea.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(sea)
@@ -1210,7 +1234,7 @@ func _build_shimao_twin_towers(parent: Node3D) -> void:
 		)
 		- 1.0
 	)
-	XiamenTwinTowersBuilder.build_landmark(
+	_twin_towers_root = XiamenTwinTowersBuilder.build_landmark(
 		parent,
 		TWIN_TOWER_A,
 		TWIN_TOWER_B,
@@ -1220,6 +1244,61 @@ func _build_shimao_twin_towers(parent: Node3D) -> void:
 		_materials["white_steel"],
 		_materials["dark_iron"]
 	)
+
+
+func set_night_mode(is_night: bool) -> void:
+	apply_time_of_day(
+		XiamenTimeOfDay.evaluate_time(
+			XiamenTimeOfDay.HOUR_NIGHT if is_night else XiamenTimeOfDay.HOUR_DAY
+		)
+	)
+
+
+func apply_time_of_day(state: Dictionary) -> void:
+	if state.is_empty():
+		return
+	var nf := clampf(float(state.get("night_factor", 0.0)), 0.0, 1.0)
+	var sheen := clampf(float(state.get("road_sheen", nf)), 0.0, 1.0)
+	_is_night_mode = nf >= 0.5
+
+	for bm_var in _bldg_mats.values():
+		var bm := bm_var as ShaderMaterial
+		if bm != null:
+			bm.set_shader_parameter("night_factor", nf)
+	for mm_var in _materials.values():
+		var mm := mm_var as ShaderMaterial
+		if mm != null:
+			mm.set_shader_parameter("night_factor", nf)
+
+	# Asphalt 8 sleek dusk/night-road specular sheen (balanced roughness avoids headlight hotspots)
+	var road_r := lerpf(0.89, 0.50, sheen)
+	var road_s := lerpf(0.28, 0.62, sheen)
+	for rm_var in _road_mats.values():
+		var rm := rm_var as StandardMaterial3D
+		if rm != null:
+			rm.roughness = road_r
+			rm.metallic_specular = road_s
+
+	if _ocean_mat != null:
+		_ocean_mat.set_shader_parameter("shallow_color", state.get("ocean_shallow", Color(0.065, 0.44, 0.48)))
+		_ocean_mat.set_shader_parameter("mid_color", state.get("ocean_mid", Color(0.028, 0.23, 0.42)))
+		_ocean_mat.set_shader_parameter("deep_color", state.get("ocean_deep", Color(0.018, 0.12, 0.28)))
+		_ocean_mat.set_shader_parameter("horizon_color", state.get("ocean_horizon", Color(0.72, 0.86, 0.96)))
+		_ocean_mat.set_shader_parameter("foam_color", state.get("ocean_foam", Color(0.86, 0.94, 0.96)))
+		_ocean_mat.set_shader_parameter("sun_tint", state.get("ocean_sun_tint", Color(1.0, 0.96, 0.88)))
+		_ocean_mat.set_shader_parameter("sun_dir", state.get("sun_dir", XiamenTimeOfDay.DAY_SUN_DIR))
+		_ocean_mat.set_shader_parameter(
+			"sky_lower_horizon", state.get("ocean_sky_lower_horizon", Color(0.485, 0.691, 0.860))
+		)
+		_ocean_mat.set_shader_parameter(
+			"sky_lower_deep", state.get("ocean_sky_lower_deep", Color(0.022, 0.179, 0.420))
+		)
+		_ocean_mat.set_shader_parameter("sss_strength", float(state.get("ocean_sss", 1.0)))
+		_ocean_mat.set_shader_parameter("glint_strength", float(state.get("ocean_glint", 0.58)))
+
+	XiamenTwinTowersBuilder.apply_time_of_day(_twin_towers_root, state)
+	if _sky_atmo != null and is_instance_valid(_sky_atmo):
+		_sky_atmo.apply_time_of_day(state)
 
 
 func _push_double_fin(st: SurfaceTool, a: Vector3, b: Vector3, ext: Vector3, _thick: float) -> void:

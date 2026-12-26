@@ -1,17 +1,60 @@
 shader_type sky;
 
 uniform sampler2D sky_atlas : source_color, filter_linear, repeat_disable;
+uniform sampler2D sky_atlas_b : source_color, filter_linear, repeat_disable;
+uniform float sky_blend : hint_range(0.0, 1.0) = 0.0;
+uniform float sky_yaw_offset_a = 0.0;
+uniform float sky_yaw_offset_b = 0.0;
+uniform float sky_exposure : hint_range(0.2, 2.0) = 1.0;
+
 uniform vec3 sun_dir = vec3(0.55, 0.42, -0.72);
+uniform vec3 sun_color : source_color = vec3(1.0, 0.96, 0.86);
 uniform vec3 horizon_tint : source_color = vec3(0.76, 0.89, 0.98);
 uniform vec3 ocean_bounce : source_color = vec3(0.16, 0.46, 0.68);
+uniform float horizon_blend_strength : hint_range(0.0, 1.0) = 0.42;
 uniform float sun_glow_strength : hint_range(0.0, 4.0) = 1.6;
 
-vec3 sample_panel(float panel_v0, float u_local, float v_local) {
+vec3 sample_panel(sampler2D atlas, float panel_v0, float u_local, float v_local) {
 	float u = clamp(u_local, 0.003, 0.997);
 	float v = panel_v0 + v_local * 0.5;
 	// Explicit LOD 0 avoids atan() / panel-wrap derivative spikes (1px vertical seam line)
 	// and stays 100% safe across Metal 4.0 and WebGL 2 / gl_compatibility sky pipelines.
-	return textureLod(sky_atlas, vec2(u, v), 0.0).rgb;
+	return textureLod(atlas, vec2(u, v), 0.0).rgb;
+}
+
+vec3 sample_sky_2band(sampler2D atlas, float u_in, float v_local) {
+	float u_full = fract(u_in);
+	// Asphalt 8 panoramic skyboxes stack two 180-deg bands vertically:
+	// panel 0: v in [0.0, 0.5], panel 1: v in [0.5, 1.0].
+	// Crossfade across both u_full = 0.5 and u_full = 0.0/1.0 symmetrically so no vertical seam exists.
+	const float HALF_BLEND = 0.06;
+	if (u_full < 0.5) {
+		float u0 = u_full * 2.0;
+		vec3 c0 = sample_panel(atlas, 0.0, u0, v_local);
+		if (u_full > 0.5 - HALF_BLEND) {
+			float t = smoothstep(0.5 - HALF_BLEND, 0.5 + HALF_BLEND, u_full);
+			vec3 c1 = sample_panel(atlas, 0.5, 0.003, v_local);
+			return mix(c0, c1, t);
+		} else if (u_full < HALF_BLEND) {
+			float t = smoothstep(-HALF_BLEND, HALF_BLEND, u_full);
+			vec3 c1 = sample_panel(atlas, 0.5, 0.997, v_local);
+			return mix(c1, c0, t);
+		}
+		return c0;
+	} else {
+		float u1 = (u_full - 0.5) * 2.0;
+		vec3 c1 = sample_panel(atlas, 0.5, u1, v_local);
+		if (u_full < 0.5 + HALF_BLEND) {
+			float t = smoothstep(0.5 - HALF_BLEND, 0.5 + HALF_BLEND, u_full);
+			vec3 c0 = sample_panel(atlas, 0.0, 0.997, v_local);
+			return mix(c0, c1, t);
+		} else if (u_full > 1.0 - HALF_BLEND) {
+			float t = smoothstep(1.0 - HALF_BLEND, 1.0 + HALF_BLEND, u_full);
+			vec3 c0 = sample_panel(atlas, 0.0, 0.003, v_local);
+			return mix(c1, c0, t);
+		}
+		return c1;
+	}
 }
 
 void sky() {
@@ -23,48 +66,20 @@ void sky() {
 	// Slight horizon padding avoids bleeding across the horizontal atlas midpoint.
 	float v_local = mix(0.96, 0.04, pow(elev, 0.72));
 
-	// sky_coastal_chn stacks two 180-deg panoramic sky bands vertically:
-	// panel 0: v in [0.0, 0.5], panel 1: v in [0.5, 1.0].
-	// Crossfade across both u_full = 0.5 and u_full = 0.0/1.0 symmetrically so no vertical seam exists.
-	const float HALF_BLEND = 0.06;
-	vec3 sky_col;
-	if (u_full < 0.5) {
-		float u0 = u_full * 2.0;
-		vec3 c0 = sample_panel(0.0, u0, v_local);
-		if (u_full > 0.5 - HALF_BLEND) {
-			float t = smoothstep(0.5 - HALF_BLEND, 0.5 + HALF_BLEND, u_full);
-			vec3 c1 = sample_panel(0.5, 0.003, v_local);
-			sky_col = mix(c0, c1, t);
-		} else if (u_full < HALF_BLEND) {
-			float t = smoothstep(-HALF_BLEND, HALF_BLEND, u_full);
-			vec3 c1 = sample_panel(0.5, 0.997, v_local);
-			sky_col = mix(c1, c0, t);
-		} else {
-			sky_col = c0;
-		}
-	} else {
-		float u1 = (u_full - 0.5) * 2.0;
-		vec3 c1 = sample_panel(0.5, u1, v_local);
-		if (u_full < 0.5 + HALF_BLEND) {
-			float t = smoothstep(0.5 - HALF_BLEND, 0.5 + HALF_BLEND, u_full);
-			vec3 c0 = sample_panel(0.0, 0.997, v_local);
-			sky_col = mix(c0, c1, t);
-		} else if (u_full > 1.0 - HALF_BLEND) {
-			float t = smoothstep(1.0 - HALF_BLEND, 1.0 + HALF_BLEND, u_full);
-			vec3 c0 = sample_panel(0.0, 0.003, v_local);
-			sky_col = mix(c1, c0, t);
-		} else {
-			sky_col = c1;
-		}
+	vec3 sky_col = sample_sky_2band(sky_atlas, u_full + sky_yaw_offset_a, v_local);
+	if (sky_blend > 0.001) {
+		vec3 sky_b = sample_sky_2band(sky_atlas_b, u_full + sky_yaw_offset_b, v_local);
+		sky_col = mix(sky_col, sky_b, sky_blend);
 	}
+	sky_col *= sky_exposure;
 
-	// Blend bright coastal horizon mist.
+	// Blend coastal horizon mist / golden sunset haze / subtle city night glow.
 	float h_blend = 1.0 - smoothstep(0.0, 0.22, max(dir.y, 0.0));
-	sky_col = mix(sky_col, horizon_tint, h_blend * 0.42);
+	sky_col = mix(sky_col, horizon_tint, h_blend * horizon_blend_strength);
 
-	// Subtle daytime sun disc + corona (restrained since sky_coastal_chn also carries natural sun glow).
+	// Subtle sun/moon disc + atmospheric corona.
 	float sdot = max(dot(dir, normalize(sun_dir)), 0.0);
-	vec3 sun_col = vec3(1.0, 0.96, 0.86) * (pow(sdot, 360.0) * 1.15 + pow(sdot, 24.0) * 0.10 * sun_glow_strength);
+	vec3 sun_col = sun_color * (pow(sdot, 360.0) * 1.15 + pow(sdot, 24.0) * 0.10 * sun_glow_strength);
 	sky_col += sun_col;
 
 	if (dir.y < 0.0) {

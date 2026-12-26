@@ -1,11 +1,13 @@
 extends Node3D
 
-const NUM_AI: int = 3
+const MIN_TOTAL_RACERS: int = 5
+const NUM_AI: int = 5
 const COUNTDOWN_SECONDS: float = 3.2
 const TIME_TRIAL_LIMIT_SECONDS: float = 180.0
 
 var _world: XiamenWorldManager
 var _huandao: HuandaoTrackBuilder
+var _env_bundle: Dictionary = {}
 var _player_car: ArcadeCar
 var _camera: ChaseCamera
 var _pause_overlay: PauseOverlay
@@ -29,6 +31,8 @@ var _physics_delta: float = 0.0167
 var _scene_ready: bool = false
 var _hud_area_accum: float = 1.0
 var _last_area_name: String = "演武大桥"
+var _time_hours: float = XiamenTimeOfDay.HOUR_DAY
+var _tod_update_accum: float = 0.0
 
 @onready var _hud: RacingHud = $HUD/RacingHud
 @onready var _center_banner: Label = $HUD/CenterBanner
@@ -96,7 +100,8 @@ func _ready() -> void:
 	_world.build_world()
 
 	var player_id := GameState.selected_car_id
-	var ai_ids := GameState.get_ai_car_ids(player_id, NUM_AI)
+	var ai_count := maxi(NUM_AI, MIN_TOTAL_RACERS - 1)
+	var ai_ids := GameState.get_ai_car_ids(player_id, ai_count)
 	var all_ids: Array[String] = []
 	for id in ai_ids:
 		all_ids.append(id)
@@ -171,6 +176,10 @@ func _ready() -> void:
 		GameState.mobile_controls_changed.connect(_sync_touch_controls)
 	_sync_touch_controls()
 
+	if not GameState.time_of_day_changed.is_connected(_on_time_mode_changed):
+		GameState.time_of_day_changed.connect(_on_time_mode_changed)
+	_on_time_mode_changed(GameState.time_of_day)
+
 	AudioManager.play_music_mode("drive")
 	if _player_car != null:
 		AudioManager.attach_player_car(_player_car, GameState.selected_car_id)
@@ -197,6 +206,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		_pause_overlay.toggle()
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_V:
 		_toggle_touch_controls()
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_N:
+		GameState.cycle_time_of_day()
 	elif event.is_action_pressed("drive_camera"):
 		_camera.cycle_view()
 	elif event.is_action_pressed("drive_auto_accel") and _player_car != null:
@@ -208,6 +219,13 @@ func _unhandled_input(event: InputEvent) -> void:
 func _process(delta: float) -> void:
 	if not _scene_ready:
 		return
+	if GameState.is_dynamic_time_mode():
+		_time_hours = fposmod(_time_hours + delta * XiamenTimeOfDay.DYNAMIC_HOURS_PER_SEC, 24.0)
+		GameState.dynamic_time_hours = _time_hours
+		_tod_update_accum += delta
+		if _tod_update_accum >= 0.05:
+			_tod_update_accum = 0.0
+			_apply_time_hours(_time_hours)
 	if _player_car != null:
 		_world.update_streaming(_player_car.global_position)
 		if _player_car.global_position.y < -14.0:
@@ -348,20 +366,23 @@ func _drive_ai(r: Dictionary, player_progress: float) -> void:
 
 func _spawn_racers() -> void:
 	var player_id := GameState.selected_car_id
-	var ai_ids := GameState.get_ai_car_ids(player_id, NUM_AI)
+	var ai_count := maxi(NUM_AI, MIN_TOTAL_RACERS - 1)
+	var ai_ids := GameState.get_ai_car_ids(player_id, ai_count)
 	var slots: Array[Dictionary] = [
 		{"back": 8.0, "lane": -3.8},
 		{"back": 14.0, "lane": 3.8},
 		{"back": 20.0, "lane": -3.8},
 		{"back": 26.0, "lane": 3.8},
+		{"back": 32.0, "lane": -3.8},
+		{"back": 38.0, "lane": 3.8},
 	]
 	var all_ids: Array[String] = []
 	for id in ai_ids:
 		all_ids.append(id)
 	all_ids.append(player_id)
 
-	var skills: Array[float] = [0.91, 0.87, 0.84]
-	var lanes: Array[float] = [-3.8, 3.8, -1.2]
+	var skills: Array[float] = [0.92, 0.89, 0.86, 0.83, 0.80]
+	var lanes: Array[float] = [-3.8, 3.8, -1.6, 1.6, -3.2]
 
 	for i in range(all_ids.size()):
 		var cid := all_ids[i]
@@ -436,6 +457,28 @@ func _compute_player_rank() -> int:
 func _exit_tree() -> void:
 	if GameState.mobile_controls_changed.is_connected(_sync_touch_controls):
 		GameState.mobile_controls_changed.disconnect(_sync_touch_controls)
+	if GameState.time_of_day_changed.is_connected(_on_time_mode_changed):
+		GameState.time_of_day_changed.disconnect(_on_time_mode_changed)
+
+
+func _on_time_mode_changed(_mode: String) -> void:
+	_time_hours = GameState.get_active_time_hours()
+	_tod_update_accum = 0.0
+	_apply_time_hours(_time_hours)
+
+
+func _apply_time_hours(hours: float) -> void:
+	var cars: Array = []
+	for r in _racers:
+		var c := r.get("car") as ArcadeCar
+		if c != null:
+			cars.append(c)
+	var state := XiamenTimeOfDay.apply_time_to_scene(_env_bundle, hours, _world, _huandao, cars)
+	if _hud != null:
+		var clk := XiamenTimeOfDay.format_clock(hours)
+		var phase := str(state.get("phase_name", ""))
+		var suffix := " · 动态" if GameState.is_dynamic_time_mode() else ""
+		_hud.set_time_label("%s %s%s" % [clk, phase, suffix])
 
 
 func _toggle_touch_controls() -> void:
@@ -528,44 +571,5 @@ func _format_time(sec: float) -> String:
 
 
 func _setup_environment() -> void:
-	var env := Environment.new()
-	var sky_shader := load("res://shaders/xiamen_sky.gdshader") as Shader
-	var sky_mat := ShaderMaterial.new()
-	sky_mat.shader = sky_shader
-	var sky_tex := load("res://assets/textures/env/sky_coastal_chn.png") as Texture2D
-	if sky_tex != null:
-		sky_mat.set_shader_parameter("sky_atlas", sky_tex)
-	sky_mat.set_shader_parameter("sun_dir", Vector3(0.55, 0.42, -0.72))
-
-	var sky := Sky.new()
-	sky.sky_material = sky_mat
-
-	env.background_mode = Environment.BG_SKY
-	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.95
-	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.04
-	env.glow_enabled = false
-	env.fog_enabled = true
-	env.fog_light_color = Color(0.74, 0.87, 0.96, 1.0)
-	env.fog_density = 0.00058
-	env.fog_sky_affect = 0.18
-
-	var we := WorldEnvironment.new()
-	we.environment = env
-	add_child(we)
-
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-42.0, -38.0, 0.0)
-	sun.light_color = Color(1.0, 0.96, 0.88, 1.0)
-	sun.light_energy = 1.38
-	sun.shadow_enabled = true
-	if OS.has_feature("android") or OS.has_feature("ios"):
-		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-		sun.directional_shadow_max_distance = 75.0
-	else:
-		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-		sun.directional_shadow_max_distance = 150.0
-	add_child(sun)
+	_time_hours = GameState.get_active_time_hours()
+	_env_bundle = XiamenTimeOfDay.create_environment_at_hour(self, _time_hours)

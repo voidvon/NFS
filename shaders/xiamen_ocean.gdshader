@@ -21,6 +21,10 @@ uniform vec3 horizon_color : source_color = vec3(0.72, 0.86, 0.96);
 uniform vec3 foam_color : source_color = vec3(0.86, 0.94, 0.96);
 uniform float foam_strength : hint_range(0.0, 1.5) = 0.72;
 uniform vec3 sun_dir = vec3(0.55, 0.42, -0.72);
+uniform vec3 sky_lower_horizon : source_color = vec3(0.485, 0.691, 0.860);
+uniform vec3 sky_lower_deep : source_color = vec3(0.022, 0.179, 0.420);
+uniform float sss_strength : hint_range(0.0, 2.0) = 1.0;
+uniform float glint_strength : hint_range(0.0, 2.5) = 0.58;
 uniform float ocean_edge_radius = 8400.0;
 uniform bool mobile_low_cost = false;
 
@@ -203,7 +207,7 @@ void fragment() {
 	vec3 sun_n = normalize(sun_dir);
 	float ndv = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
 	float sss = clamp((h - 0.35) * 2.2, 0.0, 1.0) * (0.28 + 0.72 * pow(max(dot(-view_dir, sun_n), 0.0), 3.0));
-	water_col += vec3(0.014, 0.072, 0.062) * sss * (1.0 - dist_far) * (0.35 + 0.65 * shallow_mask);
+	water_col += vec3(0.014, 0.072, 0.062) * sss * sss_strength * (1.0 - dist_far) * (0.35 + 0.65 * shallow_mask);
 
 	// Restrained Schlick Fresnel
 	float fresnel = pow(1.0 - ndv, 4.8);
@@ -213,18 +217,18 @@ void fragment() {
 	// Soft frothy coastal whitewater
 	water_col = mix(water_col, foam_color, shore_foam_band);
 
-	// Crisp sun sparkle
+	// Crisp sun / moonlight sparkle
 	vec3 refl_w = reflect(-view_dir, wn);
 	float sun_spec = pow(max(dot(refl_w, sun_n), 0.0), 190.0);
 	float glint_fade = (1.0 - smoothstep(650.0, 3200.0, cam_dist)) * (1.0 - shore_foam_band * 0.75);
-	water_col += sun_tint * sun_spec * 0.58 * glint_fade;
+	water_col += sun_tint * sun_spec * glint_strength * glint_fade;
 
 	// Seamless ocean-edge dissolve into xiamen_sky.gdshader lower hemisphere
 	float edge_dist = length(world_pos.xz - vec2(300.0, 0.0));
 	float edge_fade = smoothstep(ocean_edge_radius * 0.54, ocean_edge_radius * 0.99, edge_dist);
 	float horiz_mist = smoothstep(0.0, 0.075, 0.075 - view_elev) * smoothstep(1600.0, 4600.0, cam_dist);
 	float sky_dissolve = clamp(max(edge_fade, horiz_mist * 0.72), 0.0, 1.0);
-	vec3 sky_lower = mix(vec3(0.485, 0.691, 0.860), vec3(0.022, 0.179, 0.420), clamp(view_elev * 4.5, 0.0, 1.0));
+	vec3 sky_lower = mix(sky_lower_horizon, sky_lower_deep, clamp(view_elev * 4.5, 0.0, 1.0));
 
 	float rough = mix(0.20, 0.12, fresnel * (1.0 - dist_far));
 	rough = mix(rough, 0.48, dist_far);

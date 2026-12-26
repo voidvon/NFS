@@ -73,9 +73,10 @@ static func build_landmark(
 	trim_mi.mesh = trim_mesh
 	root.add_child(trim_mi)
 
+	var sign_mat := _create_sign_material()
 	sign_st.generate_normals()
 	var sign_mesh := sign_st.commit()
-	sign_mesh.surface_set_material(0, _create_sign_material())
+	sign_mesh.surface_set_material(0, sign_mat)
 	var sign_mi := MeshInstance3D.new()
 	sign_mi.name = "SailTowersCrownSigns"
 	sign_mi.mesh = sign_mesh
@@ -86,8 +87,64 @@ static func build_landmark(
 		root, half_sep, travertine_mat, emall_glass_mat, white_steel_mat, dark_iron_mat
 	)
 
+	root.set_meta("tower_mat", tower_mat)
+	root.set_meta("sign_mat", sign_mat)
+	root.set_meta("emall_glass_mat", emall_glass_mat)
+	root.set_meta("travertine_mat", travertine_mat)
+
 	parent.add_child(root)
 	return root
+
+
+static func apply_night_mode(root: Node3D, is_night: bool) -> void:
+	apply_time_of_day(
+		root,
+		XiamenTimeOfDay.evaluate_time(
+			XiamenTimeOfDay.HOUR_NIGHT if is_night else XiamenTimeOfDay.HOUR_DAY
+		)
+	)
+
+
+static func apply_time_of_day(root: Node3D, state: Dictionary) -> void:
+	if root == null or not is_instance_valid(root) or state.is_empty():
+		return
+	var nf := clampf(float(state.get("night_factor", 0.0)), 0.0, 1.0)
+	var tower_mat := root.get_meta("tower_mat", null) as ShaderMaterial
+	if tower_mat != null:
+		tower_mat.set_shader_parameter("night_factor", nf)
+		tower_mat.set_shader_parameter("interior_emit_strength", float(state.get("twin_emit", 0.85)))
+		tower_mat.set_shader_parameter("reflection_strength", float(state.get("twin_refl", 0.58)))
+		tower_mat.set_shader_parameter("sun_dir_world", state.get("twin_sun_dir", Vector3(0.42, 0.62, 0.66)))
+		tower_mat.set_shader_parameter(
+			"sky_zenith_color", state.get("twin_sky_zenith", Color(0.11, 0.30, 0.52))
+		)
+		tower_mat.set_shader_parameter(
+			"sky_horizon_color", state.get("twin_sky_horizon", Color(0.68, 0.78, 0.86))
+		)
+		tower_mat.set_shader_parameter(
+			"sea_reflect_color", state.get("twin_sea_refl", Color(0.06, 0.17, 0.25))
+		)
+		tower_mat.set_shader_parameter(
+			"sun_glint_color", state.get("twin_sun_glint", Color(1.0, 0.90, 0.72))
+		)
+
+	var sign_mat := root.get_meta("sign_mat", null) as StandardMaterial3D
+	if sign_mat != null:
+		sign_mat.albedo_color = state.get("twin_sign_color", Color(1.0, 1.0, 1.0, 1.0)) as Color
+
+	var emall_glass_mat := root.get_meta("emall_glass_mat", null) as StandardMaterial3D
+	if emall_glass_mat != null:
+		emall_glass_mat.emission_energy_multiplier = float(state.get("twin_emall_emit", 0.22))
+
+	var trav_mat := root.get_meta("travertine_mat", null) as StandardMaterial3D
+	if trav_mat != null:
+		var trav_e := float(state.get("twin_trav_emit", 0.0))
+		trav_mat.emission_enabled = trav_e > 0.01
+		if trav_e > 0.01:
+			trav_mat.emission = Color(0.95, 0.78, 0.52, 1.0)
+			trav_mat.emission_energy_multiplier = trav_e
+		else:
+			trav_mat.emission_energy_multiplier = 0.0
 
 
 static func _create_tower_material() -> ShaderMaterial:

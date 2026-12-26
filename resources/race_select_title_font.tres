@@ -1,0 +1,19 @@
+[gd_resource type="FontVariation" load_steps=5 format=3]
+
+[ext_resource type="FontFile" path="res://assets/fonts/YouSheBiaoTiHei-Subset.ttf" id="1_cn"]
+[ext_resource type="FontFile" path="res://assets/fonts/ChakraPetch-BoldItalic.ttf" id="2_en"]
+
+[sub_resource type="SystemFont" id="SystemFont_title_base"]
+font_names = PackedStringArray("PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Sans-Serif")
+font_weight = 800
+subpixel_positioning = 1
+
+[sub_resource type="FontVariation" id="FontVariation_title_slanted"]
+base_font = SubResource("SystemFont_title_base")
+variation_embolden = 0.22
+variation_transform = Transform2D(1, 0, -0.22, 0.88, 0, 0)
+
+[resource]
+base_font = ExtResource("1_cn")
+fallbacks = [ExtResource("2_en"), SubResource("FontVariation_title_slanted")]
+spacing_glyph = 2

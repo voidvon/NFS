@@ -205,6 +205,12 @@ var _brake_state_initialized: bool = false
 var _wheel_rigs: Array[Dictionary] = []
 var _nitro_flames: Array[MeshInstance3D] = []
 var _headlights: Array[SpotLight3D] = []
+var _night_fx_root: Node3D
+var _night_beam_mat: StandardMaterial3D
+var _night_front_flare_mat: StandardMaterial3D
+var _night_rear_flare_mat: StandardMaterial3D
+var _is_night_mode: bool = false
+var _lights_factor: float = 0.0
 var _skid_marks: SkidMarkTrail
 var _accent_color: Color = Color(0.96, 0.45, 0.14, 1.0)
 
@@ -375,6 +381,12 @@ func _setup_car() -> void:
 	_wheel_rigs.clear()
 	_nitro_flames.clear()
 	_headlights.clear()
+	_night_fx_root = null
+	_night_beam_mat = null
+	_night_front_flare_mat = null
+	_night_rear_flare_mat = null
+	_is_night_mode = GameState.is_night_mode()
+	_lights_factor = 1.0 if _is_night_mode else 0.0
 
 	var meta := GameState.get_car_by_id(car_id)
 	_accent_color = meta.get("accent", Color(0.96, 0.45, 0.14, 1.0)) as Color
@@ -552,13 +564,15 @@ func _add_lights_and_fx(bsize: Vector3) -> void:
 			var spot := SpotLight3D.new()
 			spot.position = Vector3(sx * half_w, 0.68, front_z)
 			spot.rotation_degrees = Vector3(-9.0, 0.0, 0.0)
-			spot.light_color = Color(0.95, 0.97, 1.0, 1.0)
-			spot.light_energy = 2.4
-			spot.spot_range = 30.0
-			spot.spot_angle = 28.0
-			spot.spot_attenuation = 0.85
+			spot.light_color = Color(0.92, 0.96, 1.0, 1.0)
+			spot.light_energy = 3.8 if _is_night_mode else 1.8
+			spot.spot_range = 70.0 if _is_night_mode else 28.0
+			spot.spot_angle = 40.0 if _is_night_mode else 28.0
+			spot.spot_attenuation = 0.78 if _is_night_mode else 0.85
 			_visual_pivot.add_child(spot)
 			_headlights.append(spot)
+
+	_build_night_light_fx(bsize, half_w, front_z, rear_z)
 
 	_collect_brake_lights(_car_visual)
 	_apply_brake_lights(false)
@@ -584,6 +598,130 @@ func _add_lights_and_fx(bsize: Vector3) -> void:
 		flame.visible = false
 		_visual_pivot.add_child(flame)
 		_nitro_flames.append(flame)
+
+
+func _build_night_light_fx(
+	bsize: Vector3, half_w: float, front_z: float, rear_z: float
+) -> void:
+	# Asphalt 8-style additive ground headlight cone + front/rear lens flares (Desktop/Mobile/WebGL2)
+	_night_fx_root = Node3D.new()
+	_night_fx_root.name = "NightLightFX"
+	_night_fx_root.visible = _is_night_mode
+
+	var beam_tex: Texture2D = null
+	var beam_path := "res://assets/textures/env/fx_headlight_beam.png"
+	if ResourceLoader.exists(beam_path):
+		beam_tex = load(beam_path) as Texture2D
+	if beam_tex != null:
+		var bmat := StandardMaterial3D.new()
+		bmat.albedo_texture = beam_tex
+		bmat.albedo_color = (
+			Color(0.38, 0.46, 0.60, 1.0) if is_player else Color(0.30, 0.36, 0.48, 1.0)
+		)
+		bmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		bmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		bmat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		bmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_night_beam_mat = bmat
+
+		var beam_len := 28.0 if is_player else 18.0
+		var beam_w := 11.5 if is_player else 7.8
+		var qm := QuadMesh.new()
+		qm.size = Vector2(beam_w, beam_len)
+		qm.material = bmat
+		var bmi := MeshInstance3D.new()
+		bmi.name = "HeadlightGroundBeam"
+		bmi.mesh = qm
+		bmi.rotation.x = -PI * 0.5
+		bmi.position = Vector3(0.0, 0.085, front_z - beam_len * 0.5 + 0.35)
+		bmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_night_fx_root.add_child(bmi)
+
+	var flare_tex: Texture2D = null
+	var flare_path := "res://assets/textures/env/fx_night_flare.png"
+	if ResourceLoader.exists(flare_path):
+		flare_tex = load(flare_path) as Texture2D
+	if flare_tex != null:
+		var fmat := StandardMaterial3D.new()
+		fmat.albedo_texture = flare_tex
+		fmat.albedo_color = Color(1.45, 1.62, 1.95, 1.0)
+		fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		fmat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		fmat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		fmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_night_front_flare_mat = fmat
+
+		var fqm := QuadMesh.new()
+		fqm.size = Vector2(1.55, 0.68)
+		fqm.material = fmat
+
+		var rmat := StandardMaterial3D.new()
+		rmat.albedo_texture = flare_tex
+		rmat.albedo_color = Color(1.35, 0.16, 0.09, 1.0)
+		rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		rmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		rmat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		rmat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		rmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_night_rear_flare_mat = rmat
+
+		var rqm := QuadMesh.new()
+		rqm.size = Vector2(1.15, 0.48)
+		rqm.material = rmat
+
+		var hl_y := clampf(bsize.y * 0.46, 0.54, 0.72)
+		var tl_y := clampf(bsize.y * 0.52, 0.60, 0.80)
+		for sx in [-1.0, 1.0]:
+			var hf := MeshInstance3D.new()
+			hf.mesh = fqm
+			hf.position = Vector3(sx * half_w * 1.18, hl_y, front_z - 0.06)
+			hf.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_night_fx_root.add_child(hf)
+
+			var rf := MeshInstance3D.new()
+			rf.mesh = rqm
+			rf.position = Vector3(sx * half_w * 1.16, tl_y, rear_z + 0.08)
+			rf.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_night_fx_root.add_child(rf)
+
+	_visual_pivot.add_child(_night_fx_root)
+
+
+func set_night_mode(is_night: bool) -> void:
+	apply_time_of_day(
+		XiamenTimeOfDay.evaluate_time(
+			XiamenTimeOfDay.HOUR_NIGHT if is_night else XiamenTimeOfDay.HOUR_DAY
+		)
+	)
+
+
+func apply_time_of_day(state: Dictionary) -> void:
+	if state.is_empty():
+		return
+	var lf := clampf(float(state.get("lights_factor", 0.0)), 0.0, 1.0)
+	_lights_factor = lf
+	_is_night_mode = lf >= 0.35
+	var show_fx := lf > 0.03
+
+	if _night_fx_root != null and is_instance_valid(_night_fx_root):
+		_night_fx_root.visible = show_fx
+	if _night_beam_mat != null:
+		var base_b := Color(0.38, 0.46, 0.60, 1.0) if is_player else Color(0.30, 0.36, 0.48, 1.0)
+		_night_beam_mat.albedo_color = Color(base_b.r * lf, base_b.g * lf, base_b.b * lf, 1.0)
+	if _night_front_flare_mat != null:
+		_night_front_flare_mat.albedo_color = Color(1.45 * lf, 1.62 * lf, 1.95 * lf, 1.0)
+	if _night_rear_flare_mat != null:
+		_night_rear_flare_mat.albedo_color = Color(1.35 * lf, 0.16 * lf, 0.09 * lf, 1.0)
+
+	for spot in _headlights:
+		if spot != null and is_instance_valid(spot):
+			spot.light_energy = lerpf(1.8, 3.8, lf)
+			spot.spot_range = lerpf(28.0, 70.0, lf)
+			spot.spot_angle = lerpf(28.0, 40.0, lf)
+			spot.spot_attenuation = lerpf(0.85, 0.78, lf)
+	_brake_state_initialized = false
+	_apply_brake_lights(_brake_active_state)
 
 
 ## Evaluates NFS17 EngineInfo AccelerationCurveDataArray (`0xe67f0`): dSpeed/dTime in km/h/s.
@@ -1544,17 +1682,21 @@ func _apply_brake_lights(braking: bool) -> void:
 			if braking:
 				mat.albedo_color = Color(1.0, 0.88, 0.86, 1.0)
 				mat.emission = Color(1.0, 0.22, 0.14, 1.0)
-				mat.emission_energy_multiplier = 3.0
+				mat.emission_energy_multiplier = 4.2 if _is_night_mode else 3.0
 			else:
-				mat.albedo_color = Color(0.62, 0.20, 0.18, 0.55)
-				mat.emission = Color(0.85, 0.12, 0.08, 1.0)
-				mat.emission_energy_multiplier = 0.50
+				mat.albedo_color = Color(0.75, 0.22, 0.18, 0.72) if _is_night_mode else Color(0.62, 0.20, 0.18, 0.55)
+				mat.emission = Color(0.95, 0.14, 0.08, 1.0)
+				mat.emission_energy_multiplier = 1.35 if _is_night_mode else 0.50
 		elif kind == "lens_emissive":
 			mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
 			if braking:
 				mat.emission_enabled = true
 				mat.emission = Color(1.0, 0.16, 0.06, 1.0)
-				mat.emission_energy_multiplier = 4.0
+				mat.emission_energy_multiplier = 4.8 if _is_night_mode else 4.0
+			elif _is_night_mode:
+				mat.emission_enabled = true
+				mat.emission = Color(0.95, 0.12, 0.06, 1.0)
+				mat.emission_energy_multiplier = 0.95
 			else:
 				mat.emission_enabled = false
 				mat.emission_energy_multiplier = 0.0

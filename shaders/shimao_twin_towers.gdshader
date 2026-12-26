@@ -15,7 +15,8 @@ uniform vec3 sky_horizon_color : source_color = vec3(0.68, 0.78, 0.86);
 uniform vec3 sea_reflect_color : source_color = vec3(0.06, 0.17, 0.25);
 uniform vec3 sun_glint_color : source_color = vec3(1.0, 0.90, 0.72);
 uniform float reflection_strength : hint_range(0.0, 1.0) = 0.58;
-uniform float interior_emit_strength : hint_range(0.0, 2.0) = 0.85;
+uniform float interior_emit_strength : hint_range(0.0, 4.0) = 0.85;
+uniform float night_factor : hint_range(0.0, 1.0) = 0.0;
 
 varying vec3 v_world_pos;
 varying vec3 v_world_normal;
@@ -55,7 +56,8 @@ vec3 sample_coastal_env(vec3 refl_dir) {
 		vec2 sky_uv = refl_dir.xz / (ry + 0.28) * 1.45;
 		float cl = value_noise(sky_uv) * 0.65 + value_noise(sky_uv * 2.3 + vec2(3.1, 1.7)) * 0.35;
 		float cloud_mask = smoothstep(0.54, 0.80, cl) * smoothstep(0.02, 0.22, ry);
-		env_col = mix(env_col, vec3(0.92, 0.94, 0.97), cloud_mask * 0.42);
+		vec3 cloud_col = mix(vec3(0.92, 0.94, 0.97), vec3(0.18, 0.25, 0.36), night_factor);
+		env_col = mix(env_col, cloud_col, cloud_mask * mix(0.42, 0.22, night_factor));
 	}
 
 	// Crisp coastal sun specular highlight sweeping along the curved sail belly
@@ -112,8 +114,19 @@ void fragment() {
 	METALLIC = mix(0.45, 0.24, glass_mask);
 	SPECULAR = mix(0.52, 0.92, glass_mask);
 
-	// Subtle warm/cool interior room glow + slight luminous sky depth inside the open crown
+	// Subtle warm/cool interior room glow + open crown illumination + Xiamen night facade accent
 	vec3 win_emit = base_tex * emit_mask * interior_emit_strength;
-	vec3 crown_emit = env_refl * vec3(0.30, 0.44, 0.56) * crown_mask * glass_mask * 0.24;
-	EMISSION = win_emit + crown_emit;
+	vec3 crown_emit = env_refl * vec3(0.30, 0.44, 0.56) * crown_mask * glass_mask * mix(0.24, 0.14, night_factor);
+	// Iconic Xiamen Twin Towers night architectural shimmer (restrained sapphire-cyan & gold crown rim)
+	vec3 night_accent = vec3(0.0);
+	if (night_factor > 0.005) {
+		float wave = 0.5 + 0.5 * sin(t * 14.0 - TIME * 1.15 + v_world_pos.z * 0.02);
+		float band = smoothstep(0.12, 0.86, t) * (1.0 - crown_mask);
+		vec3 led_col = mix(vec3(0.10, 0.42, 0.86), vec3(0.18, 0.68, 0.96), wave);
+		// Fine vertical LED curtain-wall rib shimmer + luminous steel lattice crown edge
+		night_accent += led_col * (1.0 - glass_mask) * band * 0.22;
+		night_accent += vec3(0.14, 0.46, 0.88) * crown_mask * (1.0 - glass_mask) * 0.42;
+		night_accent *= night_factor;
+	}
+	EMISSION = win_emit + crown_emit + night_accent;
 }

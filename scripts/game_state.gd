@@ -9,13 +9,142 @@ const CONTROL_MODE_TILT: String = "tilt"
 const CONTROL_MODE_BUTTONS: String = "buttons"
 const RACE_MODE_SPRINT: String = "sprint"
 const RACE_MODE_TIME_TRIAL: String = "time_trial"
+const TIME_MODE_DAY: String = "day"
+const TIME_MODE_SUNSET: String = "sunset"
+const TIME_MODE_NIGHT: String = "night"
+const TIME_MODE_DYNAMIC: String = "dynamic"
+const TIME_MODE_ORDER: Array[String] = [
+	TIME_MODE_DYNAMIC,
+	TIME_MODE_DAY,
+	TIME_MODE_SUNSET,
+	TIME_MODE_NIGHT,
+]
 
 signal mobile_controls_changed
+signal time_of_day_changed(mode: String)
 
 const SCENE_HOME: String = "res://scenes/home.tscn"
 const SCENE_GARAGE: String = "res://scenes/garage.tscn"
+const SCENE_RACE_SELECT: String = "res://scenes/race_select.tscn"
 const SCENE_RACE: String = "res://scenes/race.tscn"
 const SCENE_FREE_ROAM: String = "res://scenes/free_roam.tscn"
+
+const MIN_RACE_VEHICLES: int = 5
+
+const RACE_STAGES: Array[Dictionary] = [
+	{
+		"id": "stage_01",
+		"index_str": "01",
+		"series": "鹭岛环岛赛事",
+		"card_title": "环岛初试",
+		"hero_title": "环岛极速赛",
+		"subtitle_en": "ISLAND CIRCUIT · STAGE 01",
+		"location": "海滨环岛路",
+		"length_km": 4.2,
+		"difficulty": 2,
+		"target_rank": 3,
+		"bg_texture": "",
+		"thumb_texture": "",
+	},
+	{
+		"id": "stage_02",
+		"index_str": "02",
+		"series": "鹭岛环岛赛事",
+		"card_title": "渔港弯道",
+		"hero_title": "渔港弯道赛",
+		"subtitle_en": "HARBOR BENDS · STAGE 02",
+		"location": "沙坡尾渔港路",
+		"length_km": 4.8,
+		"difficulty": 2,
+		"target_rank": 3,
+		"bg_texture": "",
+		"thumb_texture": "",
+	},
+	{
+		"id": "stage_03",
+		"index_str": "03",
+		"series": "鹭岛环岛赛事",
+		"card_title": "跨海大桥",
+		"hero_title": "跨海极速冲刺",
+		"subtitle_en": "YANWU BRIDGE · STAGE 03",
+		"location": "演武跨海大桥",
+		"length_km": 5.4,
+		"difficulty": 3,
+		"target_rank": 3,
+		"bg_texture": "",
+		"thumb_texture": "",
+	},
+	{
+		"id": "stage_04",
+		"index_str": "04",
+		"series": "鹭岛环岛赛事",
+		"card_title": "日落岬角",
+		"hero_title": "日落岬角赛",
+		"subtitle_en": "SUNSET CAPE · STAGE 04",
+		"location": "白城日落湾道",
+		"length_km": 5.9,
+		"difficulty": 3,
+		"target_rank": 2,
+		"bg_texture": "",
+		"thumb_texture": "",
+	},
+	{
+		"id": "stage_05",
+		"index_str": "05",
+		"series": "鹭岛环岛赛事",
+		"card_title": "峭壁盲弯",
+		"hero_title": "峭壁盲弯挑战",
+		"subtitle_en": "CLIFF BLIND TURNS · STAGE 05",
+		"location": "环岛山海弯道",
+		"length_km": 6.3,
+		"difficulty": 4,
+		"target_rank": 2,
+		"bg_texture": "",
+		"thumb_texture": "",
+	},
+	{
+		"id": "stage_06",
+		"index_str": "06",
+		"series": "鹭岛环岛赛事",
+		"card_title": "滨海夜巡",
+		"hero_title": "滨海午夜巡航",
+		"subtitle_en": "MIDNIGHT COAST · STAGE 06",
+		"location": "椰风寨滨海道",
+		"length_km": 6.8,
+		"difficulty": 4,
+		"target_rank": 2,
+		"bg_texture": "",
+		"thumb_texture": "",
+	},
+	{
+		"id": "stage_07",
+		"index_str": "07",
+		"series": "鹭岛环岛赛事",
+		"card_title": "峰顶竞逐",
+		"hero_title": "峰顶隧道竞逐",
+		"subtitle_en": "SUMMIT TUNNELS · STAGE 07",
+		"location": "磨心山隧道群",
+		"length_km": 7.5,
+		"difficulty": 5,
+		"target_rank": 1,
+		"bg_texture": "",
+		"thumb_texture": "",
+	},
+	{
+		"id": "stage_08",
+		"index_str": "08",
+		"series": "鹭岛环岛赛事",
+		"card_title": "终极对决",
+		"hero_title": "鹭岛终极对决",
+		"subtitle_en": "LUDAO FINALE · STAGE 08",
+		"location": "环岛干道全线",
+		"length_km": 8.6,
+		"difficulty": 5,
+		"target_rank": 1,
+		"bg_texture": "",
+		"thumb_texture": "",
+	},
+]
 
 const CAR_ORDER: Array[String] = [
 	"AMG_GT_BLACK_SERIES",
@@ -115,6 +244,10 @@ const CAR_META: Dictionary = {
 
 var selected_car_id: String = DEFAULT_CAR_ID
 var current_race_mode: String = RACE_MODE_SPRINT
+var selected_race_stage_index: int = 0
+var unlocked_race_stage_count: int = 1
+var time_of_day: String = TIME_MODE_DYNAMIC
+var dynamic_time_hours: float = 16.0  # Starts in golden afternoon -> flows smoothly into sunset & night
 var mobile_control_mode: String = CONTROL_MODE_BUTTONS
 var tilt_sensitivity: float = 1.0
 var tilt_zero_offset_deg: float = 0.0
@@ -266,16 +399,16 @@ func _update_fps_overlay_dock() -> void:
 		_fps_panel.offset_top = -64.0
 		_fps_panel.offset_bottom = -16.0
 	else:
-		# Home / Garage: sit cleanly at Top-Right clear of all menus.
-		_fps_panel.anchor_left = 1.0
-		_fps_panel.anchor_right = 1.0
+		# Home / Garage: sit cleanly at Top-Center so it never overlaps the Top-Right gear button or spec card.
+		_fps_panel.anchor_left = 0.5
+		_fps_panel.anchor_right = 0.5
 		_fps_panel.anchor_top = 0.0
 		_fps_panel.anchor_bottom = 0.0
-		_fps_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-		_fps_panel.offset_left = -204.0
-		_fps_panel.offset_right = -24.0
-		_fps_panel.offset_top = 18.0
-		_fps_panel.offset_bottom = 66.0
+		_fps_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+		_fps_panel.offset_left = -96.0
+		_fps_panel.offset_right = 96.0
+		_fps_panel.offset_top = 14.0
+		_fps_panel.offset_bottom = 60.0
 
 
 func is_mobile_platform() -> bool:
@@ -316,6 +449,72 @@ func set_tilt_zero_offset_deg(deg_val: float) -> void:
 	mobile_controls_changed.emit()
 
 
+func _normalize_time_mode(mode: String) -> String:
+	if mode in TIME_MODE_ORDER:
+		return mode
+	return TIME_MODE_DYNAMIC
+
+
+func is_night_mode() -> bool:
+	if time_of_day == TIME_MODE_NIGHT:
+		return true
+	if time_of_day == TIME_MODE_DYNAMIC:
+		var h := fposmod(dynamic_time_hours, 24.0)
+		return h < 5.4 or h >= 18.8
+	return false
+
+
+func is_dynamic_time_mode() -> bool:
+	return time_of_day == TIME_MODE_DYNAMIC
+
+
+func get_active_time_hours() -> float:
+	match time_of_day:
+		TIME_MODE_DAY:
+			return XiamenTimeOfDay.HOUR_DAY
+		TIME_MODE_SUNSET:
+			return XiamenTimeOfDay.HOUR_SUNSET
+		TIME_MODE_NIGHT:
+			return XiamenTimeOfDay.HOUR_NIGHT
+		_:
+			return dynamic_time_hours
+
+
+func get_time_mode_label(mode: String = "") -> String:
+	var m := time_of_day if mode.is_empty() else mode
+	match m:
+		TIME_MODE_DAY:
+			return "晴朗白天"
+		TIME_MODE_SUNSET:
+			return "滨海日落"
+		TIME_MODE_NIGHT:
+			return "午夜霓虹"
+		_:
+			return "动态昼夜"
+
+
+func set_time_of_day(mode: String) -> void:
+	var norm := _normalize_time_mode(mode)
+	if time_of_day == norm:
+		return
+	time_of_day = norm
+	_save_user_settings()
+	time_of_day_changed.emit(time_of_day)
+	mobile_controls_changed.emit()
+
+
+func cycle_time_of_day() -> String:
+	var idx := TIME_MODE_ORDER.find(time_of_day)
+	var next_mode := TIME_MODE_ORDER[(idx + 1) % TIME_MODE_ORDER.size()]
+	set_time_of_day(next_mode)
+	return time_of_day
+
+
+func toggle_time_of_day() -> bool:
+	cycle_time_of_day()
+	return is_night_mode()
+
+
 func _load_user_settings() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load(SETTINGS_PATH) != OK:
@@ -326,6 +525,8 @@ func _load_user_settings() -> void:
 	tilt_sensitivity = clampf(float(cfg.get_value("controls", "tilt_sensitivity", 1.0)), 0.5, 1.6)
 	tilt_zero_offset_deg = clampf(float(cfg.get_value("controls", "tilt_zero_offset_deg", 0.0)), -25.0, 25.0)
 	show_fps_overlay = bool(cfg.get_value("display", "show_fps_overlay", false))
+	var loaded_tod := str(cfg.get_value("display", "time_of_day", TIME_MODE_DYNAMIC))
+	time_of_day = _normalize_time_mode(loaded_tod)
 
 
 func _save_user_settings() -> void:
@@ -335,6 +536,7 @@ func _save_user_settings() -> void:
 	cfg.set_value("controls", "tilt_sensitivity", tilt_sensitivity)
 	cfg.set_value("controls", "tilt_zero_offset_deg", tilt_zero_offset_deg)
 	cfg.set_value("display", "show_fps_overlay", show_fps_overlay)
+	cfg.set_value("display", "time_of_day", time_of_day)
 	cfg.save(SETTINGS_PATH)
 
 
@@ -526,10 +728,33 @@ func get_ai_car_ids(exclude_id: String, count: int) -> Array[String]:
 		var cid := str(car["id"])
 		if cid != exclude_id:
 			pool.append(cid)
+	if pool.is_empty() and not _cars.is_empty():
+		pool.append(str(_cars[0]["id"]))
 	var result: Array[String] = []
-	for i in range(mini(count, pool.size())):
-		result.append(pool[i])
+	if pool.is_empty():
+		return result
+	for i in range(count):
+		result.append(pool[i % pool.size()])
 	return result
+
+
+func get_race_stages() -> Array[Dictionary]:
+	return RACE_STAGES
+
+
+func is_race_stage_unlocked(idx: int) -> bool:
+	return idx >= 0 and idx < unlocked_race_stage_count
+
+
+func select_race_stage(idx: int) -> void:
+	selected_race_stage_index = clampi(idx, 0, maxi(RACE_STAGES.size() - 1, 0))
+
+
+func get_selected_race_stage() -> Dictionary:
+	if RACE_STAGES.is_empty():
+		return {}
+	var idx := clampi(selected_race_stage_index, 0, RACE_STAGES.size() - 1)
+	return RACE_STAGES[idx]
 
 
 ## Returns a Node3D whose child car model faces Godot forward (-Z),
@@ -715,6 +940,15 @@ func go_garage() -> void:
 		SCENE_GARAGE,
 		"进入车库",
 		"提示：点击下方卡片或按左右方向键切换车辆，3D 模型按需异步加载",
+		false
+	)
+
+
+func go_race_select() -> void:
+	_navigate_async(
+		SCENE_RACE_SELECT,
+		"鹭岛环岛赛事",
+		"提示：选择关卡后点击「进入比赛」出发 · 按左右方向键切换关卡",
 		false
 	)
 

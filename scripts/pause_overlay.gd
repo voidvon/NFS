@@ -18,6 +18,7 @@ var _sens_slider: HSlider
 var _sens_val_label: Label
 var _calib_btn: Button
 var _fps_toggle_btn: Button
+var _tod_toggle_btn: Button
 var _mode_desc_label: Label
 
 
@@ -134,6 +135,16 @@ func _build_ui() -> void:
 	ctrl_hdr.add_theme_font_size_override("font_size", 13)
 	ctrl_hdr.add_theme_color_override("font_color", Color(0.76, 0.88, 1.0, 0.95))
 	ctrl_hdr_row.add_child(ctrl_hdr)
+
+	_tod_toggle_btn = _make_btn("动态昼夜", Color(0.16, 0.28, 0.46, 1.0), 26)
+	_tod_toggle_btn.custom_minimum_size = Vector2(92, 26)
+	_tod_toggle_btn.add_theme_font_size_override("font_size", 11)
+	_tod_toggle_btn.pressed.connect(
+		func() -> void:
+			AudioManager.play_ui_click()
+			GameState.cycle_time_of_day()
+	)
+	ctrl_hdr_row.add_child(_tod_toggle_btn)
 
 	_fps_toggle_btn = _make_btn("帧率: 开", Color(0.14, 0.28, 0.22, 1.0), 26)
 	_fps_toggle_btn.custom_minimum_size = Vector2(82, 26)
@@ -260,6 +271,17 @@ func _refresh_control_settings_ui() -> void:
 		_sens_val_label.text = "%d%%" % int(roundf(GameState.tilt_sensitivity * 100.0))
 	if _calib_btn != null:
 		_calib_btn.text = "校准水平"
+	if _tod_toggle_btn != null:
+		_tod_toggle_btn.text = GameState.get_time_mode_label()
+		var tod_bg := Color(0.20, 0.46, 0.70, 1.0)
+		match GameState.time_of_day:
+			GameState.TIME_MODE_SUNSET:
+				tod_bg = Color(0.76, 0.38, 0.16, 1.0)
+			GameState.TIME_MODE_NIGHT:
+				tod_bg = Color(0.22, 0.30, 0.62, 1.0)
+			GameState.TIME_MODE_DYNAMIC:
+				tod_bg = Color(0.14, 0.48, 0.44, 1.0)
+		_apply_btn_color(_tod_toggle_btn, tod_bg)
 	if _fps_toggle_btn != null:
 		_fps_toggle_btn.text = "帧率: 开" if GameState.show_fps_overlay else "帧率: 关"
 		_apply_btn_color(
