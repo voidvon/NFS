@@ -32,6 +32,7 @@ var finish_sample_idx: int = 0
 var start_gantry_title: String = "起点 · 演武大桥（双子塔）"
 var finish_gantry_title: String = "终点 · 软件园二期"
 var stage_meta: Dictionary = {}
+var stage_edges: Dictionary = {}  # Canonical direction, independent of race start and reversal.
 var is_stage_track: bool = false
 var _stage_chevrons: Array = []
 
@@ -175,6 +176,7 @@ func _emit_prop_multimesh(
 func build_track() -> void:
 	is_stage_track = false
 	stage_meta = {}
+	stage_edges.clear()
 	_stage_chevrons.clear()
 	start_sample_idx = START_SAMPLE_IDX
 	start_gantry_title = "起点 · 演武大桥（双子塔）"
@@ -423,6 +425,12 @@ func _load_stage_data(stage_id: String) -> bool:
 			break
 
 	stage_meta = chosen
+	stage_edges.clear()
+	for edge in parsed.get("shared_edges", []):
+		for leg in chosen.get("edges", []):
+			if edge["id"] == leg["id"]:
+				stage_edges[edge["id"]] = edge
+				break
 	road_half_width = float(chosen.get("width_m", 13.0)) * 0.5
 	start_sample_idx = int(chosen.get("start_idx", 12))
 	finish_sample_idx = int(chosen.get("finish_idx", 0))
@@ -1638,6 +1646,8 @@ func _build_night_streetlamp_fx(
 		flare_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		flare_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 		flare_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		# Fog adds a non-black rectangle to the additive billboard at sunset.
+		flare_mat.disable_fog = is_stage_track
 		flare_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 		flare_mat.no_depth_test = false
 		flare_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
@@ -1667,6 +1677,7 @@ func _build_night_streetlamp_fx(
 		pool_mat.albedo_color = Color(0.46, 0.31, 0.14, 1.0)
 		pool_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		pool_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		pool_mat.disable_fog = is_stage_track
 		pool_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 		pool_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		_night_pool_mat = pool_mat

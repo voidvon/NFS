@@ -59,7 +59,9 @@ static func _walk_and_enhance(node: Node, paint_shader: Shader, is_studio: bool)
 				var is_paint := (
 					mname == "carpaint" or mname.begins_with("carpaint_") or mname.contains("skin1")
 				)
-				var is_carbon_livery := mname == "wing_carbon_livery"
+				var is_carbon_livery := (
+					mname == "wing_carbon_livery" or mname.contains("carbonfiber")
+				)
 				if is_paint and std.albedo_texture != null:
 					var sm := ShaderMaterial.new()
 					sm.shader = paint_shader

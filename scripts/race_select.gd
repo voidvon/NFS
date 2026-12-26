@@ -22,13 +22,18 @@ var _selected_idx: int = 0
 var _card_entries: Array[Dictionary] = []
 
 # Background & scrim nodes
+var _stage_bg_prev_rect: TextureRect
 var _stage_bg_rect: TextureRect
 var _empty_bg_backdrop: TextureRect
+var _bg_fade_tween: Tween
+var _tex_cache: Dictionary = {}
 
 # Top-right nav nodes
+var _top_right_nav: HBoxContainer
 var _back_btn: Button
 var _settings_btn: Button
 var _gear_icon: TextureRect
+var _nav_fade_tween: Tween = null
 
 # Hero section nodes
 var _kicker_label: Label
@@ -185,7 +190,16 @@ func _build_background_layers() -> void:
 	_empty_bg_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_empty_bg_backdrop)
 
-	# 3. Stage full-bleed background slot (left empty until stage artwork is assigned)
+	# 3. Stage full-bleed background slot (with smooth crossfade underlay)
+	_stage_bg_prev_rect = TextureRect.new()
+	_stage_bg_prev_rect.name = "StageBgPrevTexture"
+	_stage_bg_prev_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_stage_bg_prev_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_stage_bg_prev_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_stage_bg_prev_rect.visible = false
+	_stage_bg_prev_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_stage_bg_prev_rect)
+
 	_stage_bg_rect = TextureRect.new()
 	_stage_bg_rect.name = "StageBgTexture"
 	_stage_bg_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -254,48 +268,55 @@ func _build_background_layers() -> void:
 
 
 func _build_top_right_controls() -> void:
-	var row := HBoxContainer.new()
-	row.name = "TopRightNav"
-	row.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	row.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	row.offset_top = 45.0
-	row.offset_bottom = 81.0
-	row.offset_right = -57.0
-	row.offset_left = -215.0
-	row.alignment = BoxContainer.ALIGNMENT_END
-	row.add_theme_constant_override("separation", 11)
-	add_child(row)
+	_top_right_nav = HBoxContainer.new()
+	_top_right_nav.name = "TopRightNav"
+	_top_right_nav.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_top_right_nav.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_top_right_nav.offset_top = 44.0
+	_top_right_nav.offset_bottom = 92.0
+	_top_right_nav.offset_right = -72.0
+	_top_right_nav.offset_left = -280.0
+	_top_right_nav.alignment = BoxContainer.ALIGNMENT_END
+	_top_right_nav.add_theme_constant_override("separation", 14)
+	add_child(_top_right_nav)
 
 	var nav_normal := StyleBoxFlat.new()
-	nav_normal.bg_color = Color(0.945, 0.958, 0.968, 0.80)
-	nav_normal.set_border_width_all(1)
-	nav_normal.border_color = Color(1.0, 1.0, 1.0, 0.48)
-	nav_normal.shadow_size = 8
-	nav_normal.shadow_color = Color(0.0, 0.0, 0.0, 0.14)
-	nav_normal.shadow_offset = Vector2(0.0, 2.0)
+	nav_normal.bg_color = Color(1.0, 1.0, 1.0, 0.985)
 
-	var nav_hover := nav_normal.duplicate() as StyleBoxFlat
-	nav_hover.bg_color = Color(0.98, 0.99, 1.0, 0.95)
-	nav_hover.border_color = Color(1.0, 1.0, 1.0, 0.78)
+	var nav_hover := StyleBoxFlat.new()
+	nav_hover.bg_color = Color(0.98, 0.995, 1.0, 1.0)
+	nav_hover.border_width_left = 2
+	nav_hover.border_width_top = 1
+	nav_hover.border_width_right = 1
+	nav_hover.border_width_bottom = 1
+	nav_hover.border_color = Color(0.38, 0.87, 0.84, 0.72)
 
-	var nav_pressed := nav_normal.duplicate() as StyleBoxFlat
-	nav_pressed.bg_color = Color(0.86, 0.89, 0.92, 0.95)
+	var nav_pressed := StyleBoxFlat.new()
+	nav_pressed.bg_color = Color(0.92, 0.94, 0.96, 1.0)
+	nav_pressed.border_width_left = 2
+	nav_pressed.border_width_top = 1
+	nav_pressed.border_width_right = 1
+	nav_pressed.border_width_bottom = 1
+	nav_pressed.border_color = Color(0.28, 0.76, 0.74, 0.85)
 
-	# Back to Home button ("← 返回主页")
+	# Back to Home button ("← 返回主页") — matched 48px height & sharp white style with Home
 	_back_btn = Button.new()
 	_back_btn.name = "BackHomeBtn"
-	_back_btn.custom_minimum_size = Vector2(110.0, 36.0)
+	_back_btn.custom_minimum_size = Vector2(140.0, 48.0)
+	_back_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_back_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_back_btn.focus_mode = Control.FOCUS_NONE
+	_back_btn.tooltip_text = "返回主页 (ESC)"
 	_back_btn.add_theme_stylebox_override("normal", nav_normal)
 	_back_btn.add_theme_stylebox_override("hover", nav_hover)
 	_back_btn.add_theme_stylebox_override("pressed", nav_pressed)
+	_back_btn.add_theme_stylebox_override("focus", nav_hover)
 	_back_btn.pressed.connect(
 		func() -> void:
 			AudioManager.play_ui_back()
 			GameState.go_home()
 	)
-	row.add_child(_back_btn)
+	_top_right_nav.add_child(_back_btn)
 
 	var back_center := CenterContainer.new()
 	back_center.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -305,11 +326,12 @@ func _build_top_right_controls() -> void:
 	var back_inner := HBoxContainer.new()
 	back_inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	back_inner.alignment = BoxContainer.ALIGNMENT_CENTER
-	back_inner.add_theme_constant_override("separation", 7)
+	back_inner.add_theme_constant_override("separation", 8)
 	back_center.add_child(back_inner)
 
 	var back_arrow := TextureRect.new()
-	back_arrow.custom_minimum_size = Vector2(15.0, 15.0)
+	back_arrow.custom_minimum_size = Vector2(20.0, 20.0)
+	back_arrow.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	back_arrow.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	back_arrow.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	back_arrow.texture = ICON_ARROW_LEFT
@@ -320,36 +342,38 @@ func _build_top_right_controls() -> void:
 	back_lbl.text = "返回主页"
 	back_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	back_lbl.add_theme_font_override("font", UI_FONT)
-	back_lbl.add_theme_font_size_override("font_size", 14)
-	back_lbl.add_theme_color_override("font_color", Color(0.09, 0.11, 0.14, 1.0))
+	back_lbl.add_theme_font_size_override("font_size", 16)
+	back_lbl.add_theme_color_override("font_color", Color(0.067, 0.075, 0.094, 1.0))
 	back_inner.add_child(back_lbl)
 
-	# Settings gear button
+	# Settings gear button — matched 48×48 square & 24×24 icon with Home
 	_settings_btn = Button.new()
 	_settings_btn.name = "SettingsBtn"
-	_settings_btn.custom_minimum_size = Vector2(36.0, 36.0)
+	_settings_btn.custom_minimum_size = Vector2(48.0, 48.0)
+	_settings_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_settings_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_settings_btn.focus_mode = Control.FOCUS_NONE
+	_settings_btn.tooltip_text = "游戏设置"
 	_settings_btn.add_theme_stylebox_override("normal", nav_normal)
 	_settings_btn.add_theme_stylebox_override("hover", nav_hover)
 	_settings_btn.add_theme_stylebox_override("pressed", nav_pressed)
+	_settings_btn.add_theme_stylebox_override("focus", nav_hover)
 	_settings_btn.pressed.connect(_toggle_settings)
-	row.add_child(_settings_btn)
-
-	var gear_center := CenterContainer.new()
-	gear_center.set_anchors_preset(Control.PRESET_FULL_RECT)
-	gear_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_settings_btn.add_child(gear_center)
+	_top_right_nav.add_child(_settings_btn)
 
 	_gear_icon = TextureRect.new()
-	_gear_icon.custom_minimum_size = Vector2(18.0, 18.0)
-	_gear_icon.pivot_offset = Vector2(9.0, 9.0)
+	_gear_icon.set_anchors_preset(Control.PRESET_CENTER)
+	_gear_icon.offset_left = -12.0
+	_gear_icon.offset_top = -12.0
+	_gear_icon.offset_right = 12.0
+	_gear_icon.offset_bottom = 12.0
+	_gear_icon.pivot_offset = Vector2(12.0, 12.0)
 	_gear_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_gear_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_gear_icon.texture = ICON_SETTINGS
-	_gear_icon.modulate = Color(0.11, 0.13, 0.16, 1.0)
+	_gear_icon.modulate = Color(0.078, 0.094, 0.122, 1.0)
 	_gear_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	gear_center.add_child(_gear_icon)
+	_settings_btn.add_child(_gear_icon)
 
 	_settings_btn.mouse_entered.connect(
 		func() -> void:
@@ -595,25 +619,54 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 	vb.add_theme_constant_override("separation", 6)
 	margin.add_child(vb)
 
-	# Preview thumbnail box (empty placeholder slot, ready for future track/photo thumbnail)
+	# Preview thumbnail box: full-bleed scene photo when selected, crisp curve SVG when unselected
 	var preview_panel := PanelContainer.new()
 	preview_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	preview_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	preview_panel.clip_children = CanvasItem.CLIP_CHILDREN_AND_DRAW
+	preview_panel.clip_contents = true
 	preview_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vb.add_child(preview_panel)
 
-	var preview_tex := TextureRect.new()
-	preview_tex.set_anchors_preset(Control.PRESET_FULL_RECT)
-	preview_tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	preview_tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	preview_tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	preview_tex.visible = false
+	var preview_stack := Control.new()
+	preview_stack.set_anchors_preset(Control.PRESET_FULL_RECT)
+	preview_stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	preview_panel.add_child(preview_stack)
+
+	var bg_thumb_tex := TextureRect.new()
+	bg_thumb_tex.name = "BgThumbTex"
+	bg_thumb_tex.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg_thumb_tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg_thumb_tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	bg_thumb_tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bg_thumb_tex.visible = false
+	var bg_path := str(stage.get("bg_texture", ""))
+	var loaded_bg := _load_cached_texture(bg_path)
+	if loaded_bg != null:
+		bg_thumb_tex.texture = loaded_bg
+	preview_stack.add_child(bg_thumb_tex)
+
+	var curve_margin := MarginContainer.new()
+	curve_margin.name = "CurveThumbMargin"
+	curve_margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	curve_margin.add_theme_constant_override("margin_left", 6)
+	curve_margin.add_theme_constant_override("margin_right", 6)
+	curve_margin.add_theme_constant_override("margin_top", 4)
+	curve_margin.add_theme_constant_override("margin_bottom", 4)
+	curve_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	preview_stack.add_child(curve_margin)
+
+	var curve_thumb_tex := TextureRect.new()
+	curve_thumb_tex.name = "CurveThumbTex"
+	curve_thumb_tex.set_anchors_preset(Control.PRESET_FULL_RECT)
+	curve_thumb_tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	curve_thumb_tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	curve_thumb_tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var thumb_path := str(stage.get("thumb_texture", ""))
-	if not thumb_path.is_empty() and ResourceLoader.exists(thumb_path):
-		preview_tex.texture = load(thumb_path) as Texture2D
-		preview_tex.visible = preview_tex.texture != null
-	preview_panel.add_child(preview_tex)
+	var loaded_thumb := _load_cached_texture(thumb_path)
+	if loaded_thumb != null:
+		curve_thumb_tex.texture = loaded_thumb
+	curve_thumb_tex.visible = curve_thumb_tex.texture != null
+	curve_margin.add_child(curve_thumb_tex)
 
 	# Footer labels block
 	var footer_margin := MarginContainer.new()
@@ -662,7 +715,9 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 		"margin": margin,
 		"vbox": vb,
 		"preview_panel": preview_panel,
-		"preview_tex": preview_tex,
+		"bg_thumb_tex": bg_thumb_tex,
+		"curve_margin": curve_margin,
+		"curve_thumb_tex": curve_thumb_tex,
 		"footer_margin": footer_margin,
 		"title_row": title_row,
 		"title_lbl": title_lbl,
@@ -691,6 +746,19 @@ func _draw_connector_dots() -> void:
 			_connector_canvas.draw_rect(Rect2(x - 1.0, line_y - 1.0, 2.0, 2.0), dot_col, true)
 
 
+func _load_cached_texture(path: String) -> Texture2D:
+	if path.is_empty():
+		return null
+	if _tex_cache.has(path):
+		return _tex_cache[path] as Texture2D
+	if not ResourceLoader.exists(path):
+		return null
+	var tex := load(path) as Texture2D
+	if tex != null:
+		_tex_cache[path] = tex
+	return tex
+
+
 func _apply_stage_selection(idx: int, animate: bool) -> void:
 	if _stages.is_empty():
 		return
@@ -699,14 +767,33 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 	var stage := _stages[_selected_idx]
 	var unlocked := GameState.is_race_stage_unlocked(_selected_idx)
 
-	# Update hero background slot (left blank/empty if no bg_texture path)
+	# Update hero background slot (with smooth crossfade when switching stages)
 	var bg_path := str(stage.get("bg_texture", ""))
-	if not bg_path.is_empty() and ResourceLoader.exists(bg_path):
-		var tex := load(bg_path) as Texture2D
-		_stage_bg_rect.texture = tex
-		_stage_bg_rect.visible = tex != null
-		_empty_bg_backdrop.visible = tex == null
+	var tex := _load_cached_texture(bg_path)
+	if _bg_fade_tween != null and _bg_fade_tween.is_valid():
+		_bg_fade_tween.kill()
+	if tex != null:
+		if animate and _stage_bg_rect.visible and _stage_bg_rect.texture != null and _stage_bg_rect.texture != tex:
+			_stage_bg_prev_rect.texture = _stage_bg_rect.texture
+			_stage_bg_prev_rect.visible = true
+			_stage_bg_rect.texture = tex
+			_stage_bg_rect.modulate.a = 0.0
+			_stage_bg_rect.visible = true
+			_empty_bg_backdrop.visible = false
+			_bg_fade_tween = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			_bg_fade_tween.tween_property(_stage_bg_rect, "modulate:a", 1.0, 0.26)
+			_bg_fade_tween.finished.connect(
+				func() -> void:
+					_stage_bg_prev_rect.visible = false
+			)
+		else:
+			_stage_bg_prev_rect.visible = false
+			_stage_bg_rect.texture = tex
+			_stage_bg_rect.modulate.a = 1.0
+			_stage_bg_rect.visible = true
+			_empty_bg_backdrop.visible = false
 	else:
+		_stage_bg_prev_rect.visible = false
 		_stage_bg_rect.texture = null
 		_stage_bg_rect.visible = false
 		_empty_bg_backdrop.visible = true
@@ -770,6 +857,9 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 		var margin := entry["margin"] as MarginContainer
 		var vb := entry["vbox"] as VBoxContainer
 		var preview_panel := entry["preview_panel"] as PanelContainer
+		var bg_thumb_tex := entry["bg_thumb_tex"] as TextureRect
+		var curve_margin := entry["curve_margin"] as MarginContainer
+		var curve_thumb_tex := entry["curve_thumb_tex"] as TextureRect
 		var footer_margin := entry["footer_margin"] as MarginContainer
 		var title_row := entry["title_row"] as HBoxContainer
 		var title_lbl := entry["title_lbl"] as Label
@@ -793,6 +883,10 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 			margin.add_theme_constant_override("margin_bottom", 8)
 			vb.add_theme_constant_override("separation", 7)
 			preview_panel.add_theme_stylebox_override("panel", _sb_preview_selected)
+			var has_bg_thumb := bg_thumb_tex.texture != null
+			bg_thumb_tex.visible = has_bg_thumb
+			curve_margin.visible = not has_bg_thumb
+			curve_thumb_tex.modulate = Color(1.0, 1.0, 1.0, 0.96)
 			footer_margin.add_theme_constant_override("margin_left", 3)
 			footer_margin.add_theme_constant_override("margin_right", 3)
 			footer_margin.add_theme_constant_override("margin_top", 2)
@@ -815,6 +909,9 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 			margin.add_theme_constant_override("margin_bottom", 9)
 			vb.add_theme_constant_override("separation", 8)
 			preview_panel.add_theme_stylebox_override("panel", _sb_preview_unselected)
+			bg_thumb_tex.visible = false
+			curve_margin.visible = curve_thumb_tex.texture != null
+			curve_thumb_tex.modulate = Color(1.0, 1.0, 1.0, 0.92 if is_open else 0.72)
 			footer_margin.add_theme_constant_override("margin_left", 0)
 			footer_margin.add_theme_constant_override("margin_right", 0)
 			footer_margin.add_theme_constant_override("margin_top", 0)
@@ -855,4 +952,24 @@ func _build_settings_overlay() -> void:
 			]
 		)
 	)
+	_settings_overlay.opened.connect(_fade_top_nav.bind(false))
+	_settings_overlay.closed.connect(_fade_top_nav.bind(true))
 	add_child(_settings_overlay)
+
+
+func _fade_top_nav(show_nav: bool) -> void:
+	if _top_right_nav == null:
+		return
+	if _nav_fade_tween != null and _nav_fade_tween.is_valid():
+		_nav_fade_tween.kill()
+	var target_a := 1.0 if show_nav else 0.0
+	var dur := 0.20 if show_nav else 0.14
+	var delay := 0.16 if show_nav else 0.0
+	_nav_fade_tween = create_tween()
+	(
+		_nav_fade_tween
+		. tween_property(_top_right_nav, "modulate:a", target_a, dur)
+		. set_delay(delay)
+		. set_trans(Tween.TRANS_CUBIC)
+		. set_ease(Tween.EASE_OUT)
+	)

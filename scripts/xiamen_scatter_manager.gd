@@ -929,7 +929,11 @@ func _scatter_mountain_and_park_regions() -> void:
 
 
 func _build_trackside_props() -> void:
-	if _track == null or _track.samples.is_empty() or _track.is_stage_track:
+	if _track == null or _track.samples.is_empty():
+		return
+	if _track.is_stage_track:
+		if _world.stage_scenery != null:
+			_world.stage_scenery.prepare(self)
 		return
 	var samples := _track.samples
 	var hw := _track.road_half_width
@@ -1390,7 +1394,12 @@ func _instantiate_region(rk: Vector2i) -> void:
 		var mid: String = str(mid_var)
 		var entry: Dictionary = bucket[mid]
 		var vis_end := VIS_END_FAR if (mid == "tree_pine_chn" or mid == "rock_mountain_big" or mid == "tree_evergreen") else VIS_END_NEAR
+		if _track != null and _track.is_stage_track:
+			if mid.begins_with("bush_") or mid.begins_with("plant_") or mid in ["flowerbed", "park_bench", "bamboo_clump"]:
+				vis_end = 240.0 if _quality == "low" or OS.has_feature("web") else 350.0
 		_emit_proto_multimesh(node, mid, mid, entry["xforms"], entry["colors"], vis_end, false)
+	if _world.stage_scenery != null:
+		_world.stage_scenery.build_region(rk, node)
 	_region_root.add_child(node)
 	_loaded_regions[rk] = node
 
@@ -1441,7 +1450,7 @@ func _emit_proto_multimesh(
 			mmi.custom_aabb = c_aabb.grow(16.0)
 		mmi.material_override = p["mat"] as Material
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mmi.visibility_range_end = 0.0
+		mmi.visibility_range_end = _vis_end if _track != null and _track.is_stage_track else 0.0
 		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
 		parent.add_child(mmi)
 

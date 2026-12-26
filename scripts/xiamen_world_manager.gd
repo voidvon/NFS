@@ -1,6 +1,7 @@
 class_name XiamenWorldManager
 extends Node3D
 
+const StageScenery = preload("res://scripts/stage_scenery.gd")
 const MANIFEST_PATH: String = "res://resources/xiamen/xiamen_manifest.json"
 const OVERVIEW_PATH: String = "res://resources/xiamen/xiamen_overview.json"
 const HEIGHTMAP_BIN_PATH: String = "res://resources/xiamen/xiamen_heightmap.bin"
@@ -48,6 +49,7 @@ var _home_spawn: Transform3D = Transform3D.IDENTITY
 var _island_poly: PackedVector2Array = PackedVector2Array()
 var _major_roads: Array = []
 var _track_builder: HuandaoTrackBuilder
+var stage_scenery: StageScenery
 var _scatter: XiamenScatterManager
 var _sky_atmo: XiamenSkyAtmosphere
 var _underpass_ramps: Array[Dictionary] = []  # {a: Vector2, b: Vector2}
@@ -112,6 +114,9 @@ func build_world() -> void:
 	_load_metadata()
 	_cache_underpass_ramps()
 	_cache_stage_corridor_grid()
+
+	if not _stage_grid.is_empty():
+		stage_scenery = StageScenery.new(self, _track_builder)
 
 	_chunk_root = Node3D.new()
 	_chunk_root.name = "Chunks"
@@ -995,6 +1000,10 @@ func _load_terrain_tiles(tmat: Material) -> Array[ArrayMesh]:
 		var v2 := verts[i2]
 		var cx := (v0.x + v1.x + v2.x) * 0.3333333
 		var cz := (v0.z + v1.z + v2.z) * 0.3333333
+		if stage_scenery != null and stage_scenery.terrain_cells.has(Vector2i(floori(cx / 64.0), floori(cz / 64.0))):
+			stage_scenery.faces.append(v0)
+			stage_scenery.faces.append(v1)
+			stage_scenery.faces.append(v2)
 		var tx := clampi(int((cx - _hm_min_x) * inv_sx), 0, TERRAIN_TILES_X - 1)
 		var tz := clampi(int((cz - _hm_min_z) * inv_sz), 0, TERRAIN_TILES_Z - 1)
 		var bucket := tile_tri_lists[tz * TERRAIN_TILES_X + tx]
@@ -1320,6 +1329,8 @@ func apply_time_of_day(state: Dictionary) -> void:
 	var nf := clampf(float(state.get("night_factor", 0.0)), 0.0, 1.0)
 	var sheen := clampf(float(state.get("road_sheen", nf)), 0.0, 1.0)
 	_is_night_mode = nf >= 0.5
+	if stage_scenery != null:
+		stage_scenery.material.set_shader_parameter("night", nf)
 
 	for bm_var in _bldg_mats.values():
 		var bm := bm_var as ShaderMaterial
@@ -1816,6 +1827,10 @@ func _instantiate_chunk(key: Vector2i) -> void:
 		chunk_node.add_child(mmi_pier)
 
 	# 2. Detailed multi-part buildings grouped by facade material style + unified structural/roof buckets
+	var storefronts := SurfaceTool.new()
+	var has_shops := false
+	if stage_scenery != null:
+		storefronts.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var buildings: Array = data.get("buildings", [])
 	var bldg_sts: Dictionary = {}
 	var struct_st := SurfaceTool.new()
@@ -1842,6 +1857,10 @@ func _instantiate_chunk(key: Vector2i) -> void:
 			continue
 		var base_y := float(b.get("base_y", sample_terrain_y(cx, cz)))
 		var seed_h := absi(hash(Vector2i(int(round(cx * 2.0)), int(round(cz * 2.0)))))
+		if stage_scenery != null and h > 5.4 and base_y < 28.0 and style != "hangar":
+			if _nearest_stage_sample(cx, cz, 40.0).x < 40.0:
+				if stage_scenery.storefront(storefronts, _ensure_cw_xz(pts), base_y, seed_h):
+					has_shops = true
 		var mat_key := _pick_building_facade_key(style, h, seed_h)
 		if not bldg_sts.has(mat_key):
 			var st := SurfaceTool.new()
@@ -1861,6 +1880,8 @@ func _instantiate_chunk(key: Vector2i) -> void:
 		struct_tris += int(added.x)
 		roof_tile_tris += int(added.y)
 
+	if has_shops:
+		stage_scenery.commit(storefronts, chunk_node, "ShopFronts", 310.0)
 	for mat_key in bldg_sts.keys():
 		var bst: SurfaceTool = bldg_sts[mat_key]
 		bst.generate_normals()
