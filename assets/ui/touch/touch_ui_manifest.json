@@ -1,0 +1,278 @@
+{
+  "source_game": "Asphalt 8: Airborne v8.0.1d (personal local dev only)",
+  "source_dir": "/Users/voidvon/Downloads/games/狂野飙车8/extracted/assetpacks/textures",
+  "total_bytes": 187745,
+  "total_kb": 183.34,
+  "assets": [
+    {
+      "file": "btn_left.png",
+      "source_atlas": "tutorial_1.tga",
+      "atlas_size": [
+        512,
+        512
+      ],
+      "pixel_format": "RGBA8888",
+      "compression": "jlz4jetc",
+      "source_roi": [
+        2,
+        2,
+        207,
+        245
+      ],
+      "tight_crop": [
+        6,
+        7,
+        206,
+        234
+      ],
+      "mirrored_x": false,
+      "output_size": [
+        192,
+        192
+      ],
+      "padding_px": 14,
+      "bytes": 15102,
+      "role": "Left steering arrow (idle matte silver bevel)"
+    },
+    {
+      "file": "btn_right.png",
+      "source_atlas": "tutorial_1.tga",
+      "atlas_size": [
+        512,
+        512
+      ],
+      "pixel_format": "RGBA8888",
+      "compression": "jlz4jetc",
+      "source_roi": [
+        2,
+        2,
+        207,
+        245
+      ],
+      "tight_crop": [
+        6,
+        7,
+        206,
+        234
+      ],
+      "mirrored_x": true,
+      "output_size": [
+        192,
+        192
+      ],
+      "padding_px": 14,
+      "bytes": 14972,
+      "role": "Right steering arrow (idle, horizontal mirror of btn_left)"
+    },
+    {
+      "file": "btn_right_pressed.png",
+      "source_atlas": "tutorial_1.tga",
+      "atlas_size": [
+        512,
+        512
+      ],
+      "pixel_format": "RGBA8888",
+      "compression": "jlz4jetc",
+      "source_roi": [
+        209,
+        0,
+        434,
+        252
+      ],
+      "tight_crop": [
+        209,
+        0,
+        431,
+        250
+      ],
+      "mirrored_x": false,
+      "output_size": [
+        192,
+        192
+      ],
+      "padding_px": 10,
+      "bytes": 23606,
+      "role": "Right steering arrow (pressed glowing white-cyan)"
+    },
+    {
+      "file": "btn_left_pressed.png",
+      "source_atlas": "tutorial_1.tga",
+      "atlas_size": [
+        512,
+        512
+      ],
+      "pixel_format": "RGBA8888",
+      "compression": "jlz4jetc",
+      "source_roi": [
+        209,
+        0,
+        434,
+        252
+      ],
+      "tight_crop": [
+        209,
+        0,
+        431,
+        250
+      ],
+      "mirrored_x": true,
+      "output_size": [
+        192,
+        192
+      ],
+      "padding_px": 10,
+      "bytes": 23374,
+      "role": "Left steering arrow (pressed, horizontal mirror of btn_right_pressed)"
+    },
+    {
+      "file": "btn_brake.png",
+      "source_atlas": "ui_ingame.tga",
+      "atlas_size": [
+        1024,
+        1024
+      ],
+      "pixel_format": "RGBA8888",
+      "compression": "jlz4jetc",
+      "source_roi": [
+        134,
+        892,
+        260,
+        1018
+      ],
+      "tight_crop": [
+        139,
+        896,
+        257,
+        1013
+      ],
+      "mirrored_x": false,
+      "output_size": [
+        128,
+        128
+      ],
+      "padding_px": 6,
+      "bytes": 19778,
+      "role": "Brake / Drift disc caliper button (amber/gold high-contrast idle)"
+    },
+    {
+      "file": "btn_brake_pressed.png",
+      "source_atlas": "ui_ingame.tga",
+      "atlas_size": [
+        1024,
+        1024
+      ],
+      "pixel_format": "RGBA8888",
+      "compression": "jlz4jetc",
+      "source_roi": [
+        8,
+        890,
+        134,
+        1016
+      ],
+      "tight_crop": [
+        13,
+        894,
+        129,
+        1011
+      ],
+      "mirrored_x": false,
+      "output_size": [
+        128,
+        128
+      ],
+      "padding_px": 6,
+      "bytes": 20838,
+      "role": "Brake / Drift disc caliper button (glowing cyan pressed state)"
+    },
+    {
+      "file": "btn_nitro.png",
+      "source_atlas": "ui_ingame.tga",
+      "atlas_size": [
+        1024,
+        1024
+      ],
+      "pixel_format": "RGBA8888",
+      "compression": "jlz4jetc",
+      "source_roi": [
+        894,
+        18,
+        1018,
+        142
+      ],
+      "tight_crop": [
+        897,
+        22,
+        1013,
+        139
+      ],
+      "mirrored_x": false,
+      "output_size": [
+        128,
+        128
+      ],
+      "padding_px": 6,
+      "bytes": 21832,
+      "role": "Nitro flame button (iconic A8 electric cyan ready/active)"
+    },
+    {
+      "file": "btn_nitro_pressed.png",
+      "source_atlas": "ui_ingame.tga",
+      "atlas_size": [
+        1024,
+        1024
+      ],
+      "pixel_format": "RGBA8888",
+      "compression": "jlz4jetc",
+      "source_roi": [
+        894,
+        146,
+        1018,
+        265
+      ],
+      "tight_crop": [
+        897,
+        148,
+        1015,
+        265
+      ],
+      "mirrored_x": false,
+      "output_size": [
+        128,
+        128
+      ],
+      "padding_px": 6,
+      "bytes": 20545,
+      "role": "Nitro flame button (A8 amber/gold supercharge/pressed state)"
+    },
+    {
+      "file": "ring_glow.png",
+      "source_atlas": "ui_ingame.tga",
+      "atlas_size": [
+        1024,
+        1024
+      ],
+      "pixel_format": "RGBA8888",
+      "compression": "jlz4jetc",
+      "source_roi": [
+        299,
+        710,
+        606,
+        1019
+      ],
+      "tight_crop": [
+        300,
+        710,
+        605,
+        1018
+      ],
+      "mirrored_x": false,
+      "output_size": [
+        192,
+        192
+      ],
+      "padding_px": 6,
+      "bytes": 27698,
+      "role": "Outer cyan glowing ring halo for nitro ready pulse & press feedback"
+    }
+  ]
+}

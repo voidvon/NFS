@@ -8,6 +8,9 @@ var _huandao: HuandaoTrackBuilder
 var _player_car: ArcadeCar
 var _camera: ChaseCamera
 var _pause_overlay: PauseOverlay
+var _touch_controls: TouchControls
+var _touch_user_enabled: bool = true
+var _touch_toggle_btn: Button
 var _racers: Array[Dictionary] = []
 
 var _countdown_timer: float = COUNTDOWN_SECONDS
@@ -22,11 +25,15 @@ var _race_length_m: float = 1.0
 var _finish_counter: int = 0
 var _physics_delta: float = 0.0167
 var _scene_ready: bool = false
+var _rpm_fill_boxes: Array[StyleBoxFlat] = []
+var _rpm_bucket: int = -1
 
 @onready var _rank_label: Label = $HUD/TopLeftPanel/VBox/RankLabel
 @onready var _lap_label: Label = $HUD/TopLeftPanel/VBox/LapLabel
 @onready var _time_label: Label = $HUD/TopLeftPanel/VBox/TimeLabel
 @onready var _car_label: Label = $HUD/BottomLeftPanel/VBox/CarLabel
+@onready var _bottom_left_panel: PanelContainer = $HUD/BottomLeftPanel
+@onready var _bottom_right_panel: PanelContainer = $HUD/BottomRightPanel
 @onready var _gear_label: Label = $HUD/BottomRightPanel/VBox/SpeedRow/GearLabel
 @onready var _speed_label: Label = $HUD/BottomRightPanel/VBox/SpeedRow/SpeedNum
 @onready var _rpm_bar: ProgressBar = $HUD/BottomRightPanel/VBox/RpmBar
@@ -78,7 +85,19 @@ func _ready() -> void:
 
 	_world = XiamenWorldManager.new()
 	_world.excluded_way_ids = _huandao.excluded_way_ids
+	_world.set_track_builder(_huandao)
 	add_child(_world)
+	LoadingOverlay.set_progress(0.52, "正在异步加载植被、山石与滨海道具…")
+	await _world.preload_scatter_assets_async(
+		func(p: float) -> void:
+			LoadingOverlay.set_progress(lerpf(0.52, 0.61, p), "正在异步加载植被、山石与滨海道具…")
+	)
+	if not is_inside_tree():
+		return
+	LoadingOverlay.set_progress(0.63, "正在加载厦门岛地形、地标与首屏区块…")
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
 	_world.build_world()
 
 	var player_id := GameState.selected_car_id
@@ -129,7 +148,7 @@ func _ready() -> void:
 
 	_camera = ChaseCamera.new()
 	add_child(_camera)
-	_camera.far = 900.0
+	_camera.far = 650.0 if (OS.has_feature("android") or OS.has_feature("ios")) else 900.0
 
 	_pause_overlay = PauseOverlay.new()
 	_pause_overlay.restart_label = "重新开始本场赛事"
@@ -144,6 +163,20 @@ func _ready() -> void:
 	_wrong_way_label.visible = false
 
 	_spawn_racers()
+	_touch_toggle_btn = Button.new()
+	_touch_toggle_btn.custom_minimum_size = Vector2(0, 28)
+	_touch_toggle_btn.pressed.connect(_toggle_touch_controls)
+	$HUD/TopRightBox.add_child(_touch_toggle_btn)
+
+	_touch_controls = TouchControls.new()
+	add_child(_touch_controls)
+	if _player_car != null:
+		_touch_controls.bind_car(_player_car)
+		if _touch_user_enabled:
+			_player_car.auto_accelerate = true
+	_touch_controls.visibility_toggled.connect(_on_touch_visibility_toggled)
+	_sync_touch_controls()
+
 	AudioManager.play_music_mode("drive")
 	if _player_car != null:
 		AudioManager.attach_player_car(_player_car, GameState.selected_car_id)
@@ -163,6 +196,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event.is_action_pressed("game_pause"):
 		_pause_overlay.toggle()
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_V:
+		_toggle_touch_controls()
 	elif event.is_action_pressed("drive_camera"):
 		_camera.cycle_view()
 		_refresh_status_label()
@@ -405,8 +440,58 @@ func _compute_player_rank() -> int:
 	return rank
 
 
+func _toggle_touch_controls() -> void:
+	_touch_user_enabled = not _touch_user_enabled
+	if _player_car != null:
+		_player_car.auto_accelerate = _touch_user_enabled
+	_sync_touch_controls()
+	_refresh_status_label()
+
+
+func _sync_touch_controls() -> void:
+	var show_touch := _touch_user_enabled and not _race_finished
+	if _touch_controls != null:
+		_touch_controls.set_touch_visible(show_touch)
+	if _touch_toggle_btn != null:
+		_touch_toggle_btn.text = "触控: %s (V)" % ("开" if _touch_user_enabled else "关")
+	_apply_hud_touch_layout(show_touch)
+
+
+func _on_touch_visibility_toggled(shown: bool) -> void:
+	_apply_hud_touch_layout(shown)
+
+
+func _apply_hud_touch_layout(touch_on: bool) -> void:
+	if _bottom_left_panel != null:
+		_bottom_left_panel.visible = not touch_on
+	if _wrong_way_label != null:
+		_wrong_way_label.offset_top = 148.0 if touch_on else 72.0
+		_wrong_way_label.offset_bottom = 194.0 if touch_on else 118.0
+	if _bottom_right_panel == null:
+		return
+	if touch_on:
+		_bottom_right_panel.anchor_left = 0.5
+		_bottom_right_panel.anchor_right = 0.5
+		_bottom_right_panel.anchor_top = 0.0
+		_bottom_right_panel.anchor_bottom = 0.0
+		_bottom_right_panel.offset_left = -132.0
+		_bottom_right_panel.offset_right = 132.0
+		_bottom_right_panel.offset_top = 14.0
+		_bottom_right_panel.offset_bottom = 136.0
+	else:
+		_bottom_right_panel.anchor_left = 1.0
+		_bottom_right_panel.anchor_right = 1.0
+		_bottom_right_panel.anchor_top = 1.0
+		_bottom_right_panel.anchor_bottom = 1.0
+		_bottom_right_panel.offset_left = -304.0
+		_bottom_right_panel.offset_right = -24.0
+		_bottom_right_panel.offset_top = -148.0
+		_bottom_right_panel.offset_bottom = -20.0
+
+
 func _finish_race() -> void:
 	_race_finished = true
+	_sync_touch_controls()
 	var rank := _compute_player_rank()
 	AudioManager.play_finish(rank == 1)
 	_player_car.controls_locked = true
@@ -436,7 +521,7 @@ func _update_hud(_delta: float) -> void:
 	var pct := clampf((driven_m / _race_length_m) * 100.0, 0.0, 100.0)
 	var sec_label := str((_huandao.samples[clampi(p_wp, 0, _huandao.samples.size() - 1)] as Dictionary).get("label", "环岛干道"))
 	_lap_label.text = "进度 %.0f%% · %.2f / %.2f km" % [pct, driven_m / 1000.0, _race_length_m / 1000.0]
-	_time_label.text = "%s · %s" % [_format_time(_race_elapsed), sec_label]
+	_time_label.text = "%s · %s · %d FPS" % [_format_time(_race_elapsed), sec_label, Engine.get_frames_per_second()]
 
 	_gear_label.text = _player_car.get_gear_label()
 	_speed_label.text = "%d" % int(round(_player_car.displayed_kmh))
@@ -490,14 +575,16 @@ func _style_nitro_bar() -> void:
 
 
 func _update_rpm_color(ratio: float) -> void:
-	var fg := StyleBoxFlat.new()
-	fg.bg_color = (
-		Color(1.0, 0.25, 0.18, 1.0)
-		if ratio > 0.88
-		else Color(0.98, 0.70, 0.22, 1.0) if ratio > 0.65 else Color(0.45, 0.86, 0.56, 1.0)
-	)
-	fg.set_corner_radius_all(3)
-	_rpm_bar.add_theme_stylebox_override("fill", fg)
+	if _rpm_fill_boxes.is_empty():
+		for col in [Color(0.45, 0.86, 0.56, 1.0), Color(0.98, 0.70, 0.22, 1.0), Color(1.0, 0.25, 0.18, 1.0)]:
+			var sb := StyleBoxFlat.new()
+			sb.bg_color = col
+			sb.set_corner_radius_all(3)
+			_rpm_fill_boxes.append(sb)
+	var bucket := 2 if ratio > 0.88 else (1 if ratio > 0.65 else 0)
+	if bucket != _rpm_bucket:
+		_rpm_bucket = bucket
+		_rpm_bar.add_theme_stylebox_override("fill", _rpm_fill_boxes[bucket])
 
 
 func _setup_environment() -> void:
@@ -535,6 +622,10 @@ func _setup_environment() -> void:
 	sun.light_color = Color(1.0, 0.96, 0.88, 1.0)
 	sun.light_energy = 1.38
 	sun.shadow_enabled = true
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.directional_shadow_max_distance = 150.0
+	if OS.has_feature("android") or OS.has_feature("ios"):
+		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+		sun.directional_shadow_max_distance = 75.0
+	else:
+		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+		sun.directional_shadow_max_distance = 150.0
 	add_child(sun)

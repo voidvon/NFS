@@ -1,0 +1,362 @@
+[
+  {
+    "file": "rock_granite_wall_a.png",
+    "source_tga": "chn_land_rockwall03_df.tga",
+    "orig_size": [
+      1024,
+      1024
+    ],
+    "size": [
+      512,
+      512
+    ],
+    "size_kb": 570.7,
+    "seam_l1_lr_tb": [
+      12.4,
+      12.2
+    ],
+    "usage_zh": "厦门风化花岗岩崖壁 A（裂隙暖灰）"
+  },
+  {
+    "file": "rock_granite_wall_b.png",
+    "source_tga": "chn_land_rockwall07_df.tga",
+    "orig_size": [
+      1024,
+      1024
+    ],
+    "size": [
+      512,
+      512
+    ],
+    "size_kb": 542.9,
+    "seam_l1_lr_tb": [
+      11.2,
+      12.0
+    ],
+    "usage_zh": "块状花岗岩悬崖 B（低接缝）"
+  },
+  {
+    "file": "rock_humid_boulders.png",
+    "source_tga": "chn_land_rocks01_humid_df.tga",
+    "orig_size": [
+      1024,
+      1024
+    ],
+    "size": [
+      512,
+      512
+    ],
+    "size_kb": 574.9,
+    "seam_l1_lr_tb": [
+      14.1,
+      15.8
+    ],
+    "usage_zh": "亚热带湿润山坡乱石/岩土"
+  },
+  {
+    "file": "rock_cliff_coastal.png",
+    "source_tga": "ten_land_rockwall_01_df.tga",
+    "orig_size": [
+      512,
+      512
+    ],
+    "size": [
+      512,
+      512
+    ],
+    "size_kb": 516.2,
+    "seam_l1_lr_tb": [
+      13.6,
+      11.8
+    ],
+    "usage_zh": "暖褐海岸岩壁（岬角/礁石）"
+  },
+  {
+    "file": "rock_cliff_layered.png",
+    "source_tga": "chn_land_rockwall02_df.tga",
+    "orig_size": [
+      1024,
+      1024
+    ],
+    "size": [
+      512,
+      512
+    ],
+    "size_kb": 615.6,
+    "seam_l1_lr_tb": [
+      14.5,
+      25.6
+    ],
+    "usage_zh": "层理崖壁岩面"
+  },
+  {
+    "file": "rock_reef_dark.png",
+    "source_tga": "ice_tile_cliff_black02_df.tga",
+    "orig_size": [
+      1024,
+      1024
+    ],
+    "size": [
+      512,
+      512
+    ],
+    "size_kb": 567.6,
+    "seam_l1_lr_tb": [
+      12.4,
+      15.9
+    ],
+    "usage_zh": "深色海蚀礁石/湿润玄武岩"
+  },
+  {
+    "file": "rock_mountain_vertical.png",
+    "source_tga": "alp_tile_rock_df.tga",
+    "orig_size": [
+      1024,
+      1024
+    ],
+    "size": [
+      512,
+      512
+    ],
+    "size_kb": 611.6,
+    "seam_l1_lr_tb": [
+      27.8,
+      16.2
+    ],
+    "usage_zh": "竖向肌理山体峭壁"
+  },
+  {
+    "file": "forest_canopy_aerial.png",
+    "source_tga": "bar_tile_forest01_df.tga",
+    "orig_size": [
+      256,
+      256
+    ],
+    "size": [
+      256,
+      256
+    ],
+    "size_kb": 130.3,
+    "seam_l1_lr_tb": [
+      18.1,
+      18.2
+    ],
+    "usage_zh": "远山亚热带常绿林海航拍纹理"
+  },
+  {
+    "file": "forest_moss_deep.png",
+    "source_tga": "ten_land_moss_df.tga",
+    "orig_size": [
+      512,
+      512
+    ],
+    "size": [
+      512,
+      512
+    ],
+    "size_kb": 572.6,
+    "seam_l1_lr_tb": [
+      26.3,
+      24.9
+    ],
+    "usage_zh": "深林苔藓与林下地表"
+  },
+  {
+    "file": "ground_grass_soil.png",
+    "source_tga": "chn_land_grass_soil01_df.tga",
+    "orig_size": [
+      1024,
+      1024
+    ],
+    "size": [
+      512,
+      512
+    ],
+    "size_kb": 567.9,
+    "seam_l1_lr_tb": [
+      14.9,
+      14.7
+    ],
+    "usage_zh": "山地草土过渡自然地表"
+  },
+  {
+    "file": "ground_grass_deep.png",
+    "source_tga": "chn_land_grass01_df.tga",
+    "orig_size": [
+      1024,
+      1024
+    ],
+    "size": [
+      512,
+      512
+    ],
+    "size_kb": 557.7,
+    "seam_l1_lr_tb": [
+      13.3,
+      12.6
+    ],
+    "usage_zh": "浓绿深草坡地"
+  },
+  {
+    "file": "roof_terracotta_tiles.png",
+    "source_tga": "ten_tile_roof_ceramic_001_df.tga",
+    "orig_size": [
+      256,
+      256
+    ],
+    "size": [
+      256,
+      256
+    ],
+    "size_kb": 64.8,
+    "seam_l1_lr_tb": [
+      12.1,
+      28.7
+    ],
+    "usage_zh": "闽南红陶筒瓦屋面"
+  },
+  {
+    "file": "roof_temple_grey.png",
+    "source_tga": "chn_tile_rooftemple_df.tga",
+    "orig_size": [
+      512,
+      512
+    ],
+    "size": [
+      512,
+      512
+    ],
+    "size_kb": 227.8,
+    "seam_l1_lr_tb": [
+      3.1,
+      4.3
+    ],
+    "usage_zh": "中式青灰瓦屋顶（纯RGB去alpha通道）"
+  },
+  {
+    "file": "roof_concrete_clean.png",
+    "source_tga": "bar_tile_concrete01_df.tga",
+    "orig_size": [
+      256,
+      256
+    ],
+    "size": [
+      256,
+      256
+    ],
+    "size_kb": 54.8,
+    "seam_l1_lr_tb": [
+      3.3,
+      3.3
+    ],
+    "usage_zh": "平屋顶/露台浅灰混凝土"
+  },
+  {
+    "file": "wall_brick_heritage.png",
+    "source_tga": "bar_tile_roof01_df.tga",
+    "orig_size": [
+      256,
+      256
+    ],
+    "size": [
+      256,
+      256
+    ],
+    "size_kb": 113.1,
+    "seam_l1_lr_tb": [
+      13.2,
+      10.6
+    ],
+    "usage_zh": "鼓浪屿风红砖清水墙"
+  },
+  {
+    "file": "facade_stone_light.png",
+    "source_tga": "bar_tile_tiles03_df.tga",
+    "orig_size": [
+      256,
+      256
+    ],
+    "size": [
+      256,
+      256
+    ],
+    "size_kb": 37.8,
+    "seam_l1_lr_tb": [
+      2.1,
+      2.7
+    ],
+    "usage_zh": "浅色花岗岩干挂立面/广场板"
+  },
+  {
+    "file": "facade_slate_dark.png",
+    "source_tga": "bar_tile_tiles04_df.tga",
+    "orig_size": [
+      256,
+      256
+    ],
+    "size": [
+      256,
+      256
+    ],
+    "size_kb": 28.9,
+    "seam_l1_lr_tb": [
+      6.8,
+      0.9
+    ],
+    "usage_zh": "深色板岩/现代建筑幕墙基座"
+  },
+  {
+    "file": "facade_glass_bluegrey.png",
+    "source_tga": "bar_tile_building06_df.tga",
+    "orig_size": [
+      256,
+      256
+    ],
+    "size": [
+      256,
+      256
+    ],
+    "size_kb": 6.5,
+    "seam_l1_lr_tb": [
+      9.0,
+      8.4
+    ],
+    "usage_zh": "现代蓝灰玻璃幕墙（高层办公/酒店）"
+  },
+  {
+    "file": "facade_glass_teal.png",
+    "source_tga": "dub_tile_window_02_df.tga",
+    "orig_size": [
+      256,
+      256
+    ],
+    "size": [
+      256,
+      256
+    ],
+    "size_kb": 38.7,
+    "seam_l1_lr_tb": [
+      10.5,
+      14.5
+    ],
+    "usage_zh": "深青绿金框玻璃幕墙（地标写字楼）"
+  },
+  {
+    "file": "tree_bark_rough.png",
+    "source_tga": "bar_tile_treebark01_df.tga",
+    "orig_size": [
+      256,
+      256
+    ],
+    "size": [
+      256,
+      256
+    ],
+    "size_kb": 135.0,
+    "seam_l1_lr_tb": [
+      0.0,
+      24.3
+    ],
+    "usage_zh": "粗糙乔木竖向树皮纹理（已裁去横向拼条并做水平无缝镜像）"
+  }
+]

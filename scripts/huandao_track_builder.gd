@@ -246,9 +246,25 @@ func _init_materials() -> void:
 	(_mats["asphalt"] as StandardMaterial3D).metallic_specular = 0.28
 	_mats["curb"] = _make_mat("sidewalk_a.png", Color(0.92, 0.93, 0.95), 0.88, 0.03)
 	_mats["concrete"] = _make_mat("bridge_concrete.png", Color(0.94, 0.95, 0.94), 0.86, 0.04, false, Vector3(0.08, 0.08, 0.08), true)
-	_mats["tunnel_inner"] = _make_mat("concrete_panel.png", Color(0.28, 0.30, 0.35), 0.90, 0.04, true, Vector3(0.08, 0.08, 0.08), true)
+	var apron_mat := StandardMaterial3D.new()
+	apron_mat.albedo_color = Color(0.76, 0.78, 0.80)
+	var apron_tex_path := "res://assets/textures/env_hq/roof_concrete_clean.png"
+	if ResourceLoader.exists(apron_tex_path):
+		apron_mat.albedo_texture = load(apron_tex_path) as Texture2D
+	else:
+		var fallback_apron := "res://assets/textures/env/concrete_port.png"
+		if ResourceLoader.exists(fallback_apron):
+			apron_mat.albedo_texture = load(fallback_apron) as Texture2D
+	apron_mat.roughness = 0.88
+	apron_mat.metallic = 0.02
+	apron_mat.uv1_scale = Vector3(0.08, 0.08, 0.08)
+	apron_mat.uv1_triplanar = true
+	apron_mat.uv1_world_triplanar = true
+	apron_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	_mats["coping_apron"] = apron_mat
+	_mats["tunnel_inner"] = _make_mat("concrete_panel.png", Color(0.28, 0.30, 0.35), 0.90, 0.04, false, Vector3(0.08, 0.08, 0.08), true)
 	_mats["tunnel_portal"] = _make_mat("concrete_panel.png", Color(0.86, 0.88, 0.89), 0.82, 0.05, false, Vector3(0.06, 0.06, 0.06), true)
-	_mats["guardrail"] = _make_mat("fence_concrete.png", Color(0.95, 0.96, 0.98), 0.65, 0.18, true)
+	_mats["guardrail"] = _make_mat("fence_concrete.png", Color(0.95, 0.96, 0.98), 0.65, 0.18, false)
 
 	var light_mat := StandardMaterial3D.new()
 	light_mat.albedo_color = Color(1.0, 0.94, 0.78, 1.0)
@@ -358,13 +374,25 @@ func _build_road_curbs_and_colliders() -> void:
 			)
 			_push_up_quad_uv(curb_col_st, c_in_a + lift_in, c_out_a + lift_out, c_out_b + lift_out, c_in_b + lift_in, Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN)
 
-			# Outer low barrier visual + single-sided inward-facing collision wall (1.4m)
+			# Outer low barrier visual (two separated single-sided faces: 0.10m thick, zero Z-fighting)
+			# + single-sided inward-facing collision wall (1.4m)
 			var w0 := c_out_a
 			var w1 := c_out_b
 			var w2 := c_out_b + Vector3(0.0, rail_h, 0.0)
 			var w3 := c_out_a + Vector3(0.0, rail_h, 0.0)
 			var inward_n := -(ra + rb).normalized() * side
-			_push_double_quad_uv(rail_st, w0, w1, w2, w3, Vector2(sa * 0.15, 1.0), Vector2(sb * 0.15, 1.0), Vector2(sb * 0.15, 0.0), Vector2(sa * 0.15, 0.0))
+			var rail_thick_a := ra * (side * 0.10)
+			var rail_thick_b := rb * (side * 0.10)
+			_push_inward_wall_quad_uv(rail_st, w0, w1, w2, w3, inward_n, Vector2(sa * 0.15, 1.0), Vector2(sb * 0.15, 1.0), Vector2(sb * 0.15, 0.0), Vector2(sa * 0.15, 0.0))
+			_push_inward_wall_quad_uv(
+				rail_st,
+				w0 + rail_thick_a,
+				w1 + rail_thick_b,
+				w2 + rail_thick_b,
+				w3 + rail_thick_a,
+				-inward_n,
+				Vector2(sa * 0.15, 1.0), Vector2(sb * 0.15, 1.0), Vector2(sb * 0.15, 0.0), Vector2(sa * 0.15, 0.0),
+			)
 			_push_inward_wall_quad_uv(
 				wall_col_st,
 				w0,
@@ -377,12 +405,24 @@ func _build_road_curbs_and_colliders() -> void:
 
 			# Concrete side beam underneath elevated bridge deck (ends at y=0 to avoid coplanar overlap with guardrail)
 			if is_bridge or pa.y > 0.6 or pb.y > 0.6:
-				_push_double_quad_uv(
+				var sk_in_a := -ra * (side * 0.25)
+				var sk_in_b := -rb * (side * 0.25)
+				_push_inward_wall_quad_uv(
 					deck_skirt_st,
 					c_out_a + Vector3(0.0, -1.1, 0.0),
 					c_out_b + Vector3(0.0, -1.1, 0.0),
 					c_out_b,
 					c_out_a,
+					-inward_n,
+					Vector2(sa * 0.08, 1.0), Vector2(sb * 0.08, 1.0), Vector2(sb * 0.08, 0.0), Vector2(sa * 0.08, 0.0),
+				)
+				_push_inward_wall_quad_uv(
+					deck_skirt_st,
+					c_out_a + sk_in_a + Vector3(0.0, -1.1, 0.0),
+					c_out_b + sk_in_b + Vector3(0.0, -1.1, 0.0),
+					c_out_b + sk_in_b,
+					c_out_a + sk_in_a,
+					inward_n,
 					Vector2(sa * 0.08, 1.0), Vector2(sb * 0.08, 1.0), Vector2(sb * 0.08, 0.0), Vector2(sa * 0.08, 0.0),
 				)
 
@@ -465,11 +505,12 @@ func _build_tunnels() -> void:
 	inner_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var trench_st := SurfaceTool.new()
 	trench_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	trench_st.set_smooth_group(-1)  # Flat per-face normals prevent 90° wall/cap bleeding & sawtooth shadow bands
 	var coping_st := SurfaceTool.new()
 	coping_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var led_xforms: Array[Transform3D] = []
 
-	var arch_r := road_half_width + 1.55
+	var arch_r := road_half_width + 1.65  # 0.15m clearance behind 0.10m-thick guardrail outer face
 	var arch_segs := 12
 
 	for t_var in tunnels:
@@ -484,7 +525,8 @@ func _build_tunnels() -> void:
 		var i0 := clampi(int(t["start_idx"]), 0, samples.size() - 2)
 		var i1 := clampi(int(t["end_idx"]), i0 + 1, samples.size() - 1)
 
-		# Smooth arch vault shell for mountain bore tunnels
+		# Smooth single-sided strictly inward-facing arch vault shell for mountain bore tunnels
+		inner_st.set_smooth_group(0)
 		for i in range(i0, i1):
 			var a: Dictionary = samples[i]
 			var b: Dictionary = samples[i + 1]
@@ -494,6 +536,7 @@ func _build_tunnels() -> void:
 			var rb := Vector3(float(b["rx"]), 0.0, float(b["rz"]))
 			var va := float(a["s"]) * 0.08
 			var vb := float(b["s"]) * 0.08
+			var center_mid := (pa + pb) * 0.5 + Vector3(0.0, TUNNEL_CLEAR_HEIGHT * 0.35, 0.0)
 
 			for k in range(arch_segs):
 				var t0 := float(k) / float(arch_segs)
@@ -508,12 +551,12 @@ func _build_tunnels() -> void:
 				var v1 := pa + ra * off1.x + Vector3(0.0, y1, 0.0)
 				var v2 := pb + rb * off1.x + Vector3(0.0, y1, 0.0)
 				var v3 := pb + rb * off0.x + Vector3(0.0, y0, 0.0)
-				inner_st.set_uv(Vector2(t0 * 2.0, va)); inner_st.add_vertex(v0)
-				inner_st.set_uv(Vector2(t1 * 2.0, va)); inner_st.add_vertex(v1)
-				inner_st.set_uv(Vector2(t1 * 2.0, vb)); inner_st.add_vertex(v2)
-				inner_st.set_uv(Vector2(t0 * 2.0, va)); inner_st.add_vertex(v0)
-				inner_st.set_uv(Vector2(t1 * 2.0, vb)); inner_st.add_vertex(v2)
-				inner_st.set_uv(Vector2(t0 * 2.0, vb)); inner_st.add_vertex(v3)
+				var qmid := (v0 + v1 + v2 + v3) * 0.25
+				var inward_n := (center_mid - qmid).normalized()
+				_push_inward_wall_quad_uv(
+					inner_st, v0, v1, v2, v3, inward_n,
+					Vector2(t0 * 2.0, va), Vector2(t1 * 2.0, va), Vector2(t1 * 2.0, vb), Vector2(t0 * 2.0, vb),
+				)
 
 		var last_ls := -999.0
 		for i in range(i0 + 1, i1):
@@ -532,9 +575,9 @@ func _build_tunnels() -> void:
 			_add_tunnel_portal(idx, dir_sign, t_name, arch_r)
 
 	for pair in [
-		["HuandaoTunnelsShell", inner_st, _mats["tunnel_inner"], true],
-		["UnderpassRetainingWalls", trench_st, _mats["tunnel_portal"], true],
-		["UnderpassCopingApron", coping_st, _mats["concrete"], false],
+		["HuandaoTunnelsShell", inner_st, _mats["tunnel_inner"], GeometryInstance3D.SHADOW_CASTING_SETTING_DOUBLE_SIDED],
+		["UnderpassRetainingWalls", trench_st, _mats["tunnel_portal"], GeometryInstance3D.SHADOW_CASTING_SETTING_ON],
+		["UnderpassCopingApron", coping_st, _mats["coping_apron"], GeometryInstance3D.SHADOW_CASTING_SETTING_OFF],
 	]:
 		var st: SurfaceTool = pair[1]
 		st.generate_normals()
@@ -544,7 +587,7 @@ func _build_tunnels() -> void:
 			var mi := MeshInstance3D.new()
 			mi.name = pair[0]
 			mi.mesh = mesh
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if pair[3] else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mi.cast_shadow = pair[3]
 			add_child(mi)
 
 	if not led_xforms.is_empty():
@@ -568,14 +611,17 @@ func _build_underpass_tunnel(
 	var ci1 := clampi(int(t.get("covered_end_idx", t["end_idx"])), ci0 + 1, samples.size() - 1)
 	var ri1 := clampi(int(t.get("ramp_end_idx", t["end_idx"])), ci1 + 1, samples.size() - 1)
 	var surf_y := float(t.get("surface_y", 5.2))
-	var wall_top_y := surf_y + 0.85
+	var wall_thick := 0.45  # Solid wall thickness eliminates 0m double-sided shadow acne & Z-fighting
 	var apron_y := surf_y + 0.36
+	var wall_top_y := apron_y + 0.65  # Matches former parapet lip top in a single continuous wall
 	var apron_w := 20.0  # Seals widened terrain cutout edges cleanly under concrete sidewalk apron
 	var box_h := 7.0     # Clean rectangular cut-and-cover headroom beneath city ground (5.2m)
 
-	# 1. Open-air U-trench retaining walls + top coping aprons on BOTH ramps
-	for span in [[ri0, ci0], [ci1, ri1]]:
-		for i in range(span[0], span[1]):
+	# 1. Open-air U-trench retaining walls (solid 0.45m thick, single-sided faces) + top coping aprons on BOTH ramps
+	for span_idx in range(2):
+		var s_lo: int = ri0 if span_idx == 0 else ci1
+		var s_hi: int = ci0 if span_idx == 0 else ri1
+		for i in range(s_lo, s_hi):
 			var a: Dictionary = samples[i]
 			var b: Dictionary = samples[i + 1]
 			var pa := Vector3(float(a["x"]), float(a["y"]) + TRACK_Y_OFFSET, float(a["z"]))
@@ -587,36 +633,63 @@ func _build_underpass_tunnel(
 
 			for side_v in [-1.0, 1.0]:
 				var side: float = float(side_v)
+				var inward_n := -(ra + rb).normalized() * side
 				var base_a := pa + ra * (side * wall_r)
 				var base_b := pb + rb * (side * wall_r)
-				var top_a := Vector3(base_a.x, maxf(wall_top_y, pa.y + 1.05), base_a.z)
-				var top_b := Vector3(base_b.x, maxf(wall_top_y, pb.y + 1.05), base_b.z)
+				var out_a := pa + ra * (side * (wall_r + wall_thick))
+				var out_b := pb + rb * (side * (wall_r + wall_thick))
+				var top_ay := maxf(wall_top_y, pa.y + 1.05)
+				var top_by := maxf(wall_top_y, pb.y + 1.05)
+				var top_a := Vector3(base_a.x, top_ay, base_a.z)
+				var top_b := Vector3(base_b.x, top_by, base_b.z)
+				var out_top_a := Vector3(out_a.x, top_ay, out_a.z)
+				var out_top_b := Vector3(out_b.x, top_by, out_b.z)
 				var bot_a := base_a + Vector3(0.0, -0.8, 0.0)
 				var bot_b := base_b + Vector3(0.0, -0.8, 0.0)
-				_push_double_quad_uv(
-					trench_st, bot_a, bot_b, top_b, top_a,
+				var out_bot_a := out_a + Vector3(0.0, -0.8, 0.0)
+				var out_bot_b := out_b + Vector3(0.0, -0.8, 0.0)
+				# Inner face (strictly inward) + outer face (+0.45m, strictly outward) + top cap (strictly up)
+				_push_inward_wall_quad_uv(
+					trench_st, bot_a, bot_b, top_b, top_a, inward_n,
 					Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0), Vector2(sa, 0.0)
 				)
+				_push_inward_wall_quad_uv(
+					trench_st, out_bot_a, out_bot_b, out_top_b, out_top_a, -inward_n,
+					Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0), Vector2(sa, 0.0)
+				)
+				_push_up_quad_uv(
+					trench_st, top_a, out_top_a, out_top_b, top_b,
+					Vector2(sa, 0.0), Vector2(sa, 0.1), Vector2(sb, 0.1), Vector2(sb, 0.0)
+				)
+				# Seal open outer ramp ends (ri0 and ri1)
+				if (span_idx == 0 and i == s_lo) or (span_idx == 1 and i == s_hi - 1):
+					var is_start := (span_idx == 0 and i == s_lo)
+					var end_n := -Vector3(float(a["fx"]), 0.0, float(a["fz"])).normalized() if is_start else Vector3(float(b["fx"]), 0.0, float(b["fz"])).normalized()
+					var eb_in := bot_a if is_start else bot_b
+					var eb_out := out_bot_a if is_start else out_bot_b
+					var et_out := out_top_a if is_start else out_top_b
+					var et_in := top_a if is_start else top_b
+					_push_inward_wall_quad_uv(
+						trench_st, eb_in, eb_out, et_out, et_in, end_n,
+						Vector2(0.0, 1.0), Vector2(0.1, 1.0), Vector2(0.1, 0.0), Vector2(0.0, 0.0)
+					)
 
-				# Wide horizontal coping collar sealing grass edge cleanly against retaining wall
-				var ap_in_a := Vector3(base_a.x, apron_y, base_a.z)
-				var ap_in_b := Vector3(base_b.x, apron_y, base_b.z)
-				var ap_out_a := ap_in_a + ra * (side * apron_w)
-				var ap_out_b := ap_in_b + rb * (side * apron_w)
+				# Wide horizontal coping collar starts outside the solid retaining wall (no coplanar overlap)
+				var ap_in_a := Vector3(out_a.x, apron_y, out_a.z)
+				var ap_in_b := Vector3(out_b.x, apron_y, out_b.z)
+				var ap_out_a := Vector3(base_a.x, apron_y, base_a.z) + ra * (side * apron_w)
+				var ap_out_b := Vector3(base_b.x, apron_y, base_b.z) + rb * (side * apron_w)
 				_push_up_quad_uv(
 					coping_st, ap_in_a, ap_out_a, ap_out_b, ap_in_b,
 					Vector2(0.0, sa), Vector2(1.0, sa), Vector2(1.0, sb), Vector2(0.0, sb)
 				)
-				# Low outer parapet lip along the trench top
-				_push_double_quad_uv(
-					trench_st,
-					ap_in_a, ap_in_b,
-					ap_in_b + Vector3(0.0, 0.65, 0.0),
-					ap_in_a + Vector3(0.0, 0.65, 0.0),
-					Vector2(sa, 0.2), Vector2(sb, 0.2), Vector2(sb, 0.0), Vector2(sa, 0.0)
-				)
 
 	# 2. Covered rectangular cut-and-cover underpass box underneath surface ground & cross-roads
+	#    Single-sided inward interior shell + 0.45m/0.50m separated outward shadow-blocking shell
+	#    eliminates both coplanar opposing faces and grazing sawtooth shadow acne at the roof-wall seam.
+	var outer_wall_r := wall_r + wall_thick
+	var outer_roof_h := box_h + 0.50  # Still ~0.72m below 5.20m surface terrain
+	inner_st.set_smooth_group(-1)  # Crisp 90° box-tunnel wall/ceiling normals
 	for i in range(ci0, ci1):
 		var a: Dictionary = samples[i]
 		var b: Dictionary = samples[i + 1]
@@ -626,6 +699,7 @@ func _build_underpass_tunnel(
 		var rb := Vector3(float(b["rx"]), 0.0, float(b["rz"]))
 		var sa := float(a["s"]) * 0.08
 		var sb := float(b["s"]) * 0.08
+		var right_n := (ra + rb).normalized()
 
 		var bl_a := pa - ra * wall_r + Vector3(0.0, -0.8, 0.0)
 		var bl_b := pb - rb * wall_r + Vector3(0.0, -0.8, 0.0)
@@ -636,10 +710,24 @@ func _build_underpass_tunnel(
 		var br_a := pa + ra * wall_r + Vector3(0.0, -0.8, 0.0)
 		var br_b := pb + rb * wall_r + Vector3(0.0, -0.8, 0.0)
 
-		# Side walls + flat dark concrete roof ceiling
-		_push_double_quad_uv(inner_st, bl_a, bl_b, tl_b, tl_a, Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0), Vector2(sa, 0.0))
-		_push_double_quad_uv(inner_st, br_a, br_b, tr_b, tr_a, Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0), Vector2(sa, 0.0))
-		_push_double_quad_uv(inner_st, tl_a, tl_b, tr_b, tr_a, Vector2(0.0, sa), Vector2(0.0, sb), Vector2(1.0, sb), Vector2(1.0, sa))
+		# Inner single-sided walls + flat ceiling (strictly inward)
+		_push_inward_wall_quad_uv(inner_st, bl_a, bl_b, tl_b, tl_a, right_n, Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0), Vector2(sa, 0.0))
+		_push_inward_wall_quad_uv(inner_st, br_a, br_b, tr_b, tr_a, -right_n, Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0), Vector2(sa, 0.0))
+		_push_inward_wall_quad_uv(inner_st, tl_a, tl_b, tr_b, tr_a, Vector3.DOWN, Vector2(0.0, sa), Vector2(0.0, sb), Vector2(1.0, sb), Vector2(1.0, sa))
+
+		# Outer shadow-blocking box shell separated by 0.45m (walls) and 0.50m (roof)
+		var obl_a := pa - ra * outer_wall_r + Vector3(0.0, -0.8, 0.0)
+		var obl_b := pb - rb * outer_wall_r + Vector3(0.0, -0.8, 0.0)
+		var otl_a := pa - ra * outer_wall_r + Vector3(0.0, outer_roof_h, 0.0)
+		var otl_b := pb - rb * outer_wall_r + Vector3(0.0, outer_roof_h, 0.0)
+		var otr_a := pa + ra * outer_wall_r + Vector3(0.0, outer_roof_h, 0.0)
+		var otr_b := pb + rb * outer_wall_r + Vector3(0.0, outer_roof_h, 0.0)
+		var obr_a := pa + ra * outer_wall_r + Vector3(0.0, -0.8, 0.0)
+		var obr_b := pb + rb * outer_wall_r + Vector3(0.0, -0.8, 0.0)
+
+		_push_inward_wall_quad_uv(trench_st, obl_a, obl_b, otl_b, otl_a, -right_n, Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0), Vector2(sa, 0.0))
+		_push_inward_wall_quad_uv(trench_st, obr_a, obr_b, otr_b, otr_a, right_n, Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0), Vector2(sa, 0.0))
+		_push_up_quad_uv(trench_st, otl_a, otr_a, otr_b, otl_b, Vector2(0.0, sa), Vector2(1.0, sa), Vector2(1.0, sb), Vector2(0.0, sb))
 
 	# Warm overhead LED strips inside covered underpass box every 15m
 	var last_ls := -999.0
@@ -653,7 +741,8 @@ func _build_underpass_tunnel(
 		var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
 		led_xforms.append(Transform3D(Basis.looking_at(fwd, Vector3.UP), p))
 
-	# 3. Clean portal headwalls & green signs at both underground entrances (visible plunging down ramp!)
+	# 3. Clean portal headwalls & green signs at both underground entrances (strictly outside z >= 0
+	#    so top_beam bottom never overlaps the covered tunnel roof ceiling).
 	for end_pair in [[ci0, -1.0], [ci1, 1.0]]:
 		var idx: int = end_pair[0]
 		var dir_sign: float = end_pair[1]
@@ -664,13 +753,13 @@ func _build_underpass_tunnel(
 		portal.position = pos
 		portal.basis = Basis.looking_at(fwd, Vector3.UP)
 
-		var head_h := maxf(surf_y + 1.0 - (pos.y + box_h), 2.2)
+		var head_h := maxf(wall_top_y + 0.08 - (pos.y + box_h), 2.28)
 		var top_beam := MeshInstance3D.new()
 		var bm := BoxMesh.new()
-		bm.size = Vector3(wall_r * 2.0 + 16.0, head_h, 3.2)
+		bm.size = Vector3(wall_r * 2.0 + 16.0, head_h, 1.6)
 		bm.material = _mats["tunnel_portal"]
 		top_beam.mesh = bm
-		top_beam.position = Vector3(0.0, box_h + head_h * 0.5, 0.0)
+		top_beam.position = Vector3(0.0, box_h + head_h * 0.5, 0.80)
 		portal.add_child(top_beam)
 
 		var sign_plate := MeshInstance3D.new()
@@ -678,7 +767,7 @@ func _build_underpass_tunnel(
 		sp.size = Vector3(14.5, 2.1, 0.34)
 		sp.material = _mats["sign_green"]
 		sign_plate.mesh = sp
-		sign_plate.position = Vector3(0.0, box_h + 1.05, 1.72)
+		sign_plate.position = Vector3(0.0, box_h + 1.05, 1.82)
 		portal.add_child(sign_plate)
 
 		var lbl := Label3D.new()
@@ -687,7 +776,7 @@ func _build_underpass_tunnel(
 		lbl.pixel_size = 0.017
 		lbl.modulate = Color.WHITE
 		lbl.outline_size = 8
-		lbl.position = Vector3(0.0, box_h + 1.05, 1.98)
+		lbl.position = Vector3(0.0, box_h + 1.05, 2.08)
 		portal.add_child(lbl)
 		add_child(portal)
 

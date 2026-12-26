@@ -433,7 +433,7 @@ func _add_lights_and_fx(bsize: Vector3) -> void:
 	var front_z := -bsize.z * 0.49
 	var rear_z := bsize.z * 0.475
 
-	if is_player:
+	if is_player and not (OS.has_feature("android") or OS.has_feature("ios")):
 		for sx in [-1.0, 1.0]:
 			var spot := SpotLight3D.new()
 			spot.position = Vector3(sx * half_w, 0.68, front_z)

@@ -113,6 +113,9 @@ var _transition_in_progress: bool = false
 
 
 func _ready() -> void:
+	if OS.has_feature("android") or OS.has_feature("ios"):
+		Engine.max_fps = 0
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	_register_driving_actions()
 	_load_handling_data()
 	_discover_cars()
@@ -178,11 +181,24 @@ func _discover_cars() -> void:
 		dir.list_dir_begin()
 		var fname := dir.get_next()
 		while not fname.is_empty():
-			if not dir.current_is_dir() and fname.to_lower().ends_with(".glb"):
-				var id := fname.get_basename()
-				found[id] = MODELS_DIR.path_join(fname)
+			if not dir.current_is_dir():
+				var clean := fname
+				if clean.ends_with(".remap"):
+					clean = clean.trim_suffix(".remap")
+				elif clean.ends_with(".import"):
+					clean = clean.trim_suffix(".import")
+				if clean.to_lower().ends_with(".glb"):
+					var id := clean.get_basename()
+					var path := MODELS_DIR.path_join(clean)
+					if not found.has(id) and ResourceLoader.exists(path):
+						found[id] = path
 			fname = dir.get_next()
 		dir.list_dir_end()
+	for id in CAR_ORDER:
+		if not found.has(id):
+			var path := MODELS_DIR.path_join("%s.glb" % id)
+			if ResourceLoader.exists(path):
+				found[id] = path
 
 	for id in CAR_ORDER:
 		if found.has(id):

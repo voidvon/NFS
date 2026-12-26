@@ -8,6 +8,12 @@ const HEIGHTMAP_META_PATH: String = "res://resources/xiamen/xiamen_heightmap.jso
 const TERRAIN_BIN_PATH: String = "res://resources/xiamen/xiamen_terrain_mesh.bin"
 const OCEAN_MASK_PATH: String = "res://resources/xiamen/xiamen_ocean_mask.png"
 const ENV_TEX_DIR: String = "res://assets/textures/env"
+const ENV_HQ_TEX_DIR: String = "res://assets/textures/env_hq"
+
+const TWIN_TOWER_A: Vector2 = Vector2(-2164.3, 2946.8)
+const TWIN_TOWER_B: Vector2 = Vector2(-2112.3, 3002.0)
+const GAOQI_TERM_POS: Vector2 = Vector2(220.0, -2740.0)
+const GAOQI_TERM_YAW_DEG: float = 35.0
 
 const CHUNK_SIZE: float = 500.0
 const LOAD_RADIUS: int = 2  # 5x5 active streaming window (~2.5 km)
@@ -30,12 +36,15 @@ var _last_center_chunk: Vector2i = Vector2i(99999, 99999)
 var _materials: Dictionary = {}
 var _road_mats: Dictionary = {}
 var _bldg_mats: Dictionary = {}
-var _tree_trunk_mesh: CylinderMesh
-var _tree_crown_mesh: SphereMesh
+var _bldg_shader: Shader
 var _chunk_root: Node3D
 var _home_spawn: Transform3D = Transform3D.IDENTITY
 var _island_poly: PackedVector2Array = PackedVector2Array()
 var _major_roads: Array = []
+var _track_builder: HuandaoTrackBuilder
+var _scatter: XiamenScatterManager
+var _underpass_ramps: Array[Dictionary] = [] # {a: Vector2, b: Vector2}
+var _skipped_buildings_count: int = 0
 
 # Real-world 1:2 DEM heightmap (bilinear lookup for grounding buildings, roads, trees, landmarks)
 var _hm_w: int = 0
@@ -53,10 +62,28 @@ var _surf_grid: PackedColorArray = PackedColorArray()
 var _lake_polys_cache: Array[PackedVector2Array] = []
 
 
+func set_track_builder(track: HuandaoTrackBuilder) -> void:
+	_track_builder = track
+	_cache_underpass_ramps()
+
+
+func get_scatter_manager() -> XiamenScatterManager:
+	return _scatter
+
+
+func preload_scatter_assets_async(progress_cb: Callable = Callable()) -> void:
+	if _scatter == null:
+		_scatter = XiamenScatterManager.new()
+		_scatter.name = "XiamenScatterManager"
+		add_child(_scatter)
+	await _scatter.preload_assets_async(progress_cb)
+
+
 func build_world() -> void:
 	_init_materials()
 	_load_heightmap()
 	_load_metadata()
+	_cache_underpass_ramps()
 
 	_chunk_root = Node3D.new()
 	_chunk_root.name = "Chunks"
@@ -70,6 +97,8 @@ func build_world() -> void:
 
 	# Synchronously populate immediate spawn neighborhood so first frame is complete.
 	var start_pos := _home_spawn.origin
+	if _track_builder != null and not _track_builder.samples.is_empty():
+		start_pos = _track_builder.get_start_transform().origin
 	var start_key := _pos_to_chunk(start_pos)
 	_last_center_chunk = start_key
 	for dz in range(-LOAD_RADIUS, LOAD_RADIUS + 1):
@@ -80,6 +109,13 @@ func build_world() -> void:
 			elif chunk_index.has(k):
 				pending_queue.append(k)
 	_sort_pending_queue(start_key)
+
+	if _scatter == null:
+		_scatter = XiamenScatterManager.new()
+		_scatter.name = "XiamenScatterManager"
+		add_child(_scatter)
+	_scatter.initialize(self, _track_builder, "medium")
+	_scatter.build_priority_regions(start_pos)
 
 
 func update_streaming(player_pos: Vector3) -> void:
@@ -114,6 +150,9 @@ func update_streaming(player_pos: Vector3) -> void:
 			continue
 		_instantiate_chunk(nxt)
 		built += 1
+
+	if _scatter != null:
+		_scatter.update_streaming(player_pos)
 
 
 func get_home_spawn_transform() -> Transform3D:
@@ -271,6 +310,45 @@ func _load_tex(fname: String) -> Texture2D:
 	return null
 
 
+func _load_hq_tex(fname: String) -> Texture2D:
+	var path := "%s/%s" % [ENV_HQ_TEX_DIR, fname]
+	if ResourceLoader.exists(path):
+		return load(path) as Texture2D
+	return null
+
+
+func _make_bldg_mat(
+	tex_file: String,
+	mask_file: String = "",
+	tint: Color = Color.WHITE,
+	base_rough: float = 0.78,
+	glass_rough: float = 0.14,
+	base_metal: float = 0.05,
+	glass_metal: float = 0.62,
+	is_hq: bool = false,
+	ao_strength: float = 1.0,
+	uv_scale: Vector2 = Vector2.ONE
+) -> ShaderMaterial:
+	var sm := ShaderMaterial.new()
+	sm.shader = _bldg_shader
+	var t := _load_hq_tex(tex_file) if is_hq else _load_tex(tex_file)
+	if t != null:
+		sm.set_shader_parameter("albedo_tex", t)
+	if not mask_file.is_empty():
+		var mt := _load_tex(mask_file)
+		if mt != null:
+			sm.set_shader_parameter("mask_tex", mt)
+			sm.set_shader_parameter("use_mask", true)
+	sm.set_shader_parameter("tint_color", tint)
+	sm.set_shader_parameter("base_roughness", base_rough)
+	sm.set_shader_parameter("glass_roughness", glass_rough)
+	sm.set_shader_parameter("base_metallic", base_metal)
+	sm.set_shader_parameter("glass_metallic", glass_metal)
+	sm.set_shader_parameter("ao_strength", ao_strength)
+	sm.set_shader_parameter("uv_scale", uv_scale)
+	return sm
+
+
 func _make_tiled_mat(
 	tex_file: String,
 	tint: Color = Color.WHITE,
@@ -316,23 +394,47 @@ func _init_materials() -> void:
 	lake_mat.roughness = 0.14
 	lake_mat.metallic = 0.12
 
-	_materials["twin_tower"] = _make_tiled_mat(
-		"facade_modern_04.png", Color(0.86, 0.95, 1.0), 0.18, 0.72, Vector3(0.03, 0.03, 0.03), true, true
+	_bldg_shader = load("res://shaders/xiamen_building.gdshader") as Shader
+
+	_materials["twin_tower"] = _make_bldg_mat(
+		"facade_modern_06.png", "facade_modern_06_mk.png", Color(0.88, 0.96, 1.0), 0.36, 0.11, 0.25, 0.78, false, 0.35, Vector2(0.11, 0.11)
+	)
+	_materials["twin_podium"] = _make_bldg_mat(
+		"facade_stone_light.png", "", Color(0.94, 0.95, 0.96), 0.62, 0.62, 0.08, 0.08, true, 0.65, Vector2(0.10, 0.10)
 	)
 	_materials["white_steel"] = StandardMaterial3D.new()
 	var ws: StandardMaterial3D = _materials["white_steel"]
 	ws.albedo_color = Color(0.92, 0.95, 0.98, 1.0)
-	ws.roughness = 0.32
-	ws.metallic = 0.55
+	ws.roughness = 0.28
+	ws.metallic = 0.58
+
+	_materials["dark_iron"] = StandardMaterial3D.new()
+	var di: StandardMaterial3D = _materials["dark_iron"]
+	di.albedo_color = Color(0.18, 0.20, 0.22, 1.0)
+	di.roughness = 0.45
+	di.metallic = 0.72
+
+	_materials["flag_red"] = StandardMaterial3D.new()
+	var fr: StandardMaterial3D = _materials["flag_red"]
+	fr.albedo_color = Color(0.82, 0.16, 0.14, 1.0)
+	fr.roughness = 0.72
+	fr.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 	_materials["fort_stone"] = _make_tiled_mat(
-		"facade_brick_stone.png", Color(0.95, 0.92, 0.86), 0.88, 0.05, Vector3(0.08, 0.08, 0.08), true, true
+		"facade_brick_stone.png", Color(0.93, 0.90, 0.84), 0.88, 0.04, Vector3(0.08, 0.08, 0.08), true, true
 	)
-	_materials["tree_bark"] = _make_tiled_mat("veg_bark.png", Color.WHITE, 0.92, 0.0)
-	_materials["tree_leaf"] = StandardMaterial3D.new()
-	var tl: StandardMaterial3D = _materials["tree_leaf"]
-	tl.albedo_color = Color(0.19, 0.48, 0.24, 1.0)
-	tl.roughness = 0.88
+	_materials["heritage_brick_lm"] = _make_bldg_mat(
+		"wall_brick_heritage.png", "", Color(0.96, 0.90, 0.86), 0.86, 0.86, 0.02, 0.02, true, 0.5, Vector2(0.18, 0.18)
+	)
+	_materials["terracotta_lm"] = _make_bldg_mat(
+		"roof_terracotta_tiles.png", "", Color(1.0, 0.94, 0.90), 0.76, 0.76, 0.03, 0.03, true, 0.4, Vector2(0.22, 0.22)
+	)
+	_materials["airport_canopy"] = _make_tiled_mat(
+		"concrete_panel.png", Color(0.92, 0.95, 0.97), 0.52, 0.26, Vector3(0.05, 0.05, 0.05), true, true
+	)
+	_materials["airport_glass"] = _make_bldg_mat(
+		"facade_modern_04.png", "facade_modern_04_mk.png", Color(0.86, 0.94, 1.0), 0.42, 0.12, 0.22, 0.74, false, 0.3, Vector2(0.09, 0.09)
+	)
 
 	# Shared road materials (Asphalt 8 tileables, matte specular to avoid grazing-angle shimmer)
 	_road_mats["express"] = _make_tiled_mat("road_asphalt_express.png", Color(0.92, 0.94, 0.98), 0.88, 0.02)
@@ -344,28 +446,24 @@ func _init_materials() -> void:
 		if rm != null:
 			rm.metallic_specular = 0.28
 
-	# Shared building facade materials mapped to real-meter UVs
-	_bldg_mats["modern_glass"] = _make_tiled_mat("facade_modern_02.png", Color(0.92, 0.96, 1.0), 0.22, 0.62)
-	_bldg_mats["modern_light"] = _make_tiled_mat("facade_modern_01.png", Color(0.98, 0.97, 0.94), 0.56, 0.16)
-	_bldg_mats["brick_warm"] = _make_tiled_mat("facade_brick_warm.png", Color(0.98, 0.92, 0.88), 0.82, 0.04)
-	_bldg_mats["concrete_port"] = _make_tiled_mat("concrete_port.png", Color(0.92, 0.93, 0.92), 0.86, 0.08)
-	_bldg_mats["hangar"] = _make_tiled_mat("airport_hangar_wall.png", Color(0.94, 0.95, 0.92), 0.64, 0.32)
-	_bldg_mats["coastal_stucco"] = _make_tiled_mat("facade_wall_coastal.png", Color(1.0, 0.97, 0.92), 0.80, 0.04)
-
-	# Reusable lightweight tree meshes for MultiMeshInstance3D
-	_tree_trunk_mesh = CylinderMesh.new()
-	_tree_trunk_mesh.top_radius = 0.28
-	_tree_trunk_mesh.bottom_radius = 0.42
-	_tree_trunk_mesh.height = 4.5
-	_tree_trunk_mesh.radial_segments = 6
-	_tree_trunk_mesh.material = _materials["tree_bark"]
-
-	_tree_crown_mesh = SphereMesh.new()
-	_tree_crown_mesh.radius = 2.9
-	_tree_crown_mesh.height = 4.6
-	_tree_crown_mesh.radial_segments = 8
-	_tree_crown_mesh.rings = 4
-	_tree_crown_mesh.material = _materials["tree_leaf"]
+	# Upgraded building facade & structural materials using WebGL 2 xiamen_building.gdshader + _mk gloss masks
+	_bldg_mats["modern_light"] = _make_bldg_mat("facade_modern_01.png", "facade_modern_01_mk.png", Color(0.98, 0.97, 0.95), 0.74, 0.15, 0.05, 0.56)
+	_bldg_mats["modern_glass"] = _make_bldg_mat("facade_modern_02.png", "facade_modern_02_mk.png", Color(0.92, 0.96, 1.0), 0.58, 0.12, 0.14, 0.70)
+	_bldg_mats["modern_03"] = _make_bldg_mat("facade_modern_03.png", "", Color(0.96, 0.97, 1.0), 0.38, 0.38, 0.32, 0.32)
+	_bldg_mats["modern_04"] = _make_bldg_mat("facade_modern_04.png", "facade_modern_04_mk.png", Color(0.94, 0.97, 1.0), 0.62, 0.13, 0.12, 0.68)
+	_bldg_mats["modern_05"] = _make_bldg_mat("facade_modern_05.png", "facade_modern_05_mk.png", Color(0.98, 0.97, 0.95), 0.66, 0.14, 0.08, 0.60)
+	_bldg_mats["modern_06"] = _make_bldg_mat("facade_modern_06.png", "facade_modern_06_mk.png", Color(0.92, 0.97, 1.0), 0.50, 0.12, 0.18, 0.74)
+	_bldg_mats["glass_teal"] = _make_bldg_mat("facade_glass_teal.png", "", Color(0.95, 0.98, 0.98), 0.24, 0.24, 0.54, 0.54, true)
+	# XMU / Baicheng red-brick buildings: windowed facade tinted warm terracotta + heritage brick ground accents!
+	_bldg_mats["brick_warm"] = _make_bldg_mat("facade_modern_01.png", "facade_modern_01_mk.png", Color(1.06, 0.78, 0.66), 0.80, 0.16, 0.03, 0.48)
+	_bldg_mats["heritage_brick"] = _make_bldg_mat("wall_brick_heritage.png", "", Color(0.98, 0.94, 0.90), 0.86, 0.86, 0.02, 0.02, true)
+	_bldg_mats["coastal_stucco"] = _make_bldg_mat("facade_wall_coastal.png", "", Color(1.0, 0.97, 0.92), 0.82, 0.82, 0.03, 0.03)
+	_bldg_mats["concrete_port"] = _make_bldg_mat("concrete_port.png", "", Color(0.92, 0.93, 0.92), 0.86, 0.86, 0.06, 0.06)
+	_bldg_mats["hangar"] = _make_bldg_mat("airport_hangar_wall.png", "", Color(0.94, 0.95, 0.92), 0.64, 0.64, 0.28, 0.28)
+	# Unified structural bucket (foundation, stone podium, parapet, concrete flat roof, rooftop penthouses)
+	_bldg_mats["bldg_struct"] = _make_bldg_mat("facade_stone_light.png", "", Color(0.96, 0.96, 0.95), 0.78, 0.78, 0.05, 0.05, true)
+	# Minnan terracotta tile pitched roofs (only emitted in chunks with brick_warm / coastal_stucco roofs)
+	_bldg_mats["bldg_roof_tile"] = _make_bldg_mat("roof_terracotta_tiles.png", "", Color(1.0, 0.94, 0.90), 0.76, 0.76, 0.03, 0.03, true)
 
 
 func _build_ocean() -> void:
@@ -379,6 +477,7 @@ func _build_ocean() -> void:
 	var shader := load("res://shaders/xiamen_ocean.gdshader") as Shader
 	var sm := ShaderMaterial.new()
 	sm.shader = shader
+	sm.set_shader_parameter("mobile_low_cost", OS.has_feature("android") or OS.has_feature("ios"))
 	# Mask ocean inside dry Xiamen Island interior so deep urban underpasses (e.g. Qianpu Tunnel) stay dry.
 	var mask_tex := _load_ocean_mask_texture()
 	if mask_tex != null:
@@ -412,10 +511,18 @@ func _build_island_shell() -> void:
 	var terrain_shader := load("res://shaders/xiamen_terrain.gdshader") as Shader
 	var tmat := ShaderMaterial.new()
 	tmat.shader = terrain_shader
+	tmat.set_shader_parameter("mobile_low_cost", OS.has_feature("android") or OS.has_feature("ios"))
 	tmat.set_shader_parameter("tex_coastal", _load_tex("ground_grass_coastal.png"))
 	tmat.set_shader_parameter("tex_hill", _load_tex("ground_grass_hill.png"))
 	tmat.set_shader_parameter("tex_park", _load_tex("ground_grass_park.png"))
 	tmat.set_shader_parameter("tex_sand", _load_tex("ground_sand.png"))
+	var rock_tex := _load_hq_tex("rock_granite_wall_a.png")
+	if rock_tex != null:
+		tmat.set_shader_parameter("use_tex_rock", true)
+		tmat.set_shader_parameter("tex_rock", rock_tex)
+		tmat.set_shader_parameter("tile_rock", 0.032)
+		tmat.set_shader_parameter("rock_tint", Color(0.92, 0.88, 0.82))
+		tmat.set_shader_parameter("rock_tint_strength", 0.30)
 	mesh.surface_set_material(0, tmat)
 
 	var mi := MeshInstance3D.new()
@@ -601,74 +708,513 @@ func _add_merged_flat_polys(
 	add_child(mi)
 
 
+func _cache_underpass_ramps() -> void:
+	_underpass_ramps.clear()
+	if _track_builder == null or _track_builder.samples.is_empty():
+		return
+	var samples := _track_builder.samples
+	for t_var in _track_builder.tunnels:
+		var t: Dictionary = t_var
+		if str(t.get("tunnel_kind", "")) != "underpass":
+			continue
+		var ri0 := clampi(int(t.get("ramp_start_idx", t["start_idx"])), 0, samples.size() - 2)
+		var ci0 := clampi(int(t.get("covered_start_idx", t["start_idx"])), ri0 + 1, samples.size() - 2)
+		var ci1 := clampi(int(t.get("covered_end_idx", t["end_idx"])), ci0 + 1, samples.size() - 1)
+		var ri1 := clampi(int(t.get("ramp_end_idx", t["end_idx"])), ci1 + 1, samples.size() - 1)
+		for span in [[ri0, ci0], [ci1, ri1]]:
+			for i in range(int(span[0]), int(span[1])):
+				var sa: Dictionary = samples[i]
+				var sb: Dictionary = samples[i + 1]
+				_underpass_ramps.append({
+					"a": Vector2(float(sa["x"]), float(sa["z"])),
+					"b": Vector2(float(sb["x"]), float(sb["z"])),
+				})
+
+
+func _should_skip_building(pts: PackedVector2Array, cx: float, cz: float, height: float, style: String, district: String) -> bool:
+	# 1. Skip the 2 original 95m OSM boxes replaced by sculpted Shimao Twin Towers landmark.
+	if district == "siming_harbor" and height >= 85.0:
+		var c := Vector2(cx, cz)
+		if c.distance_to(TWIN_TOWER_A) < 34.0 or c.distance_to(TWIN_TOWER_B) < 34.0:
+			return true
+	# 2. Skip hangars overlapping the upgraded Gaoqi Airport Terminal footprint.
+	if style == "hangar":
+		var rel := Vector2(cx, cz) - GAOQI_TERM_POS
+		var ang := deg_to_rad(-GAOQI_TERM_YAW_DEG)
+		var lx := rel.x * cos(ang) - rel.y * sin(ang)
+		var lz := rel.x * sin(ang) + rel.y * cos(ang)
+		if absf(lx) < 114.0 and absf(lz) < 36.0:
+			return true
+	# 3. Skip buildings clipping Qianpu Underpass ramp retaining walls (Chunk_4_2 / Chunk_5_2).
+	if not _underpass_ramps.is_empty():
+		var hw_clear := 16.5
+		var hw2 := hw_clear * hw_clear
+		for bp in pts:
+			for seg in _underpass_ramps:
+				if _dist_sq_pt_seg(bp, seg["a"], seg["b"]) < hw2:
+					return true
+		for i in range(pts.size()):
+			var mid := (pts[i] + pts[(i + 1) % pts.size()]) * 0.5
+			for seg in _underpass_ramps:
+				if _dist_sq_pt_seg(mid, seg["a"], seg["b"]) < hw2:
+					return true
+	return false
+
+
+func _dist_sq_pt_seg(p: Vector2, a: Vector2, b: Vector2) -> float:
+	var ab := b - a
+	var l2 := ab.length_squared()
+	if l2 < 0.001:
+		return p.distance_squared_to(a)
+	var t := clampf((p - a).dot(ab) / l2, 0.0, 1.0)
+	return p.distance_squared_to(a + ab * t)
+
+
 func _build_iconic_landmarks() -> void:
 	var root := Node3D.new()
 	root.name = "IconicLandmarks"
 	add_child(root)
 
-	# 1. Xiamen Twin Towers (Shimao Straits Tower) beside Xiamen Harbor road
-	var twin_y := sample_terrain_y(-2065.0, 2365.0) - 2.0
+	# 1. REAL Xiamen Twin Towers (Shimao Straits Towers) flanking START_SAMPLE_IDX=114 on Yanwu Bridge!
+	_build_shimao_twin_towers(root)
+
+	# 2. Hulishan Fort moved onto dry coastal bluff (-920, 3368) with octagonal bastion & seawall skirt
+	_build_hulishan_fort(root)
+
+	# 3. Wuyuan Bay butterfly twin-rib steel arch bridge spanning bay mouth (2460, -2520)
+	_build_wuyuan_bay_arch(root)
+
+	# 4. Gaoqi Airport Minnan wave-canopy terminal + ATC tower (220, -2740)
+	_build_gaoqi_terminal(root)
+
+
+func _build_shimao_twin_towers(parent: Node3D) -> void:
+	# Shift twin towers slightly inland (-X/-Z from Yanwu Bridge) so the podium clears the start gantry cleanly
+	var mid := (TWIN_TOWER_A + TWIN_TOWER_B) * 0.5 + Vector2(9.0, -9.0)
+	var base_y := minf(sample_terrain_y(TWIN_TOWER_A.x, TWIN_TOWER_A.y), sample_terrain_y(TWIN_TOWER_B.x, TWIN_TOWER_B.y)) - 2.0
+	var axis_ab := (TWIN_TOWER_B - TWIN_TOWER_A)
+	var yaw := atan2(axis_ab.x, axis_ab.y) # +Z points from A -> B
+
 	var twin_base := Node3D.new()
 	twin_base.name = "ShimaoTwinTowers"
-	twin_base.position = Vector3(-2065.0, twin_y, 2365.0)
-	twin_base.rotation.y = deg_to_rad(32.0)
-	for side in [-1.0, 1.0]:
-		var tower := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		bm.size = Vector3(26.0, 148.0, 44.0)
-		bm.material = _materials["twin_tower"]
-		tower.mesh = bm
-		tower.position = Vector3(side * 28.0, 74.0, 0.0)
-		twin_base.add_child(tower)
-	var podium := MeshInstance3D.new()
-	var pm := BoxMesh.new()
-	pm.size = Vector3(92.0, 16.0, 56.0)
-	pm.material = _materials["bridge"]
-	podium.mesh = pm
-	podium.position = Vector3(0.0, 8.0, 0.0)
-	twin_base.add_child(podium)
-	root.add_child(twin_base)
+	twin_base.position = Vector3(mid.x, base_y, mid.y)
+	twin_base.rotation.y = yaw
 
-	# 2. Hulishan Fort stone bastion grounded on real coastal bluff
-	var fort_y := sample_terrain_y(-920.0, 3420.0)
-	var fort := MeshInstance3D.new()
+	var half_sep := axis_ab.length() * 0.5
+	var tower_h := 152.0 # 1:2 scale of real ~300m Shimao Straits Towers
+
+	# Sculpted streamlined crescent-sail towers (broader profile matching real Shimao Straits Towers)
+	var glass_st := SurfaceTool.new()
+	glass_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var rib_st := SurfaceTool.new()
+	rib_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var rings := 12
+	var segs := 20
+	for side_v in [-1.0, 1.0]:
+		var side: float = float(side_v)
+		var cz_local := side * half_sep
+		var ring_pts: Array[Array] = []
+		for ri in range(rings + 1):
+			var t := float(ri) / float(rings)
+			var y := t * tower_h
+			# Iconic broad sail bulge peaking around 32% height, sweeping cleanly inward to razor apex
+			var swell := sin(clampf(t * 1.12, 0.0, 1.0) * PI * 0.85)
+			var w_x := lerpf(19.5, 9.5, pow(t, 1.45)) + swell * 10.5
+			var d_z := lerpf(14.5, 5.5, pow(t, 1.6)) + swell * 5.2
+			var lean_z := -side * (sin(t * PI) * 4.5 + pow(t, 2.0) * 6.0)
+			var pts_r: Array[Vector3] = []
+			for si in range(segs):
+				var ang := TAU * float(si) / float(segs)
+				var sx := cos(ang)
+				var sz := sin(ang)
+				var pinch := 1.0 - 0.24 * pow(absf(sx), 3.0)
+				var vx := sx * w_x
+				var vz := cz_local + lean_z + sz * d_z * pinch
+				var vy := y
+				if t > 0.76:
+					var cap_t := (t - 0.76) / 0.24
+					vy += cap_t * (-sz * side * 11.0 + (1.0 - absf(sx)) * 5.0)
+				pts_r.append(Vector3(vx, vy, vz))
+			ring_pts.append(pts_r)
+
+		for ri in range(rings):
+			var r0: Array = ring_pts[ri]
+			var r1: Array = ring_pts[ri + 1]
+			var v0 := float(ri) / float(rings) * 18.0
+			var v1 := float(ri + 1) / float(rings) * 18.0
+			var ao0 := clampf(lerpf(0.80, 1.0, float(ri) / 2.5), 0.80, 1.0)
+			var ao1 := clampf(lerpf(0.80, 1.0, float(ri + 1) / 2.5), 0.80, 1.0)
+			for si in range(segs):
+				var sn := (si + 1) % segs
+				var p00: Vector3 = r0[si]
+				var p10: Vector3 = r0[sn]
+				var p11: Vector3 = r1[sn]
+				var p01: Vector3 = r1[si]
+				var u0 := float(si) / float(segs) * 7.0
+				var u1 := float(si + 1) / float(segs) * 7.0
+				_push_quad_col_uv(glass_st, p00, p10, p11, p01, Vector2(u0, v0), Vector2(u1, v0), Vector2(u1, v1), Vector2(u0, v1), Color(0.92, 0.97, 1.0, ao0), Color(0.92, 0.97, 1.0, ao1))
+
+		# Clean outward-flared white aluminum spine ribs & solid sky-lobby bands (no dark gaps)
+		for edge_si in [0, segs / 2]:
+			for ri in range(rings):
+				var p0: Vector3 = (ring_pts[ri] as Array)[edge_si]
+				var p1: Vector3 = (ring_pts[ri + 1] as Array)[edge_si]
+				var out_dir := Vector3(1.0 if edge_si == 0 else -1.0, 0.0, 0.0)
+				_push_double_fin(rib_st, p0, p1, out_dir * 1.4, 0.55)
+		for band_ri in [4, 8, rings]:
+			var br: Array = ring_pts[band_ri]
+			var bc := Vector3.ZERO
+			for vp in br:
+				bc += (vp as Vector3)
+			bc /= float(segs)
+			for si in range(segs):
+				var sn := (si + 1) % segs
+				var bp0: Vector3 = br[si]
+				var bp1: Vector3 = br[sn]
+				var n0 := Vector3(bp0.x - bc.x, 0.0, bp0.z - bc.z).normalized()
+				var n1 := Vector3(bp1.x - bc.x, 0.0, bp1.z - bc.z).normalized()
+				var bh := 1.45 if band_ri < rings else 2.2
+				_push_quad_col_uv(rib_st, bp0 + n0 * 0.55, bp1 + n1 * 0.55, bp1 + n1 * 0.55 + Vector3(0, bh, 0), bp0 + n0 * 0.55 + Vector3(0, bh, 0), Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1), Color.WHITE, Color.WHITE)
+
+		# Roof cap inside top ring
+		var top_r: Array = ring_pts[rings]
+		var top_c := Vector3.ZERO
+		for vp in top_r:
+			top_c += (vp as Vector3)
+		top_c /= float(segs)
+		for si in range(segs):
+			var sn := (si + 1) % segs
+			rib_st.set_color(Color(0.88, 0.92, 0.96, 1.0))
+			rib_st.set_uv(Vector2(0, 0)); rib_st.add_vertex(top_r[si] as Vector3)
+			rib_st.set_uv(Vector2(1, 0)); rib_st.add_vertex(top_r[sn] as Vector3)
+			rib_st.set_uv(Vector2(0.5, 1)); rib_st.add_vertex(top_c)
+
+	glass_st.generate_normals()
+	var g_mesh := glass_st.commit()
+	g_mesh.surface_set_material(0, _materials["twin_tower"])
+	var g_mi := MeshInstance3D.new()
+	g_mi.mesh = g_mesh
+	twin_base.add_child(g_mi)
+
+	rib_st.generate_normals()
+	var r_mesh := rib_st.commit()
+	r_mesh.surface_set_material(0, _materials["white_steel"])
+	var r_mi := MeshInstance3D.new()
+	r_mi.mesh = r_mesh
+	twin_base.add_child(r_mi)
+
+	# Sleek coastal podium: glazed commercial lower facade + limestone upper terrace + overhanging white canopy
+	var pod_glass := MeshInstance3D.new()
+	var pgm := BoxMesh.new()
+	pgm.size = Vector3(28.0, 14.0, axis_ab.length() + 26.0)
+	pgm.material = _materials["airport_glass"]
+	pod_glass.mesh = pgm
+	pod_glass.position = Vector3(0.0, 2.5, 0.0)
+	twin_base.add_child(pod_glass)
+
+	var pod_band := MeshInstance3D.new()
+	var pbm := BoxMesh.new()
+	pbm.size = Vector3(31.0, 3.2, axis_ab.length() + 29.0)
+	pbm.material = _materials["twin_podium"]
+	pod_band.mesh = pbm
+	pod_band.position = Vector3(0.0, 10.6, 0.0)
+	twin_base.add_child(pod_band)
+
+	var pod_roof := MeshInstance3D.new()
+	var prm := BoxMesh.new()
+	prm.size = Vector3(33.5, 1.3, axis_ab.length() + 31.5)
+	prm.material = _materials["white_steel"]
+	pod_roof.mesh = prm
+	pod_roof.position = Vector3(0.0, 12.8, 0.0)
+	twin_base.add_child(pod_roof)
+
+	parent.add_child(twin_base)
+
+
+func _push_double_fin(st: SurfaceTool, a: Vector3, b: Vector3, ext: Vector3, _thick: float) -> void:
+	var c := b + ext
+	var d := a + ext
+	st.set_color(Color.WHITE)
+	st.set_uv(Vector2(0, 0)); st.add_vertex(a)
+	st.set_uv(Vector2(1, 0)); st.add_vertex(b)
+	st.set_uv(Vector2(1, 1)); st.add_vertex(c)
+	st.set_uv(Vector2(0, 0)); st.add_vertex(a)
+	st.set_uv(Vector2(1, 1)); st.add_vertex(c)
+	st.set_uv(Vector2(0, 1)); st.add_vertex(d)
+	# Opposite face for thin aluminum fins
+	st.set_uv(Vector2(0, 0)); st.add_vertex(a)
+	st.set_uv(Vector2(1, 1)); st.add_vertex(c)
+	st.set_uv(Vector2(1, 0)); st.add_vertex(b)
+	st.set_uv(Vector2(0, 0)); st.add_vertex(a)
+	st.set_uv(Vector2(0, 1)); st.add_vertex(d)
+	st.set_uv(Vector2(1, 1)); st.add_vertex(c)
+
+
+func _build_hulishan_fort(parent: Node3D) -> void:
+	# Grounded on dry coastal bluff (-920, 3368) with deep seawall foundation to SEA_Y - 3.0
+	var fx := -920.0
+	var fz := 3368.0
+	var fy := sample_terrain_y(fx, fz)
+	var fort := Node3D.new()
 	fort.name = "HulishanFort"
-	var fm := CylinderMesh.new()
-	fm.top_radius = 38.0
-	fm.bottom_radius = 46.0
-	fm.height = 18.0
-	fm.radial_segments = 10
-	fm.material = _materials["fort_stone"]
-	fort.mesh = fm
-	fort.position = Vector3(-920.0, fort_y + 4.5, 3420.0)
-	root.add_child(fort)
+	fort.position = Vector3(fx, fy, fz)
 
-	# 3. Wuyuan Bay iconic white steel arch bridge silhouette
-	var arch := MeshInstance3D.new()
-	arch.name = "WuyuanBayArch"
-	var tm := TorusMesh.new()
-	tm.inner_radius = 74.0
-	tm.outer_radius = 81.0
-	tm.rings = 24
-	tm.ring_segments = 8
-	tm.material = _materials["white_steel"]
-	arch.mesh = tm
-	arch.position = Vector3(2460.0, -6.0, -2520.0)
-	arch.rotation_degrees = Vector3(90.0, 38.0, 0.0)
-	arch.scale = Vector3(1.0, 0.45, 0.58)
-	root.add_child(arch)
+	var base_skirt_h := maxf(fy - (SEA_Y - 3.0) + 2.0, 12.0)
+	var seawall := MeshInstance3D.new()
+	var sm := CylinderMesh.new()
+	sm.top_radius = 40.0
+	sm.bottom_radius = 48.0
+	sm.height = base_skirt_h
+	sm.radial_segments = 8
+	sm.material = _materials["fort_stone"]
+	seawall.mesh = sm
+	seawall.position = Vector3(0.0, 2.0 - base_skirt_h * 0.5, 0.0)
+	fort.add_child(seawall)
 
-	# 4. Gaoqi Airport terminal canopy grounded on real tarmac elevation
-	var term_y := sample_terrain_y(220.0, -2740.0)
-	var term := MeshInstance3D.new()
-	term.name = "GaoqiTerminal"
-	var tbm := BoxMesh.new()
-	tbm.size = Vector3(210.0, 18.0, 48.0)
-	tbm.material = _materials["white_steel"]
-	term.mesh = tbm
-	term.position = Vector3(220.0, term_y + 8.0, -2740.0)
-	term.rotation_degrees = Vector3(0.0, 35.0, 0.0)
-	root.add_child(term)
+	# Upper stone parapet ring with crenellated merlons
+	for i in range(8):
+		var a := float(i) / 8.0 * TAU + PI / 8.0
+		var wall := MeshInstance3D.new()
+		var wm := BoxMesh.new()
+		wm.size = Vector3(28.5, 4.8, 4.2)
+		wm.material = _materials["fort_stone"]
+		wall.mesh = wm
+		wall.position = Vector3(sin(a) * 35.0, 4.2, cos(a) * 35.0)
+		wall.rotation.y = a
+		fort.add_child(wall)
+		for m in [-9.0, 0.0, 9.0]:
+			var mer := MeshInstance3D.new()
+			var mm := BoxMesh.new()
+			mm.size = Vector3(4.2, 2.1, 4.6)
+			mm.material = _materials["fort_stone"]
+			mer.mesh = mm
+			var loc := Vector3(m, 7.6, 0.0).rotated(Vector3.UP, a)
+			mer.position = Vector3(sin(a) * 35.0, 0.0, cos(a) * 35.0) + loc
+			mer.rotation.y = a
+			fort.add_child(mer)
+
+	# Inner grass courtyard lawn
+	var lawn := MeshInstance3D.new()
+	var lm := CylinderMesh.new()
+	lm.top_radius = 33.0
+	lm.bottom_radius = 33.0
+	lm.height = 0.6
+	lm.radial_segments = 8
+	lm.material = _materials["grass_park"]
+	lawn.mesh = lm
+	lawn.position = Vector3(0.0, 2.1, 0.0)
+	fort.add_child(lawn)
+
+	# Historic red-brick garrison hall + terracotta pitched roof inside fort
+	var hall := MeshInstance3D.new()
+	var hm := BoxMesh.new()
+	hm.size = Vector3(24.0, 6.2, 11.0)
+	hm.material = _materials["heritage_brick_lm"]
+	hall.mesh = hm
+	hall.position = Vector3(0.0, 5.2, -10.0)
+	fort.add_child(hall)
+
+	var hroof := MeshInstance3D.new()
+	var hrm := PrismMesh.new()
+	hrm.size = Vector3(26.0, 3.8, 13.0)
+	hrm.material = _materials["terracotta_lm"]
+	hroof.mesh = hrm
+	hroof.position = Vector3(0.0, 10.1, -10.0)
+	fort.add_child(hroof)
+
+	# Krupp coastal cannon mount + barrel facing south toward Taiwan Strait
+	var mount := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 7.5
+	cm.bottom_radius = 8.2
+	cm.height = 3.2
+	cm.radial_segments = 12
+	cm.material = _materials["bridge"]
+	mount.mesh = cm
+	mount.position = Vector3(0.0, 3.8, 11.0)
+	fort.add_child(mount)
+
+	var barrel := MeshInstance3D.new()
+	var bm := CylinderMesh.new()
+	bm.top_radius = 0.55
+	bm.bottom_radius = 1.05
+	bm.height = 14.5
+	bm.radial_segments = 8
+	bm.material = _materials["dark_iron"]
+	barrel.mesh = bm
+	barrel.position = Vector3(0.0, 6.8, 15.8)
+	barrel.rotation_degrees = Vector3(78.0, 0.0, 0.0)
+	fort.add_child(barrel)
+
+	# Flagpole & red pennant
+	var pole := MeshInstance3D.new()
+	var pm := CylinderMesh.new()
+	pm.top_radius = 0.14
+	pm.bottom_radius = 0.24
+	pm.height = 24.0
+	pm.radial_segments = 6
+	pm.material = _materials["white_steel"]
+	pole.mesh = pm
+	pole.position = Vector3(-16.0, 14.0, 6.0)
+	fort.add_child(pole)
+
+	var flag := MeshInstance3D.new()
+	var fm := BoxMesh.new()
+	fm.size = Vector3(5.8, 3.2, 0.18)
+	fm.material = _materials["flag_red"]
+	flag.mesh = fm
+	flag.position = Vector3(-13.0, 24.2, 6.0)
+	fort.add_child(flag)
+
+	parent.add_child(fort)
+
+
+func _build_wuyuan_bay_arch(parent: Node3D) -> void:
+	# Twin tilted butterfly white steel arches spanning Wuyuan Bay mouth (2460, -2520)
+	var arch_root := Node3D.new()
+	arch_root.name = "WuyuanBayArch"
+	arch_root.position = Vector3(2460.0, 0.0, -2520.0)
+	arch_root.rotation_degrees = Vector3(0.0, 38.0, 0.0)
+
+	var span := 178.0
+	var deck_y := 6.8
+	var rise := 48.0
+
+	var deck := MeshInstance3D.new()
+	var dm := BoxMesh.new()
+	dm.size = Vector3(span + 44.0, 2.2, 18.0)
+	dm.material = _materials["bridge"]
+	deck.mesh = dm
+	deck.position = Vector3(0.0, deck_y, 0.0)
+	arch_root.add_child(deck)
+
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segs := 20
+	for side_v in [-1.0, 1.0]:
+		var side: float = float(side_v)
+		for i in range(segs):
+			var t0 := float(i) / float(segs)
+			var t1 := float(i + 1) / float(segs)
+			var x0 := lerpf(-span * 0.5, span * 0.5, t0)
+			var x1 := lerpf(-span * 0.5, span * 0.5, t1)
+			var h0 := sin(t0 * PI) * rise
+			var h1 := sin(t1 * PI) * rise
+			var z0 := side * (9.2 + h0 * 0.24)
+			var z1 := side * (9.2 + h1 * 0.24)
+			var p0 := Vector3(x0, deck_y + h0, z0)
+			var p1 := Vector3(x1, deck_y + h1, z1)
+			_push_double_fin(st, p0, p1, Vector3(0.0, 3.2, side * 0.8), 1.4)
+			if i > 0 and i % 2 == 0:
+				# Vertical suspender cable down to bridge deck
+				_push_double_fin(st, Vector3(x0, deck_y + 0.5, side * 8.4), p0, Vector3(0.38, 0.0, 0.0), 0.2)
+	st.generate_normals()
+	var am := st.commit()
+	am.surface_set_material(0, _materials["white_steel"])
+	var ami := MeshInstance3D.new()
+	ami.mesh = am
+	arch_root.add_child(ami)
+
+	for side_v in [-1.0, 1.0]:
+		var abut := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(22.0, 16.0, 26.0)
+		bm.material = _materials["bridge"]
+		abut.mesh = bm
+		abut.position = Vector3(float(side_v) * (span * 0.5 + 10.0), deck_y - 6.0, 0.0)
+		arch_root.add_child(abut)
+
+	parent.add_child(arch_root)
+
+
+func _build_gaoqi_terminal(parent: Node3D) -> void:
+	var ty := sample_terrain_y(GAOQI_TERM_POS.x, GAOQI_TERM_POS.y) - 0.5
+	var root := Node3D.new()
+	root.name = "GaoqiTerminal"
+	root.position = Vector3(GAOQI_TERM_POS.x, ty, GAOQI_TERM_POS.y)
+	root.rotation_degrees = Vector3(0.0, GAOQI_TERM_YAW_DEG, 0.0)
+
+	# Glass main concourse hall + stone base
+	var hall := MeshInstance3D.new()
+	var hm := BoxMesh.new()
+	hm.size = Vector3(186.0, 14.5, 44.0)
+	hm.material = _materials["airport_glass"]
+	hall.mesh = hm
+	hall.position = Vector3(0.0, 7.25, 0.0)
+	root.add_child(hall)
+
+	# Swept Minnan swallow-tail wave canopy roof
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var xs := 14
+	var w_half := 104.0
+	var d_half := 29.0
+	for i in range(xs):
+		var t0 := float(i) / float(xs)
+		var t1 := float(i + 1) / float(xs)
+		var x0 := lerpf(-w_half, w_half, t0)
+		var x1 := lerpf(-w_half, w_half, t1)
+		var e0 := 15.2 + sin(t0 * PI * 3.0) * 1.9 + pow(absf(t0 - 0.5) * 2.0, 2.2) * 3.8
+		var e1 := 15.2 + sin(t1 * PI * 3.0) * 1.9 + pow(absf(t1 - 0.5) * 2.0, 2.2) * 3.8
+		var c0 := e0 + 3.4
+		var c1 := e1 + 3.4
+		_push_up_tri(st, Vector3(x0, e0, -d_half), Vector3(x1, e1, -d_half), Vector3(x1, c1, 0.0), 0.04)
+		_push_up_tri(st, Vector3(x0, e0, -d_half), Vector3(x1, c1, 0.0), Vector3(x0, c0, 0.0), 0.04)
+		_push_up_tri(st, Vector3(x0, c0, 0.0), Vector3(x1, c1, 0.0), Vector3(x1, e1, d_half), 0.04)
+		_push_up_tri(st, Vector3(x0, c0, 0.0), Vector3(x1, e1, d_half), Vector3(x0, e0, d_half), 0.04)
+	st.generate_normals()
+	var roof_mesh := st.commit()
+	roof_mesh.surface_set_material(0, _materials["airport_canopy"])
+	var roof_mi := MeshInstance3D.new()
+	roof_mi.mesh = roof_mesh
+	root.add_child(roof_mi)
+
+	# Side boarding finger piers
+	for side_v in [-1.0, 1.0]:
+		var pier := MeshInstance3D.new()
+		var pm := BoxMesh.new()
+		pm.size = Vector3(22.0, 9.5, 58.0)
+		pm.material = _materials["airport_glass"]
+		pier.mesh = pm
+		pier.position = Vector3(float(side_v) * 78.0, 4.75, 42.0)
+		root.add_child(pier)
+
+	# Air-traffic control tower (44m tall) beside terminal
+	var shaft := MeshInstance3D.new()
+	var sm := CylinderMesh.new()
+	sm.top_radius = 4.2
+	sm.bottom_radius = 3.2
+	sm.height = 36.0
+	sm.radial_segments = 8
+	sm.material = _materials["white_steel"]
+	shaft.mesh = sm
+	shaft.position = Vector3(-118.0, 18.0, -18.0)
+	root.add_child(shaft)
+
+	var cab := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 6.8
+	cm.bottom_radius = 5.0
+	cm.height = 5.8
+	cm.radial_segments = 8
+	cm.material = _materials["airport_glass"]
+	cab.mesh = cm
+	cab.position = Vector3(-118.0, 38.8, -18.0)
+	root.add_child(cab)
+
+	var cap := MeshInstance3D.new()
+	var cpm := CylinderMesh.new()
+	cpm.top_radius = 3.0
+	cpm.bottom_radius = 7.4
+	cpm.height = 2.4
+	cpm.radial_segments = 8
+	cpm.material = _materials["white_steel"]
+	cap.mesh = cpm
+	cap.position = Vector3(-118.0, 42.9, -18.0)
+	root.add_child(cap)
+
+	parent.add_child(root)
 
 
 func _instantiate_chunk(key: Vector2i) -> void:
@@ -785,100 +1331,476 @@ func _instantiate_chunk(key: Vector2i) -> void:
 		mmi_pier.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		chunk_node.add_child(mmi_pier)
 
-	# 2. Merged buildings grouped by facade material style (grounded onto DEM slopes)
+	# 2. Detailed multi-part buildings grouped by facade material style + unified structural/roof buckets
 	var buildings: Array = data.get("buildings", [])
 	var bldg_sts: Dictionary = {}
+	var struct_st := SurfaceTool.new()
+	struct_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var roof_tile_st := SurfaceTool.new()
+	roof_tile_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var struct_tris := 0
+	var roof_tile_tris := 0
+
 	for b_var in buildings:
 		var b: Dictionary = b_var
 		var style := str(b.get("style", "modern_light"))
+		var district := str(b.get("district", ""))
 		if not _bldg_mats.has(style):
 			style = "modern_light"
 		var pts := _to_vec2_array(b.get("pts", []))
 		if pts.size() < 3:
 			continue
 		var h := float(b.get("height", 14.0))
-		var base_y := float(b.get("base_y", sample_terrain_y(float(b.get("cx", pts[0].x)), float(b.get("cz", pts[0].y)))))
-		if not bldg_sts.has(style):
+		var cx := float(b.get("cx", pts[0].x))
+		var cz := float(b.get("cz", pts[0].y))
+		if _should_skip_building(pts, cx, cz, h, style, district):
+			_skipped_buildings_count += 1
+			continue
+		var base_y := float(b.get("base_y", sample_terrain_y(cx, cz)))
+		var seed_h := absi(hash(Vector2i(int(round(cx * 2.0)), int(round(cz * 2.0)))))
+		var mat_key := _pick_building_facade_key(style, h, seed_h)
+		if not bldg_sts.has(mat_key):
 			var st := SurfaceTool.new()
 			st.begin(Mesh.PRIMITIVE_TRIANGLES)
-			bldg_sts[style] = st
-		_append_building(bldg_sts[style] as SurfaceTool, pts, base_y, h)
+			bldg_sts[mat_key] = st
+		var added := _append_building_detailed(
+			bldg_sts[mat_key] as SurfaceTool,
+			struct_st,
+			roof_tile_st,
+			pts,
+			base_y,
+			h,
+			style,
+			mat_key,
+			seed_h
+		)
+		struct_tris += int(added.x)
+		roof_tile_tris += int(added.y)
 
-	for style in bldg_sts.keys():
-		var bst: SurfaceTool = bldg_sts[style]
+	for mat_key in bldg_sts.keys():
+		var bst: SurfaceTool = bldg_sts[mat_key]
 		bst.generate_normals()
 		var bmesh := bst.commit()
-		bmesh.surface_set_material(0, _bldg_mats[style])
+		bmesh.surface_set_material(0, _bldg_mats[mat_key])
 		var bmi := MeshInstance3D.new()
+		bmi.name = "Bldg_%s" % str(mat_key)
 		bmi.mesh = bmesh
-		bmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		# Keep directional shadows crisp on main vertical shafts; skip small roof/industrial details
+		bmi.cast_shadow = (
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			if str(mat_key) == "hangar"
+			else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		)
 		chunk_node.add_child(bmi)
 
-	# 3. Instanced coastal trees along parks/forests inside this chunk (single MultiMesh pair!)
-	var tree_transforms := _scatter_chunk_trees(data.get("land", []), key)
-	if not tree_transforms.is_empty():
-		var mm_trunk := MultiMesh.new()
-		mm_trunk.transform_format = MultiMesh.TRANSFORM_3D
-		mm_trunk.mesh = _tree_trunk_mesh
-		mm_trunk.instance_count = tree_transforms.size()
+	if struct_tris > 0:
+		struct_st.generate_normals()
+		var smesh := struct_st.commit()
+		smesh.surface_set_material(0, _bldg_mats["bldg_struct"])
+		var smi := MeshInstance3D.new()
+		smi.name = "Bldg_Struct"
+		smi.mesh = smesh
+		smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		chunk_node.add_child(smi)
 
-		var mm_crown := MultiMesh.new()
-		mm_crown.transform_format = MultiMesh.TRANSFORM_3D
-		mm_crown.mesh = _tree_crown_mesh
-		mm_crown.instance_count = tree_transforms.size()
-
-		for i in range(tree_transforms.size()):
-			var base_t: Transform3D = tree_transforms[i]
-			var s := base_t.basis.get_scale().x
-			mm_trunk.set_instance_transform(
-				i, Transform3D(base_t.basis, base_t.origin + Vector3(0.0, 2.25 * s, 0.0))
-			)
-			mm_crown.set_instance_transform(
-				i, Transform3D(base_t.basis, base_t.origin + Vector3(0.0, 5.2 * s, 0.0))
-			)
-
-		var mmi_trunk := MultiMeshInstance3D.new()
-		mmi_trunk.multimesh = mm_trunk
-		mmi_trunk.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		chunk_node.add_child(mmi_trunk)
-
-		var mmi_crown := MultiMeshInstance3D.new()
-		mmi_crown.multimesh = mm_crown
-		mmi_crown.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		chunk_node.add_child(mmi_crown)
+	if roof_tile_tris > 0:
+		roof_tile_st.generate_normals()
+		var rtmesh := roof_tile_st.commit()
+		rtmesh.surface_set_material(0, _bldg_mats["bldg_roof_tile"])
+		var rtmi := MeshInstance3D.new()
+		rtmi.name = "Bldg_RoofTile"
+		rtmi.mesh = rtmesh
+		rtmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		chunk_node.add_child(rtmi)
 
 	_chunk_root.add_child(chunk_node)
 	loaded_chunks[key] = chunk_node
 
 
-func _scatter_chunk_trees(land_items: Array, key: Vector2i) -> Array[Transform3D]:
-	var result: Array[Transform3D] = []
-	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(Vector2i(key.x + 101, key.y + 307))
-	var max_trees := 64
-	for item_var in land_items:
-		var item: Dictionary = item_var
-		var kind := str(item.get("kind", ""))
-		if kind != "park" and kind != "forest":
+func _pick_building_facade_key(style: String, height: float, seed_h: int) -> String:
+	var m := seed_h % 100
+	match style:
+		"modern_light":
+			if height >= 24.0:
+				return "modern_05" if m < 45 else ("modern_03" if m < 75 else "modern_04")
+			if m < 32:
+				return "modern_light"
+			if m < 58:
+				return "modern_05"
+			if m < 78:
+				return "modern_03"
+			if m < 92:
+				return "modern_04"
+			return "coastal_stucco"
+		"modern_glass":
+			if m < 32:
+				return "modern_glass"
+			if m < 64:
+				return "modern_06"
+			if m < 84:
+				return "modern_04"
+			return "glass_teal"
+		"brick_warm":
+			# Give XMU / Baicheng buildings crisp windows (74%) + warm stucco / heritage brick accents (26%)
+			if m < 74:
+				return "brick_warm"
+			if m < 90:
+				return "coastal_stucco"
+			return "heritage_brick"
+		"coastal_stucco":
+			return "coastal_stucco" if m < 62 else "modern_05"
+		"concrete_port":
+			return "concrete_port"
+		"hangar":
+			return "hangar"
+		_:
+			return "modern_light"
+
+
+func _facade_uv_meters(mat_key: String) -> Vector2:
+	match mat_key:
+		"modern_light", "brick_warm":
+			return Vector2(9.2, 6.8) # 2 window rows -> 3.4m/floor
+		"modern_03":
+			return Vector2(10.0, 7.0) # 2 window rows
+		"modern_04":
+			return Vector2(9.6, 13.0) # 4 window rows
+		"modern_05":
+			return Vector2(9.6, 12.8) # 4 window rows
+		"modern_06":
+			return Vector2(9.2, 6.8)
+		"glass_teal":
+			return Vector2(10.0, 10.2) # 3 window rows
+		"heritage_brick":
+			return Vector2(5.5, 4.8)
+		"coastal_stucco":
+			return Vector2(7.5, 6.2)
+		_:
+			return Vector2(11.0, 9.0)
+
+
+func _bldg_tint_linear(style: String, mat_key: String, seed_h: int) -> Color:
+	var r1 := float((seed_h >> 3) % 100) / 100.0
+	var r2 := float((seed_h >> 10) % 100) / 100.0
+	var srgb := Color.WHITE
+	if style == "brick_warm" and mat_key == "brick_warm":
+		# Subtle Jiageng warm terracotta / burnt sienna / sandstone red diversity
+		srgb = Color(lerpf(0.92, 1.08, r1), lerpf(0.84, 1.02, r2), lerpf(0.80, 0.96, r2))
+	elif style == "brick_warm" and mat_key == "coastal_stucco":
+		srgb = Color(lerpf(0.94, 1.04, r1), lerpf(0.88, 0.98, r1), lerpf(0.76, 0.88, r2))
+	elif mat_key in ["modern_glass", "modern_06", "glass_teal", "modern_04"]:
+		srgb = Color(lerpf(0.84, 1.02, r1), lerpf(0.90, 1.04, r2), lerpf(0.94, 1.10, r2))
+	elif mat_key == "concrete_port" or mat_key == "hangar":
+		var v := lerpf(0.80, 1.04, r1)
+		srgb = Color(v * 0.98, v, v * 1.02)
+	else:
+		var v := lerpf(0.86, 1.08, r1)
+		var warm := lerpf(-0.04, 0.04, r2)
+		srgb = Color(v + warm, v + warm * 0.4, v - warm)
+	var lin := srgb.srgb_to_linear()
+	return Color(lin.r, lin.g, lin.b, 1.0)
+
+
+func _srgb_lin(r: float, g: float, b: float, a: float = 1.0) -> Color:
+	var c := Color(r, g, b).srgb_to_linear()
+	return Color(c.r, c.g, c.b, a)
+
+
+func _append_building_detailed(
+	wall_st: SurfaceTool,
+	struct_st: SurfaceTool,
+	roof_tile_st: SurfaceTool,
+	pts: PackedVector2Array,
+	base_y: float,
+	height: float,
+	style: String,
+	mat_key: String,
+	seed_h: int
+) -> Vector2i:
+	var cw_pts := _ensure_cw_xz(pts)
+	var n := cw_pts.size()
+	var struct_tris := 0
+	var tile_tris := 0
+
+	var foot_y := base_y - 4.0
+	var top_y := base_y + height
+	var has_podium := (height >= 9.5 and style != "hangar")
+	var pod_h := (clampf(height * 0.22, 3.0, 4.4) if height < 34.0 else 5.6) if has_podium else 0.0
+	var shaft_y0 := base_y + pod_h
+
+	# Compute centroid, bounding box, and area
+	var centroid := Vector2.ZERO
+	var bb := Rect2(cw_pts[0], Vector2.ZERO)
+	var signed_area := 0.0
+	for i in range(n):
+		var p1 := cw_pts[i]
+		var p2 := cw_pts[(i + 1) % n]
+		centroid += p1
+		bb = bb.expand(p1)
+		signed_area += p1.x * p2.y - p2.x * p1.y
+	centroid /= float(n)
+	var area := absf(signed_area) * 0.5
+	var min_side := minf(bb.size.x, bb.size.y)
+
+	# 1. Foundation skirt (dark AO grounded into slope)
+	var foot_col_bot := _srgb_lin(0.46, 0.45, 0.44, 0.68)
+	var foot_col_top := _srgb_lin(0.68, 0.66, 0.63, 0.90)
+	for i in range(n):
+		var a := cw_pts[i]
+		var b := cw_pts[(i + 1) % n]
+		var seg_len := a.distance_to(b)
+		if seg_len < 0.4:
 			continue
-		var pts := _to_vec2_array(item.get("pts", []))
-		if pts.size() < 3:
+		_push_wall_quad_col(struct_st, Vector3(a.x, foot_y, a.y), Vector3(b.x, foot_y, b.y), Vector3(b.x, base_y, b.y), Vector3(a.x, base_y, a.y), seg_len / 7.5, 4.0 / 6.0, foot_col_bot, foot_col_top)
+		struct_tris += 2
+
+	# 2. Ground-floor stone/slate podium + subtle projecting belt band
+	if has_podium:
+		var pod_bot := _srgb_lin(0.86, 0.80, 0.72, 0.78) if style == "brick_warm" else (_srgb_lin(0.40, 0.44, 0.48, 0.78) if style == "modern_glass" else _srgb_lin(0.84, 0.82, 0.78, 0.78))
+		var pod_top := _srgb_lin(0.95, 0.90, 0.82, 0.98) if style == "brick_warm" else (_srgb_lin(0.54, 0.58, 0.63, 0.96) if style == "modern_glass" else _srgb_lin(0.92, 0.90, 0.87, 0.96))
+		var pod_out := 0.28 if (area >= 120.0 and n <= 12) else 0.0
+		var p_pts := _inset_polygon_safe(cw_pts, -pod_out, area) if pod_out > 0.0 else cw_pts
+		for i in range(n):
+			var a := p_pts[i]
+			var b := p_pts[(i + 1) % n]
+			var seg_len := a.distance_to(b)
+			if seg_len < 0.4:
+				continue
+			_push_wall_quad_col(struct_st, Vector3(a.x, base_y, a.y), Vector3(b.x, base_y, b.y), Vector3(b.x, shaft_y0, b.y), Vector3(a.x, shaft_y0, a.y), seg_len / 3.8, pod_h / 3.0, pod_bot, pod_top)
+			struct_tris += 2
+		if pod_out > 0.0:
+			var ledge_col := _srgb_lin(0.92, 0.91, 0.89, 1.0)
+			for i in range(n):
+				var oa := p_pts[i]; var ob := p_pts[(i + 1) % n]
+				var ia := cw_pts[i]; var ib := cw_pts[(i + 1) % n]
+				_push_up_tri_col(struct_st, Vector3(oa.x, shaft_y0, oa.y), Vector3(ob.x, shaft_y0, ob.y), Vector3(ib.x, shaft_y0, ib.y), 0.14, ledge_col)
+				_push_up_tri_col(struct_st, Vector3(oa.x, shaft_y0, oa.y), Vector3(ib.x, shaft_y0, ib.y), Vector3(ia.x, shaft_y0, ia.y), 0.14, ledge_col)
+				struct_tris += 2
+
+	# 3. Main windowed/curtain-wall shaft with linear hue/value tint + baked vertical AO
+	var uv_m := _facade_uv_meters(mat_key)
+	var base_tint := _bldg_tint_linear(style, mat_key, seed_h)
+	var col_bot := Color(base_tint.r, base_tint.g, base_tint.b, 0.86 if has_podium else 0.72)
+	var col_top := Color(base_tint.r, base_tint.g, base_tint.b, 0.94)
+	var shaft_h := maxf(top_y - shaft_y0, 0.5)
+	for i in range(n):
+		var a := cw_pts[i]
+		var b := cw_pts[(i + 1) % n]
+		var seg_len := a.distance_to(b)
+		if seg_len < 0.4:
 			continue
-		var bb := Rect2(pts[0], Vector2.ZERO)
-		for p in pts:
-			bb = bb.expand(p)
-		var count := clampi(int(float(item.get("area", 2000.0)) / 950.0), 2, 18)
-		for _i in range(count):
-			if result.size() >= max_trees:
-				return result
-			var tx := rng.randf_range(bb.position.x, bb.end.x)
-			var tz := rng.randf_range(bb.position.y, bb.end.y)
-			if Geometry2D.is_point_in_polygon(Vector2(tx, tz), pts):
-				var ty := sample_terrain_y(tx, tz) - 0.35
-				var sc := rng.randf_range(0.85, 1.45)
-				var b := Basis.from_scale(Vector3(sc, sc, sc))
-				result.append(Transform3D(b, Vector3(tx, ty, tz)))
-	return result
+		var u_rep := maxf(0.5, seg_len / uv_m.x)
+		var v_rep := maxf(0.5, shaft_h / uv_m.y)
+		_push_wall_quad_col(wall_st, Vector3(a.x, shaft_y0, a.y), Vector3(b.x, shaft_y0, b.y), Vector3(b.x, top_y, b.y), Vector3(a.x, top_y, a.y), u_rep, v_rep, col_bot, col_top)
+
+	# 4. Roof assembly: Minnan terracotta pitched hip roof (brick_warm/coastal) OR parapet + concrete roof + penthouses
+	var use_tile_pitched := (style == "brick_warm" and area >= 24.0 and area <= 1100.0) or (style == "coastal_stucco" and area >= 30.0 and area <= 420.0 and (seed_h % 2 == 0))
+	var convex_ok := use_tile_pitched and n <= 12 and _is_fan_valid_cw(cw_pts, centroid)
+
+	if convex_ok:
+		var eave_pts := _inset_polygon_safe(cw_pts, -0.45, area)
+		var ridge_h := clampf(min_side * 0.22, 1.35, 3.3)
+		var apex := Vector3(centroid.x, top_y + ridge_h, centroid.y)
+		var tile_col := _srgb_lin(lerpf(0.92, 1.06, float(seed_h % 100) / 100.0), lerpf(0.84, 0.96, float((seed_h >> 4) % 100) / 100.0), 0.88, 1.0)
+		var eave_col := Color(tile_col.r, tile_col.g, tile_col.b, 0.84)
+		for i in range(n):
+			var p0 := eave_pts[i]
+			var p1 := eave_pts[(i + 1) % n]
+			var seg_len := p0.distance_to(p1)
+			var u0 := 0.0
+			var u1 := maxf(1.0, seg_len * 0.34)
+			var um := u1 * 0.5
+			var v_top := maxf(1.0, Vector2(centroid.x - (p0.x + p1.x) * 0.5, centroid.y - (p0.y + p1.y) * 0.5).length() * 0.36)
+			_push_up_tri_uv_col(roof_tile_st, Vector3(p0.x, top_y - 0.1, p0.y), Vector3(p1.x, top_y - 0.1, p1.y), apex, Vector2(u0, 0.0), Vector2(u1, 0.0), Vector2(um, v_top), eave_col, eave_col, tile_col)
+			tile_tris += 1
+		# White fascia eave underside
+		var trim_col := _srgb_lin(0.90, 0.87, 0.82, 0.92)
+		for i in range(n):
+			var p0 := eave_pts[i]; var p1 := eave_pts[(i + 1) % n]
+			_push_wall_quad_col(struct_st, Vector3(p0.x, top_y - 0.42, p0.y), Vector3(p1.x, top_y - 0.42, p1.y), Vector3(p1.x, top_y - 0.08, p1.y), Vector3(p0.x, top_y - 0.08, p0.y), 1.0, 0.25, trim_col, trim_col)
+			struct_tris += 2
+	else:
+		# Flat recessed architectural roof + miter-inset parapet + rooftop equipment / setback crown
+		var para_h := 0.0 if style == "hangar" else (clampf(0.55 + height * 0.012, 0.60, 1.05) if height >= 6.5 else 0.0)
+		var inner_pts := _inset_polygon_safe(cw_pts, 0.45, area) if (para_h > 0.0 and area >= 40.0) else PackedVector2Array()
+		var roof_col := (
+			_srgb_lin(0.76, 0.39, 0.31, 0.96) if style == "brick_warm"
+			else (_srgb_lin(0.38, 0.41, 0.45, 0.98) if height >= 24.0
+			else (_srgb_lin(0.54, 0.58, 0.62, 0.98) if (style == "concrete_port" or style == "hangar")
+			else _srgb_lin(0.64, 0.64, 0.62, 0.98)))
+		)
+		var roof_st := roof_tile_st if style == "brick_warm" else struct_st
+		var roof_uv := 0.24 if style == "brick_warm" else 0.09
+		var tris := Geometry2D.triangulate_polygon(cw_pts)
+		var roof_y := top_y + (0.04 if para_h == 0.0 else 0.0)
+		for t in range(0, tris.size(), 3):
+			var p0 := cw_pts[tris[t]]
+			var p1 := cw_pts[tris[t + 1]]
+			var p2 := cw_pts[tris[t + 2]]
+			_push_up_tri_col(roof_st, Vector3(p0.x, roof_y, p0.y), Vector3(p1.x, roof_y, p1.y), Vector3(p2.x, roof_y, p2.y), roof_uv, Color.WHITE if style == "brick_warm" else roof_col)
+			if style == "brick_warm":
+				tile_tris += 1
+			else:
+				struct_tris += 1
+
+		if para_h > 0.0:
+			var p_out_col := _srgb_lin(0.86, 0.85, 0.84, 0.96)
+			var p_cap_col := _srgb_lin(0.92, 0.92, 0.93, 1.0)
+			for i in range(n):
+				var oa := cw_pts[i]; var ob := cw_pts[(i + 1) % n]
+				var seg_len := oa.distance_to(ob)
+				if seg_len < 0.4:
+					continue
+				_push_wall_quad_col(struct_st, Vector3(oa.x, top_y, oa.y), Vector3(ob.x, top_y, ob.y), Vector3(ob.x, top_y + para_h, ob.y), Vector3(oa.x, top_y + para_h, oa.y), seg_len / 6.0, 0.35, p_out_col, p_cap_col)
+				struct_tris += 2
+				if inner_pts.size() == n:
+					var ia := inner_pts[i]; var ib := inner_pts[(i + 1) % n]
+					_push_up_tri_col(struct_st, Vector3(oa.x, top_y + para_h, oa.y), Vector3(ob.x, top_y + para_h, ob.y), Vector3(ib.x, top_y + para_h, ib.y), 0.16, p_cap_col)
+					_push_up_tri_col(struct_st, Vector3(oa.x, top_y + para_h, oa.y), Vector3(ib.x, top_y + para_h, ib.y), Vector3(ia.x, top_y + para_h, ia.y), 0.16, p_cap_col)
+					# Inner parapet return face
+					_push_wall_quad_col(struct_st, Vector3(ib.x, top_y, ib.y), Vector3(ia.x, top_y, ia.y), Vector3(ia.x, top_y + para_h, ia.y), Vector3(ib.x, top_y + para_h, ib.y), seg_len / 6.0, 0.35, p_out_col, p_cap_col)
+					struct_tris += 4
+
+		# Rooftop penthouse / HVAC box / setback crown for larger buildings
+		if area >= 100.0 and height >= 9.0 and style != "hangar":
+			var ph_scale := lerpf(0.30, 0.48, float((seed_h >> 6) % 100) / 100.0)
+			if height >= 34.0:
+				ph_scale = 0.56
+			var hw := maxf(bb.size.x * 0.5 * ph_scale, 2.2)
+			var hd := maxf(bb.size.y * 0.5 * ph_scale, 2.2)
+			var corners := [
+				centroid + Vector2(-hw, -hd),
+				centroid + Vector2(hw, -hd),
+				centroid + Vector2(hw, hd),
+				centroid + Vector2(-hw, hd),
+			]
+			var inside_ok := true
+			for cr in corners:
+				if not Geometry2D.is_point_in_polygon(cr, cw_pts):
+					inside_ok = false
+					break
+			if inside_ok:
+				var ph_h := clampf(2.4 + (height - 10.0) * 0.08, 2.2, 6.2)
+				var ph_c := _srgb_lin(0.60, 0.63, 0.67, 0.94) if height < 34.0 else _srgb_lin(0.46, 0.52, 0.58, 0.96)
+				var ph_top := _srgb_lin(0.76, 0.78, 0.80, 1.0)
+				var ph_pts := _ensure_cw_xz(PackedVector2Array(corners))
+				for i in range(4):
+					var a := ph_pts[i]; var b := ph_pts[(i + 1) % 4]
+					_push_wall_quad_col(struct_st, Vector3(a.x, top_y, a.y), Vector3(b.x, top_y, b.y), Vector3(b.x, top_y + ph_h, b.y), Vector3(a.x, top_y + ph_h, a.y), 1.5, 1.0, ph_c, ph_top)
+					struct_tris += 2
+				_push_up_tri_col(struct_st, Vector3(ph_pts[0].x, top_y + ph_h, ph_pts[0].y), Vector3(ph_pts[1].x, top_y + ph_h, ph_pts[1].y), Vector3(ph_pts[2].x, top_y + ph_h, ph_pts[2].y), 0.12, ph_top)
+				_push_up_tri_col(struct_st, Vector3(ph_pts[0].x, top_y + ph_h, ph_pts[0].y), Vector3(ph_pts[2].x, top_y + ph_h, ph_pts[2].y), Vector3(ph_pts[3].x, top_y + ph_h, ph_pts[3].y), 0.12, ph_top)
+				struct_tris += 2
+				# Tall skyline spire/beacon frame for >=65m towers
+				if height >= 65.0:
+					var sp_r := 0.7
+					var sp_h := 11.5
+					var s_pts := _ensure_cw_xz(PackedVector2Array([
+						centroid + Vector2(-sp_r, -sp_r), centroid + Vector2(sp_r, -sp_r),
+						centroid + Vector2(sp_r, sp_r), centroid + Vector2(-sp_r, sp_r),
+					]))
+					var s_col := _srgb_lin(0.92, 0.94, 0.96, 1.0)
+					for i in range(4):
+						var a := s_pts[i]; var b := s_pts[(i + 1) % 4]
+						_push_wall_quad_col(struct_st, Vector3(a.x, top_y + ph_h, a.y), Vector3(b.x, top_y + ph_h, b.y), Vector3(b.x, top_y + ph_h + sp_h, b.y), Vector3(a.x, top_y + ph_h + sp_h, a.y), 0.5, 2.0, s_col, s_col)
+						struct_tris += 2
+
+	return Vector2i(struct_tris, tile_tris)
+
+
+func _inset_polygon_safe(cw_pts: PackedVector2Array, inset_m: float, orig_area: float) -> PackedVector2Array:
+	var n := cw_pts.size()
+	var out := PackedVector2Array()
+	out.resize(n)
+	for i in range(n):
+		var prev := cw_pts[(i - 1 + n) % n]
+		var cur := cw_pts[i]
+		var nxt := cw_pts[(i + 1) % n]
+		var d0 := (cur - prev).normalized()
+		var d1 := (nxt - cur).normalized()
+		# For CW XZ (area < 0), inward normal points LEFT of edge direction (d.y, -d.x)
+		var n0 := Vector2(d0.y, -d0.x)
+		var n1 := Vector2(d1.y, -d1.x)
+		var bisect := n0 + n1
+		var bl := bisect.length()
+		if bl < 0.15:
+			out[i] = cur + n1 * inset_m
+		else:
+			bisect /= bl
+			var denom := maxf(bisect.dot(n1), 0.55)
+			out[i] = cur + bisect * clampf(inset_m / denom, -1.8, 1.8)
+	if inset_m > 0.0:
+		var a2 := 0.0
+		for i in range(n):
+			var p1 := out[i]; var p2 := out[(i + 1) % n]
+			a2 += p1.x * p2.y - p2.x * p1.y
+		if absf(a2) * 0.5 < orig_area * 0.35 or a2 > 0.0:
+			return PackedVector2Array()
+	return out
+
+
+func _is_fan_valid_cw(cw_pts: PackedVector2Array, center: Vector2) -> bool:
+	var n := cw_pts.size()
+	for i in range(n):
+		var a := cw_pts[i]
+		var b := cw_pts[(i + 1) % n]
+		# Cross product in XZ plane matching CW (area < 0)
+		var tri_area2 := (a.x - center.x) * (b.y - center.y) - (b.x - center.x) * (a.y - center.y)
+		if tri_area2 >= -0.05:
+			return false
+	return true
+
+
+func _push_up_tri_col(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, uv_scale: float, col: Color) -> void:
+	_push_up_tri_uv_col(
+		st, a, b, c,
+		Vector2(a.x * uv_scale, a.z * uv_scale),
+		Vector2(b.x * uv_scale, b.z * uv_scale),
+		Vector2(c.x * uv_scale, c.z * uv_scale),
+		col, col, col
+	)
+
+
+func _push_up_tri_uv_col(
+	st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3,
+	ua: Vector2, ub: Vector2, uc: Vector2,
+	ca: Color, cb: Color, cc: Color
+) -> void:
+	var n := (c - a).cross(b - a)
+	if n.y >= 0.0:
+		st.set_color(ca); st.set_uv(ua); st.add_vertex(a)
+		st.set_color(cb); st.set_uv(ub); st.add_vertex(b)
+		st.set_color(cc); st.set_uv(uc); st.add_vertex(c)
+	else:
+		st.set_color(ca); st.set_uv(ua); st.add_vertex(a)
+		st.set_color(cc); st.set_uv(uc); st.add_vertex(c)
+		st.set_color(cb); st.set_uv(ub); st.add_vertex(b)
+
+
+func _push_wall_quad_col(
+	st: SurfaceTool, v0: Vector3, v1: Vector3, v2: Vector3, v3: Vector3,
+	u_rep: float, v_rep: float, col_bot: Color, col_top: Color
+) -> void:
+	st.set_color(col_bot); st.set_uv(Vector2(0.0, v_rep)); st.add_vertex(v0)
+	st.set_color(col_top); st.set_uv(Vector2(u_rep, 0.0)); st.add_vertex(v2)
+	st.set_color(col_bot); st.set_uv(Vector2(u_rep, v_rep)); st.add_vertex(v1)
+	st.set_color(col_bot); st.set_uv(Vector2(0.0, v_rep)); st.add_vertex(v0)
+	st.set_color(col_top); st.set_uv(Vector2(0.0, 0.0)); st.add_vertex(v3)
+	st.set_color(col_top); st.set_uv(Vector2(u_rep, 0.0)); st.add_vertex(v2)
+
+
+func _push_quad_col_uv(
+	st: SurfaceTool, p00: Vector3, p10: Vector3, p11: Vector3, p01: Vector3,
+	u00: Vector2, u10: Vector2, u11: Vector2, u01: Vector2,
+	col_bot: Color, col_top: Color
+) -> void:
+	# Outward-facing CW winding for counter-clockwise (ang increasing) loft rings around +Y
+	st.set_color(col_bot); st.set_uv(u00); st.add_vertex(p00)
+	st.set_color(col_bot); st.set_uv(u10); st.add_vertex(p10)
+	st.set_color(col_top); st.set_uv(u11); st.add_vertex(p11)
+	st.set_color(col_bot); st.set_uv(u00); st.add_vertex(p00)
+	st.set_color(col_top); st.set_uv(u11); st.add_vertex(p11)
+	st.set_color(col_top); st.set_uv(u01); st.add_vertex(p01)
 
 
 func _road_mat_key(rclass: String) -> String:

@@ -1,0 +1,1436 @@
+[
+  {
+    "file": "tree_palm.glb",
+    "bytes": 54724,
+    "size_kb": 53.4,
+    "verts": 412,
+    "tris": 340,
+    "parts": 2,
+    "images": 2,
+    "textures_info": [
+      {
+        "name": "rio_bark_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 23008,
+        "mime": "image/jpeg",
+        "alpha": false
+      },
+      {
+        "name": "palm_frond_green_256_v2",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 11707,
+        "mime": "image/png",
+        "alpha": true
+      }
+    ],
+    "alpha_modes": [
+      "MASK",
+      "OPAQUE"
+    ],
+    "dims_m": [
+      8.978,
+      12.448,
+      8.02
+    ],
+    "y_range": [
+      0.0,
+      12.4476
+    ],
+    "recommended_embed_m": 0.15,
+    "id": "tree_palm",
+    "source_pig": "rio_break_palm.pig",
+    "category": "vegetation",
+    "usage_zh": "滨海棕榈/椰子树（环岛路、白城沙滩、演武大桥）",
+    "notes": "rio_break_palm 原文件材质贴图槽为空，已匹配 rio_bark_df 树干与 dub_atlas_vegetation_dfa 裁剪羽状椰叶（alphaMode=MASK）"
+  },
+  {
+    "file": "tree_evergreen.glb",
+    "bytes": 169380,
+    "size_kb": 165.4,
+    "verts": 1296,
+    "tris": 1058,
+    "parts": 2,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "rio_trees_dfa",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 112554,
+        "mime": "image/png",
+        "alpha": true
+      }
+    ],
+    "alpha_modes": [
+      "MASK"
+    ],
+    "dims_m": [
+      5.353,
+      6.514,
+      5.093
+    ],
+    "y_range": [
+      0.0,
+      6.5137
+    ],
+    "recommended_embed_m": 0.15,
+    "id": "tree_evergreen",
+    "source_pig": "rio_break_everygreen_tree.pig",
+    "category": "vegetation",
+    "usage_zh": "常绿阔叶大树/榕树感（岛内林地、公园、山脚）",
+    "notes": "alphaMode=MASK cutout 树冠"
+  },
+  {
+    "file": "tree_pine_chn.glb",
+    "bytes": 132752,
+    "size_kb": 129.6,
+    "verts": 323,
+    "tris": 198,
+    "parts": 2,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "chn_prop_break_tree_alpha_01_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 117459,
+        "mime": "image/png",
+        "alpha": true
+      }
+    ],
+    "alpha_modes": [
+      "MASK",
+      "OPAQUE"
+    ],
+    "dims_m": [
+      14.143,
+      16.838,
+      13.217
+    ],
+    "y_range": [
+      0.0,
+      16.8382
+    ],
+    "recommended_embed_m": 0.2,
+    "id": "tree_pine_chn",
+    "source_pig": "chn_prop_break_tree_a.pig",
+    "category": "vegetation",
+    "usage_zh": "中式松柏高树（山地远景、寺庙周边）",
+    "notes": "alphaMode=MASK cutout 针叶（原贴图 rgba8888 已解包，共享单图去重）"
+  },
+  {
+    "file": "tree_green.glb",
+    "bytes": 157992,
+    "size_kb": 154.3,
+    "verts": 2026,
+    "tris": 1296,
+    "parts": 2,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "tok_prop_tree_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 75024,
+        "mime": "image/png",
+        "alpha": true
+      }
+    ],
+    "alpha_modes": [
+      "MASK",
+      "OPAQUE"
+    ],
+    "dims_m": [
+      6.917,
+      9.92,
+      8.363
+    ],
+    "y_range": [
+      0.0,
+      9.9201
+    ],
+    "recommended_embed_m": 0.12,
+    "id": "tree_green",
+    "source_pig": "tok_prop_break_tree_green.pig",
+    "category": "vegetation",
+    "usage_zh": "现代行道/公园绿树（城市街道、广场绿化）",
+    "notes": "alphaMode=MASK cutout"
+  },
+  {
+    "file": "tree_pink.glb",
+    "bytes": 157988,
+    "size_kb": 154.3,
+    "verts": 2026,
+    "tris": 1296,
+    "parts": 2,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "tok_prop_tree_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 75024,
+        "mime": "image/png",
+        "alpha": true
+      }
+    ],
+    "alpha_modes": [
+      "MASK",
+      "OPAQUE"
+    ],
+    "dims_m": [
+      6.917,
+      9.92,
+      8.363
+    ],
+    "y_range": [
+      0.0,
+      9.9201
+    ],
+    "recommended_embed_m": 0.12,
+    "id": "tree_pink",
+    "source_pig": "tok_prop_break_tree_pink.pig",
+    "category": "vegetation",
+    "usage_zh": "粉色花树/三角梅樱花点缀（公园、景区路段）",
+    "notes": "alphaMode=MASK cutout（共享 tok_prop_tree_df 下半区粉色花枝）"
+  },
+  {
+    "file": "bush_b.glb",
+    "bytes": 38116,
+    "size_kb": 37.2,
+    "verts": 28,
+    "tris": 14,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "ten_atlas_breaks_vegetation_dfa",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 35468,
+        "mime": "image/png",
+        "alpha": true
+      }
+    ],
+    "alpha_modes": [
+      "MASK"
+    ],
+    "dims_m": [
+      3.69,
+      3.679,
+      4.682
+    ],
+    "y_range": [
+      0.0,
+      3.6793
+    ],
+    "recommended_embed_m": 0.1,
+    "id": "bush_b",
+    "source_pig": "ten_prop_break_bush_b.pig",
+    "category": "vegetation",
+    "usage_zh": "热带低矮灌木丛 B（路缘、山坡林下）",
+    "notes": "超轻量交叉片灌木，alphaMode=MASK"
+  },
+  {
+    "file": "bush_c.glb",
+    "bytes": 38420,
+    "size_kb": 37.5,
+    "verts": 36,
+    "tris": 18,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "ten_atlas_breaks_vegetation_dfa",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 35468,
+        "mime": "image/png",
+        "alpha": true
+      }
+    ],
+    "alpha_modes": [
+      "MASK"
+    ],
+    "dims_m": [
+      2.596,
+      3.138,
+      3.464
+    ],
+    "y_range": [
+      0.0,
+      3.1378
+    ],
+    "recommended_embed_m": 0.1,
+    "id": "bush_c",
+    "source_pig": "ten_prop_break_bush_c.pig",
+    "category": "vegetation",
+    "usage_zh": "热带灌木丛 C（园艺花带、坡地）",
+    "notes": "超轻量交叉片灌木，alphaMode=MASK"
+  },
+  {
+    "file": "bush_d.glb",
+    "bytes": 38116,
+    "size_kb": 37.2,
+    "verts": 28,
+    "tris": 14,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "ten_atlas_breaks_vegetation_dfa",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 35468,
+        "mime": "image/png",
+        "alpha": true
+      }
+    ],
+    "alpha_modes": [
+      "MASK"
+    ],
+    "dims_m": [
+      3.563,
+      3.54,
+      4.371
+    ],
+    "y_range": [
+      0.0,
+      3.54
+    ],
+    "recommended_embed_m": 0.1,
+    "id": "bush_d",
+    "source_pig": "ten_prop_break_bush_d.pig",
+    "category": "vegetation",
+    "usage_zh": "热带灌木丛 D（山岩缝隙、林边过渡）",
+    "notes": "超轻量交叉片灌木，alphaMode=MASK"
+  },
+  {
+    "file": "plant_potted_a.glb",
+    "bytes": 45952,
+    "size_kb": 44.9,
+    "verts": 349,
+    "tris": 314,
+    "parts": 2,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "ten_prop_break_plant_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 28355,
+        "mime": "image/png",
+        "alpha": true
+      }
+    ],
+    "alpha_modes": [
+      "MASK",
+      "OPAQUE"
+    ],
+    "dims_m": [
+      2.619,
+      2.57,
+      2.429
+    ],
+    "y_range": [
+      0.0,
+      2.5705
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "plant_potted_a",
+    "source_pig": "ten_prop_break_planta.pig",
+    "category": "vegetation",
+    "usage_zh": "石盆热带观赏植物 A（商业街、酒店门口、广场）",
+    "notes": "含八角石花盆，叶片 alphaMode=MASK"
+  },
+  {
+    "file": "plant_potted_b.glb",
+    "bytes": 41416,
+    "size_kb": 40.4,
+    "verts": 260,
+    "tris": 173,
+    "parts": 2,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "ten_prop_break_plant_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 28355,
+        "mime": "image/png",
+        "alpha": true
+      }
+    ],
+    "alpha_modes": [
+      "MASK",
+      "OPAQUE"
+    ],
+    "dims_m": [
+      2.619,
+      2.285,
+      2.429
+    ],
+    "y_range": [
+      0.0,
+      2.2851
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "plant_potted_b",
+    "source_pig": "ten_prop_break_plantb.pig",
+    "category": "vegetation",
+    "usage_zh": "石盆热带观赏植物 B（人行道、社区节点）",
+    "notes": "含八角石花盆，叶片 alphaMode=MASK"
+  },
+  {
+    "file": "bamboo_clump.glb",
+    "bytes": 18652,
+    "size_kb": 18.2,
+    "verts": 291,
+    "tris": 304,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "chn_prop_break_bamboo_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 4198,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      0.977,
+      2.215,
+      2.547
+    ],
+    "y_range": [
+      0.0,
+      2.2151
+    ],
+    "recommended_embed_m": 0.05,
+    "id": "bamboo_clump",
+    "source_pig": "chn_prop_break_bamboo_01.pig",
+    "category": "vegetation",
+    "usage_zh": "竹子丛/竹林点缀（中式庭院、山谷公园）",
+    "notes": "实心杆状结构，适合少量庭院/山径装饰"
+  },
+  {
+    "file": "rock_coastal_a.glb",
+    "bytes": 93912,
+    "size_kb": 91.7,
+    "verts": 137,
+    "tris": 206,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "ten_atlas_rock02_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 85514,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      3.844,
+      2.388,
+      4.676
+    ],
+    "y_range": [
+      0.0,
+      2.388
+    ],
+    "recommended_embed_m": 0.25,
+    "id": "rock_coastal_a",
+    "source_pig": "ten_prop_break_rocks_a.pig",
+    "category": "rock",
+    "usage_zh": "海岸/山脚礁石群 A（沙滩边缘、环岛路坡脚）",
+    "notes": "不透明岩石，建议埋地 0.25m"
+  },
+  {
+    "file": "rock_coastal_b.glb",
+    "bytes": 93928,
+    "size_kb": 91.7,
+    "verts": 139,
+    "tris": 202,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "ten_atlas_rock02_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 85514,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      3.109,
+      3.411,
+      4.103
+    ],
+    "y_range": [
+      0.0,
+      3.4108
+    ],
+    "recommended_embed_m": 0.25,
+    "id": "rock_coastal_b",
+    "source_pig": "ten_prop_break_rocks_b.pig",
+    "category": "rock",
+    "usage_zh": "海岸/山脚礁石群 B（岩岸、山道边缘）",
+    "notes": "不透明岩石，建议埋地 0.25m"
+  },
+  {
+    "file": "rock_mountain_big.glb",
+    "bytes": 101960,
+    "size_kb": 99.6,
+    "verts": 395,
+    "tris": 558,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "alp_rocksetc_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 81103,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      22.985,
+      14.977,
+      27.379
+    ],
+    "y_range": [
+      0.0,
+      14.977
+    ],
+    "recommended_embed_m": 2.0,
+    "id": "rock_mountain_big",
+    "source_pig": "alp_prop_rockbig.pig",
+    "category": "rock",
+    "usage_zh": "大型山地花岗岩巨石（万石山崖壁、孤峰点缀）",
+    "notes": "体量 ~23x15x27m，适合山体立面与礁石岬角，建议埋地 2.0m"
+  },
+  {
+    "file": "rock_mountain_med.glb",
+    "bytes": 94796,
+    "size_kb": 92.6,
+    "verts": 80,
+    "tris": 130,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "alp_rockseta_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 89166,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      3.057,
+      7.325,
+      5.704
+    ],
+    "y_range": [
+      0.0,
+      7.3253
+    ],
+    "recommended_embed_m": 0.8,
+    "id": "rock_mountain_med",
+    "source_pig": "alp_prop_rockmed.pig",
+    "category": "rock",
+    "usage_zh": "中型山岩（坡面裸岩、滨海岬石）",
+    "notes": "建议埋地 0.8m"
+  },
+  {
+    "file": "rock_mountain_small.glb",
+    "bytes": 24924,
+    "size_kb": 24.3,
+    "verts": 37,
+    "tris": 56,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "alp_rockseta_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 21556,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      2.681,
+      3.287,
+      3.106
+    ],
+    "y_range": [
+      0.0,
+      3.2875
+    ],
+    "recommended_embed_m": 0.3,
+    "id": "rock_mountain_small",
+    "source_pig": "alp_prop_rocksmall.pig",
+    "category": "rock",
+    "usage_zh": "小型碎岩块（海岸礁石边缘、山脚散石）",
+    "notes": "建议埋地 0.3m"
+  },
+  {
+    "file": "streetlamp_modern.glb",
+    "bytes": 25464,
+    "size_kb": 24.9,
+    "verts": 376,
+    "tris": 216,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "lnd_streetlight_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 9324,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      1.018,
+      9.684,
+      4.087
+    ],
+    "y_range": [
+      0.0,
+      9.6838
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "streetlamp_modern",
+    "source_pig": "chn_prop_break_streetlamp_01.pig",
+    "category": "prop",
+    "usage_zh": "现代悬臂道路路灯（演武大桥、主干道）",
+    "notes": "9.7m 高单臂公路路灯"
+  },
+  {
+    "file": "streetlamp_avenue.glb",
+    "bytes": 36400,
+    "size_kb": 35.5,
+    "verts": 544,
+    "tris": 310,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "tok_prop_light_ginza_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 13764,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      5.534,
+      9.105,
+      1.177
+    ],
+    "y_range": [
+      0.0,
+      9.1048
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "streetlamp_avenue",
+    "source_pig": "tok_prop_break_post_light_ginza.pig",
+    "category": "prop",
+    "usage_zh": "现代双臂大道灯柱（商圈、宽幅大道）",
+    "notes": "9.1m 高，已滤除多余发光十字片以避免白天黑框"
+  },
+  {
+    "file": "park_lamp.glb",
+    "bytes": 33740,
+    "size_kb": 32.9,
+    "verts": 360,
+    "tris": 204,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "tok_prop_lamp2_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 18273,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      1.595,
+      3.56,
+      1.583
+    ],
+    "y_range": [
+      0.0,
+      3.5603
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "park_lamp",
+    "source_pig": "tok_prop_break_park_lamp_02.pig",
+    "category": "prop",
+    "usage_zh": "滨海步道/公园景观灯（绿道、广场）",
+    "notes": "4.4m 高，已滤除白天发光十字片"
+  },
+  {
+    "file": "streetlight_pole.glb",
+    "bytes": 24196,
+    "size_kb": 23.6,
+    "verts": 318,
+    "tris": 266,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "lnd_streetlight_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 9324,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      0.702,
+      7.101,
+      0.707
+    ],
+    "y_range": [
+      0.0,
+      7.1014
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "streetlight_pole",
+    "source_pig": "lnd_prop_break_streetlight.pig",
+    "category": "prop",
+    "usage_zh": "简约直杆街灯（次干道、老街巷）",
+    "notes": "7.1m 高轻量街灯"
+  },
+  {
+    "file": "bus_stop.glb",
+    "bytes": 87416,
+    "size_kb": 85.4,
+    "verts": 999,
+    "tris": 734,
+    "parts": 2,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "tok_prop_break_bustop_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 44448,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "BLEND",
+      "OPAQUE"
+    ],
+    "dims_m": [
+      10.777,
+      4.584,
+      3.981
+    ],
+    "y_range": [
+      0.0,
+      4.5838
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "bus_stop",
+    "source_pig": "tok_propbreak_busstop.pig",
+    "category": "prop",
+    "usage_zh": "现代公交候车亭（环岛路、市区主干道）",
+    "notes": "10.8m 宽，含半透明玻璃雨棚"
+  },
+  {
+    "file": "flowerbed.glb",
+    "bytes": 37984,
+    "size_kb": 37.1,
+    "verts": 276,
+    "tris": 215,
+    "parts": 2,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "dub_prop_break_flowerbed_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 23899,
+        "mime": "image/png",
+        "alpha": true
+      }
+    ],
+    "alpha_modes": [
+      "MASK",
+      "OPAQUE"
+    ],
+    "dims_m": [
+      1.017,
+      1.892,
+      1.017
+    ],
+    "y_range": [
+      0.0,
+      1.8924
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "flowerbed",
+    "source_pig": "dub_prop_break_flowerbed_b.pig",
+    "category": "prop",
+    "usage_zh": "街头砂岩小花坛（广场、商业街人行道）",
+    "notes": "顶部白雏菊花簇 alphaMode=MASK"
+  },
+  {
+    "file": "beach_umbrella.glb",
+    "bytes": 23752,
+    "size_kb": 23.2,
+    "verts": 111,
+    "tris": 55,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "bar_atlas_area09_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 18007,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      4.405,
+      4.343,
+      4.405
+    ],
+    "y_range": [
+      0.0,
+      4.3431
+    ],
+    "recommended_embed_m": 0.05,
+    "id": "beach_umbrella",
+    "source_pig": "bar_prop_break_umbrella.pig",
+    "category": "prop",
+    "usage_zh": "沙滩遮阳伞（白城沙滩、椰风寨）",
+    "notes": "来自 bar_atlas_area09_df 图集"
+  },
+  {
+    "file": "beach_umbrella_red.glb",
+    "bytes": 23128,
+    "size_kb": 22.6,
+    "verts": 134,
+    "tris": 64,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "rio_copa_beach_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 16556,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      2.906,
+      2.623,
+      2.906
+    ],
+    "y_range": [
+      0.0,
+      2.6226
+    ],
+    "recommended_embed_m": 0.05,
+    "id": "beach_umbrella_red",
+    "source_pig": "rio_umbrella_breakable_r.pig",
+    "category": "prop",
+    "usage_zh": "红白彩条海滩遮阳伞（沙滩休闲区）",
+    "notes": "来自 rio_copa_beach_df 图集"
+  },
+  {
+    "file": "beach_deckchair.glb",
+    "bytes": 29348,
+    "size_kb": 28.7,
+    "verts": 260,
+    "tris": 124,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "bar_atlas_area09_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 18007,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      3.733,
+      1.027,
+      1.587
+    ],
+    "y_range": [
+      0.0,
+      1.0274
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "beach_deckchair",
+    "source_pig": "bar_prop_break_deckchair.pig",
+    "category": "prop",
+    "usage_zh": "沙滩躺椅（白城沙滩休闲区）",
+    "notes": "来自 bar_atlas_area09_df 图集"
+  },
+  {
+    "file": "lifeguard_chair.glb",
+    "bytes": 105996,
+    "size_kb": 103.5,
+    "verts": 1027,
+    "tris": 520,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "bar_prop_lifeguardchair_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 65287,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      2.875,
+      8.822,
+      3.528
+    ],
+    "y_range": [
+      0.0,
+      8.8216
+    ],
+    "recommended_embed_m": 0.05,
+    "id": "lifeguard_chair",
+    "source_pig": "bar_prop_lifeguardchair.pig",
+    "category": "prop",
+    "usage_zh": "海滩救生员高脚椅（白城沙滩、浴场）",
+    "notes": "含阶梯与木平台"
+  },
+  {
+    "file": "park_bench.glb",
+    "bytes": 38964,
+    "size_kb": 38.1,
+    "verts": 560,
+    "tris": 296,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "ice_prop_break_bench_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 15969,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      0.826,
+      1.292,
+      3.194
+    ],
+    "y_range": [
+      0.0,
+      1.292
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "park_bench",
+    "source_pig": "ice_prop_break_bench.pig",
+    "category": "prop",
+    "usage_zh": "公园/滨海木质长椅（步道、广场）",
+    "notes": "已剔除底部 SHADOW 假阴影面"
+  },
+  {
+    "file": "boat_fishing.glb",
+    "bytes": 149880,
+    "size_kb": 146.4,
+    "verts": 2029,
+    "tris": 1315,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "san_prop_boatfish_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 67630,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      27.299,
+      15.132,
+      7.702
+    ],
+    "y_range": [
+      0.0,
+      15.1318
+    ],
+    "recommended_embed_m": 1.5,
+    "id": "boat_fishing",
+    "source_pig": "prop_san_fishing_boat.pig",
+    "category": "marine",
+    "usage_zh": "近海渔船（厦门港、鹭江道海面点缀）",
+    "notes": "船体 27.3m 长，建议置于海面 y=-1.5m"
+  },
+  {
+    "file": "boat_speedboat.glb",
+    "bytes": 131980,
+    "size_kb": 128.9,
+    "verts": 1349,
+    "tris": 1010,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "bar_atlas_areas_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 75146,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      4.117,
+      5.672,
+      16.404
+    ],
+    "y_range": [
+      0.0,
+      5.6723
+    ],
+    "recommended_embed_m": 0.8,
+    "id": "boat_speedboat",
+    "source_pig": "dub_prop_speedboat.pig",
+    "category": "marine",
+    "usage_zh": "现代游艇/快艇（演武大桥外海、帆船港）",
+    "notes": "船体 16.4m 长，建议置于海面 y=-0.8m"
+  },
+  {
+    "file": "lighthouse.glb",
+    "bytes": 111064,
+    "size_kb": 108.5,
+    "verts": 1364,
+    "tris": 1502,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "ice_prop_lighthouse_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 47821,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      22.529,
+      62.449,
+      22.994
+    ],
+    "y_range": [
+      0.0,
+      62.4485
+    ],
+    "recommended_embed_m": 0.5,
+    "id": "lighthouse",
+    "source_pig": "ice_zone04_lighthouse.pig",
+    "category": "landmark",
+    "usage_zh": "海岸灯塔（海岬、鼓浪屿/港口远景地标）",
+    "notes": "塔高 62.5m（使用时可按需缩放到 0.4–0.65x）"
+  },
+  {
+    "file": "bldg_coastal_hotel.glb",
+    "bytes": 297444,
+    "size_kb": 290.5,
+    "verts": 2775,
+    "tris": 1368,
+    "parts": 3,
+    "images": 3,
+    "textures_info": [
+      {
+        "name": "san_atlas_horiz_tiles_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 56242,
+        "mime": "image/jpeg",
+        "alpha": false
+      },
+      {
+        "name": "rio_atlas_buildings_02_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 58997,
+        "mime": "image/jpeg",
+        "alpha": false
+      },
+      {
+        "name": "rio_atlas_buildings_03_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 73040,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      77.845,
+      84.319,
+      68.976
+    ],
+    "y_range": [
+      0.0,
+      84.3192
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "bldg_coastal_hotel",
+    "source_pig": "rio_area_006_hotel.pig",
+    "category": "building",
+    "usage_zh": "现代滨海度假酒店高层（环岛路/会展/鹭江道天际线）",
+    "notes": "已剔除周边碎石与空中连廊，仅保留主塔楼完整体量"
+  },
+  {
+    "file": "bldg_highrise_white.glb",
+    "bytes": 93496,
+    "size_kb": 91.3,
+    "verts": 496,
+    "tris": 250,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "rio_atlas_buildings_03_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 73040,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      26.417,
+      48.26,
+      43.453
+    ],
+    "y_range": [
+      0.0,
+      48.2603
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "bldg_highrise_white",
+    "source_pig": "rio_area_001_levelshapes.pig",
+    "category": "building",
+    "usage_zh": "现代白色高层公寓/办公楼（市区建筑群）",
+    "notes": "从 rio_area_001_levelshapes 拆出的单体高层塔楼"
+  },
+  {
+    "file": "bldg_chn_house.glb",
+    "bytes": 123612,
+    "size_kb": 120.7,
+    "verts": 1440,
+    "tris": 838,
+    "parts": 5,
+    "images": 5,
+    "textures_info": [
+      {
+        "name": "chn_tile_concreteblueflat_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 11114,
+        "mime": "image/jpeg",
+        "alpha": false
+      },
+      {
+        "name": "chn_tile_woodbrown_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 9451,
+        "mime": "image/jpeg",
+        "alpha": false
+      },
+      {
+        "name": "chn_atlas_house_01_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 18731,
+        "mime": "image/jpeg",
+        "alpha": false
+      },
+      {
+        "name": "chn_tile_rooftemple_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 10360,
+        "mime": "image/jpeg",
+        "alpha": false
+      },
+      {
+        "name": "chn_tile_roofsidetemple_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 11500,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      19.728,
+      19.386,
+      20.382
+    ],
+    "y_range": [
+      0.0,
+      19.386
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "bldg_chn_house",
+    "source_pig": "chn_area_11_villageb_levelshapes.pig",
+    "category": "building",
+    "usage_zh": "中式传统庭院宅屋（南普陀/山村/景区建筑）",
+    "notes": "按屋顶包围盒聚合墙体与屋檐形成的完整合院建筑"
+  },
+  {
+    "file": "bldg_chn_pavilion.glb",
+    "bytes": 94716,
+    "size_kb": 92.5,
+    "verts": 1275,
+    "tris": 683,
+    "parts": 4,
+    "images": 4,
+    "textures_info": [
+      {
+        "name": "chn_tile_woodbrown_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 9451,
+        "mime": "image/jpeg",
+        "alpha": false
+      },
+      {
+        "name": "chn_tile_rooftemple_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 10360,
+        "mime": "image/jpeg",
+        "alpha": false
+      },
+      {
+        "name": "chn_tile_roofsidetemple_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 11500,
+        "mime": "image/jpeg",
+        "alpha": false
+      },
+      {
+        "name": "chn_tile_woodred_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 9274,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      16.437,
+      22.195,
+      16.908
+    ],
+    "y_range": [
+      0.0,
+      22.1948
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "bldg_chn_pavilion",
+    "source_pig": "chn_area_11_villageb_levelshapes.pig",
+    "category": "building",
+    "usage_zh": "中式红柱重檐亭阁/门楼（公园/寺庙山门）",
+    "notes": "按屋顶包围盒聚合红木立柱与青瓦屋顶"
+  }
+]
