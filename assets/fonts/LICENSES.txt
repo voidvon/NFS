@@ -1,0 +1,18 @@
+Font Licenses for 鹭岛飞车 (assets/fonts/)
+
+1. ChakraPetch-BoldItalic.ttf
+   - Family: Chakra Petch (Bold Italic, Latin/HUD subset)
+   - Designer: Cadson Demak (Google Fonts)
+   - License: SIL Open Font License 1.1 (OFL-1.1), free for personal & commercial use.
+   - Source: https://github.com/google/fonts/tree/main/ofl/chakrapetch
+
+2. YouSheBiaoTiHei-Subset.ttf
+   - Family: 优设标题黑 (YouSheBiaoTiHei, GB2312 Level-1 + project subset)
+   - Publisher: 优设网 (UISDC) & 字由
+   - License: Free for personal & commercial use (全社会永久免费商用).
+
+3. Michroma-Regular.ttf
+   - Family: Michroma (Regular, wide geometric racing HUD numerals)
+   - Designer: Vernon Adams (Google Fonts)
+   - License: SIL Open Font License 1.1 (OFL-1.1), free for personal & commercial use.
+   - Source: https://github.com/google/fonts/tree/main/ofl/michroma

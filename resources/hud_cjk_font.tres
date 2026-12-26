@@ -1,0 +1,9 @@
+[gd_resource type="FontVariation" load_steps=3 format=3]
+
+[ext_resource type="FontFile" path="res://assets/fonts/YouSheBiaoTiHei-Subset.ttf" id="1_cn"]
+[ext_resource type="FontFile" path="res://assets/fonts/Michroma-Regular.ttf" id="2_michroma"]
+
+[resource]
+base_font = ExtResource("1_cn")
+fallbacks = [ExtResource("2_michroma")]
+spacing_glyph = 1

@@ -1,0 +1,431 @@
+[
+  {
+    "file": "sky_balloons_a.glb",
+    "bytes": 102204,
+    "size_kb": 99.8,
+    "verts": 988,
+    "tris": 1204,
+    "parts": 4,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "ice_prop_atlas_flyballoon01_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 52272,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      25.513,
+      32.244,
+      25.513
+    ],
+    "y_range": [
+      0.0,
+      32.244
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "sky_balloons_a",
+    "source_pig": "ice_prop_flyballoons.pig",
+    "category": "sky",
+    "usage_zh": "彩色热气球组合 A（4款：火焰/方格旗/彩虹/星条，共享单图集）",
+    "notes": "4只独立居中节点 Balloon_0..3 共享1张512px图集"
+  },
+  {
+    "file": "sky_balloons_b.glb",
+    "bytes": 111660,
+    "size_kb": 109.0,
+    "verts": 1269,
+    "tris": 1400,
+    "parts": 4,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "ice_prop_atlas_flyballoon02_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 50373,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      25.513,
+      32.244,
+      25.513
+    ],
+    "y_range": [
+      0.0,
+      32.244
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "sky_balloons_b",
+    "source_pig": "ice_prop_flyballoons.pig",
+    "category": "sky",
+    "usage_zh": "彩色热气球组合 B（4款：绿标/蓝旗/霓虹条/红箭，共享单图集）",
+    "notes": "4只独立居中节点 Balloon_0..3 共享1张512px图集"
+  },
+  {
+    "file": "sky_paragliders.glb",
+    "bytes": 60100,
+    "size_kb": 58.7,
+    "verts": 992,
+    "tris": 808,
+    "parts": 4,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "alp_parachutes_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 14786,
+        "mime": "image/png",
+        "alpha": true
+      }
+    ],
+    "alpha_modes": [
+      "MASK"
+    ],
+    "dims_m": [
+      18.119,
+      14.193,
+      17.691
+    ],
+    "y_range": [
+      0.0,
+      14.193
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "sky_paragliders",
+    "source_pig": "alp_prop_parachutes.pig",
+    "category": "sky",
+    "usage_zh": "海滨山地滑翔伞（4款共享256px贴图）",
+    "notes": "Paraglider_0..3 居中节点"
+  },
+  {
+    "file": "sky_helicopter.glb",
+    "bytes": 93008,
+    "size_kb": 90.8,
+    "verts": 941,
+    "tris": 1274,
+    "parts": 3,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "prop_silvergate_helicopterbiggood_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 44372,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      15.238,
+      4.235,
+      19.127
+    ],
+    "y_range": [
+      0.0,
+      4.2347
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "sky_helicopter",
+    "source_pig": "prop_helicopter_biggood.pig",
+    "category": "sky",
+    "usage_zh": "红白巡航直升机（主旋翼/尾桨独立可旋转）",
+    "notes": "机头朝 -Z，RotorTop 绕 Y 旋转，RotorTail 绕 X 旋转"
+  },
+  {
+    "file": "sky_seagull.glb",
+    "bytes": 16004,
+    "size_kb": 15.6,
+    "verts": 126,
+    "tris": 212,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "dove_bird_animals_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 7941,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      2.212,
+      0.981,
+      0.703
+    ],
+    "y_range": [
+      0.0,
+      0.9811
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "sky_seagull",
+    "source_pig": "vulture.pig",
+    "category": "sky",
+    "usage_zh": "海面盘旋海鸥（使用 dove 浅色羽翼贴图）",
+    "notes": "机头朝 -Z，翼展 2.2m"
+  },
+  {
+    "file": "sky_clouds.glb",
+    "bytes": 19272,
+    "size_kb": 18.8,
+    "verts": 48,
+    "tris": 36,
+    "parts": 6,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "ten_atlas_clouds_dfa",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 11782,
+        "mime": "image/png",
+        "alpha": true
+      }
+    ],
+    "alpha_modes": [
+      "BLEND"
+    ],
+    "dims_m": [
+      440.462,
+      155.822,
+      174.289
+    ],
+    "y_range": [
+      0.0,
+      155.8225
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "sky_clouds",
+    "source_pig": "rio_clouds_1_a.pig",
+    "category": "sky",
+    "usage_zh": "3D 低空立体云片（6片共享1张256px透明图）",
+    "notes": "alphaMode=BLEND"
+  },
+  {
+    "file": "sky_islands_bg.glb",
+    "bytes": 31532,
+    "size_kb": 30.8,
+    "verts": 305,
+    "tris": 423,
+    "parts": 2,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "gar_2015_islands_background_df",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 14461,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      1787.273,
+      141.916,
+      1857.073
+    ],
+    "y_range": [
+      0.0,
+      141.9156
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "sky_islands_bg",
+    "source_pig": "gar_2015_islands_background.pig",
+    "category": "horizon",
+    "usage_zh": "远海3D海岛群（2座独立低面海岛共享512px图）",
+    "notes": "Island_0 / Island_1 居中底面 y=0"
+  },
+  {
+    "file": "sky_mtn_panoramas.glb",
+    "bytes": 146524,
+    "size_kb": 143.1,
+    "verts": 249,
+    "tris": 192,
+    "parts": 8,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "chn_atlas_panorama_merged_02_dfa",
+        "size": [
+          512,
+          512
+        ],
+        "bytes": 128874,
+        "mime": "image/png",
+        "alpha": true
+      }
+    ],
+    "alpha_modes": [
+      "MASK"
+    ],
+    "dims_m": [
+      1875.12,
+      598.202,
+      2986.418
+    ],
+    "y_range": [
+      0.0,
+      598.202
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "sky_mtn_panoramas",
+    "source_pig": "chn_panorama.pig",
+    "category": "horizon",
+    "usage_zh": "亚热带远景青绿山脉剪影（4组山脊共享1张512px图）",
+    "notes": "MtnRidge_0..3 居中底面 y=0"
+  },
+  {
+    "file": "race_barrier_concrete.glb",
+    "bytes": 25632,
+    "size_kb": 25.0,
+    "verts": 68,
+    "tris": 48,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "tok_propbarriers_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 21352,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      1.152,
+      1.291,
+      6.056
+    ],
+    "y_range": [
+      0.0,
+      1.2912
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "race_barrier_concrete",
+    "source_pig": "tok_propunbreak_concretebarrier01.pig",
+    "category": "track",
+    "usage_zh": "红白条纹赛道混凝土防撞墩（6.1m长）",
+    "notes": "沿 Z 轴延伸，适合起终点与弯道外侧"
+  },
+  {
+    "file": "race_barrier_fence.glb",
+    "bytes": 34228,
+    "size_kb": 33.4,
+    "verts": 514,
+    "tris": 352,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "gen_prop_break_grid_barrier_df",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 11972,
+        "mime": "image/jpeg",
+        "alpha": false
+      }
+    ],
+    "alpha_modes": [
+      "OPAQUE"
+    ],
+    "dims_m": [
+      0.081,
+      3.095,
+      4.445
+    ],
+    "y_range": [
+      0.0,
+      3.0948
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "race_barrier_fence",
+    "source_pig": "gen_prop_break_grid_normal.pig",
+    "category": "track",
+    "usage_zh": "赛事金属网格围栏（4.4m宽×3.1m高）",
+    "notes": "仅保留完好态 HideOnBreak"
+  },
+  {
+    "file": "race_banner_chn.glb",
+    "bytes": 21088,
+    "size_kb": 20.6,
+    "verts": 87,
+    "tris": 137,
+    "parts": 1,
+    "images": 1,
+    "textures_info": [
+      {
+        "name": "chn_prop_templedecos_dfa",
+        "size": [
+          256,
+          256
+        ],
+        "bytes": 15110,
+        "mime": "image/png",
+        "alpha": true
+      }
+    ],
+    "alpha_modes": [
+      "MASK"
+    ],
+    "dims_m": [
+      4.66,
+      20.07,
+      0.268
+    ],
+    "y_range": [
+      0.0,
+      20.0704
+    ],
+    "recommended_embed_m": 0.0,
+    "id": "race_banner_chn",
+    "source_pig": "chn_prop_banner.pig",
+    "category": "track",
+    "usage_zh": "中式竖幅赛事彩旗（起终点/观景节点装饰）",
+    "notes": "alphaMode=MASK，双面渲染"
+  }
+]

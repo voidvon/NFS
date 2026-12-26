@@ -67,7 +67,7 @@ theme_override_constants/separation = 2
 [node name="PageTitle" type="Label" parent="RootMargin/RootVBox/TopBar/HeaderText"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 22
-text = "NFS Most Wanted · 3D 车型展示"
+text = "鹭岛飞车 · 3D 车型展示"
 
 [node name="PageSubtitle" type="Label" parent="RootMargin/RootVBox/TopBar/HeaderText"]
 layout_mode = 2

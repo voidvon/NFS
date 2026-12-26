@@ -1,0 +1,15 @@
+[gd_resource type="FontVariation" load_steps=4 format=3]
+
+[ext_resource type="FontFile" path="res://assets/fonts/ChakraPetch-BoldItalic.ttf" id="1_en"]
+[ext_resource type="FontFile" path="res://assets/fonts/YouSheBiaoTiHei-Subset.ttf" id="2_cn"]
+
+[sub_resource type="SystemFont" id="SystemFont_cjk_rare"]
+font_names = PackedStringArray("PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Droid Sans Fallback", "Sans-Serif")
+font_italic = true
+font_weight = 700
+subpixel_positioning = 1
+
+[resource]
+base_font = ExtResource("1_en")
+fallbacks = [ExtResource("2_cn"), SubResource("SystemFont_cjk_rare")]
+spacing_glyph = 0

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 32 32" fill="none">
+  <!-- S-curve route path -->
+  <path d="M10.2 26.8 H21.6 C24.6 26.8 26.2 25.0 26.2 22.8 C26.2 20.5 24.4 19.2 21.6 19.2 H19.2 C16.9 19.2 15.8 18.0 15.8 16.4 C15.8 14.8 17.0 13.6 19.2 13.6 H23.0" stroke="#14181F" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Large left-bottom location pin -->
+  <path fill="#14181F" fill-rule="evenodd" clip-rule="evenodd" d="M10.2 10.2 C6.7 10.2 3.9 13.0 3.9 16.5 C3.9 21.0 10.2 27.3 10.2 27.3 C10.2 27.3 16.5 21.0 16.5 16.5 C16.5 13.0 13.7 10.2 10.2 10.2 Z M10.2 14.0 C8.8 14.0 7.7 15.1 7.7 16.5 C7.7 17.9 8.8 19.0 10.2 19.0 C11.6 19.0 12.7 17.9 12.7 16.5 C12.7 15.1 11.6 14.0 10.2 14.0 Z"/>
+  <!-- Small top-right location pin -->
+  <path fill="#14181F" fill-rule="evenodd" clip-rule="evenodd" d="M23.6 2.8 C21.1 2.8 19.1 4.8 19.1 7.3 C19.1 10.5 23.6 14.9 23.6 14.9 C23.6 14.9 28.1 10.5 28.1 7.3 C28.1 4.8 26.1 2.8 23.6 2.8 Z M23.6 5.5 C22.6 5.5 21.8 6.3 21.8 7.3 C21.8 8.3 22.6 9.1 23.6 9.1 C24.6 9.1 25.4 8.3 25.4 7.3 C25.4 6.3 24.6 5.5 23.6 5.5 Z"/>
+</svg>

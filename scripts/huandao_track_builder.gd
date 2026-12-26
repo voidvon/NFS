@@ -3,6 +3,13 @@ extends Node3D
 
 const TRACK_JSON_PATH: String = "res://resources/xiamen/huandao_main_track.json"
 const ENV_TEX_DIR: String = "res://assets/textures/env"
+const ENV_MODEL_DIR: String = "res://assets/models/env"
+const TRACK_PROP_IDS: Array[String] = [
+	"streetlamp_modern",
+	"race_barrier_concrete",
+	"race_barrier_fence",
+	"race_banner_chn",
+]
 const SEA_Y: float = -1.6
 const TRACK_Y_OFFSET: float = 0.18  # Keeps main corridor cleanly above all city road layers
 const START_SAMPLE_IDX: int = 114
@@ -20,6 +27,128 @@ var road_half_width: float = 11.0
 var route_polyline_2d: PackedVector2Array = PackedVector2Array()
 
 var _mats: Dictionary = {}
+var _prop_protos: Dictionary = {}  # id -> Array[Dictionary{mesh, xform, mat}]
+var _pending_prop_loads: Dictionary = {}
+
+
+func preload_track_assets_async() -> void:
+	for pid in TRACK_PROP_IDS:
+		var path := "%s/%s.glb" % [ENV_MODEL_DIR, pid]
+		if not _prop_protos.has(pid) and ResourceLoader.exists(path):
+			if ResourceLoader.load_threaded_request(path, "PackedScene") == OK:
+				_pending_prop_loads[pid] = path
+	while not _pending_prop_loads.is_empty():
+		var done: Array[String] = []
+		for pid_var in _pending_prop_loads.keys():
+			var pid: String = str(pid_var)
+			var path: String = str(_pending_prop_loads[pid])
+			var st := ResourceLoader.load_threaded_get_status(path)
+			if st == ResourceLoader.THREAD_LOAD_LOADED:
+				var res := ResourceLoader.load_threaded_get(path)
+				if res is PackedScene:
+					_register_track_prop(pid, res as PackedScene)
+				done.append(pid)
+			elif (
+				st == ResourceLoader.THREAD_LOAD_FAILED
+				or st == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE
+			):
+				done.append(pid)
+		for pid in done:
+			_pending_prop_loads.erase(pid)
+		if not _pending_prop_loads.is_empty():
+			await get_tree().process_frame
+
+
+func _ensure_track_props_loaded() -> void:
+	for pid in TRACK_PROP_IDS:
+		if _prop_protos.has(pid):
+			continue
+		var path := "%s/%s.glb" % [ENV_MODEL_DIR, pid]
+		if ResourceLoader.exists(path):
+			var res := load(path)
+			if res is PackedScene:
+				_register_track_prop(pid, res as PackedScene)
+
+
+func _register_track_prop(pid: String, scene: PackedScene) -> void:
+	var root := scene.instantiate()
+	if root == null:
+		return
+	var parts: Array[Dictionary] = []
+	_collect_prop_parts(root, Transform3D.IDENTITY, pid, parts)
+	root.free()
+	if not parts.is_empty():
+		_prop_protos[pid] = parts
+
+
+func _collect_prop_parts(
+	node: Node, parent_xf: Transform3D, pid: String, out: Array[Dictionary]
+) -> void:
+	var cur_xf := parent_xf
+	if node is Node3D:
+		cur_xf = parent_xf * (node as Node3D).transform
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh != null:
+			for si in range(mi.mesh.get_surface_count()):
+				var sm := ArrayMesh.new()
+				var arr := mi.mesh.surface_get_arrays(si)
+				if arr.is_empty():
+					continue
+				sm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+				var raw_mat := mi.get_surface_override_material(si)
+				if raw_mat == null:
+					raw_mat = mi.mesh.surface_get_material(si)
+				var mat: Material
+				if raw_mat is BaseMaterial3D:
+					var dup := (raw_mat as BaseMaterial3D).duplicate() as StandardMaterial3D
+					dup.texture_filter = (
+						BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+					)
+					if pid == "race_banner_chn":
+						dup.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+						dup.alpha_scissor_threshold = 0.42
+						dup.cull_mode = BaseMaterial3D.CULL_DISABLED
+						dup.roughness = 0.78
+					elif pid == "streetlamp_modern":
+						dup.roughness = 0.44
+						dup.metallic = 0.42
+					else:
+						dup.roughness = maxf(dup.roughness, 0.58)
+					mat = dup
+				else:
+					mat = _mats.get("steel", StandardMaterial3D.new())
+				out.append({"mesh": sm, "xform": cur_xf, "mat": mat})
+	for child in node.get_children():
+		_collect_prop_parts(child, cur_xf, pid, out)
+
+
+func _emit_prop_multimesh(
+	node_name: String, pid: String, xforms: Array[Transform3D], cast_shadow: bool
+) -> bool:
+	if xforms.is_empty() or not _prop_protos.has(pid):
+		return false
+	var parts: Array = _prop_protos[pid]
+	for pi in range(parts.size()):
+		var p: Dictionary = parts[pi]
+		var part_xf: Transform3D = p["xform"]
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = p["mesh"] as Mesh
+		mm.instance_count = xforms.size()
+		for i in range(xforms.size()):
+			mm.set_instance_transform(i, xforms[i] * part_xf)
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "%s_p%d" % [node_name, pi]
+		mmi.multimesh = mm
+		mmi.material_override = p["mat"] as Material
+		mmi.cast_shadow = (
+			GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+			if cast_shadow
+			else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		)
+		add_child(mmi)
+	return true
 
 
 func build_track() -> void:
@@ -28,10 +157,12 @@ func build_track() -> void:
 		push_warning("HuandaoTrackBuilder: insufficient samples")
 		return
 	_init_materials()
+	_ensure_track_props_loaded()
 	_build_road_curbs_and_colliders()
 	_build_bridge_piers()
 	_build_tunnels()
 	_build_streetlamps()
+	_build_race_furniture()
 	_build_start_and_finish_gantries()
 
 
@@ -228,7 +359,15 @@ func _init_materials() -> void:
 	_mats["asphalt"] = _make_mat("road_asphalt_express.png", Color(0.95, 0.96, 0.98), 0.88, 0.02)
 	(_mats["asphalt"] as StandardMaterial3D).metallic_specular = 0.28
 	_mats["curb"] = _make_mat("sidewalk_a.png", Color(0.92, 0.93, 0.95), 0.88, 0.03)
-	_mats["concrete"] = _make_mat("bridge_concrete.png", Color(0.94, 0.95, 0.94), 0.86, 0.04, false, Vector3(0.08, 0.08, 0.08), true)
+	_mats["concrete"] = _make_mat(
+		"bridge_concrete.png",
+		Color(0.94, 0.95, 0.94),
+		0.86,
+		0.04,
+		false,
+		Vector3(0.08, 0.08, 0.08),
+		true
+	)
 	var apron_mat := StandardMaterial3D.new()
 	apron_mat.albedo_color = Color(0.76, 0.78, 0.80)
 	var apron_tex_path := "res://assets/textures/env_hq/roof_concrete_clean.png"
@@ -245,8 +384,24 @@ func _init_materials() -> void:
 	apron_mat.uv1_world_triplanar = true
 	apron_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	_mats["coping_apron"] = apron_mat
-	_mats["tunnel_inner"] = _make_mat("concrete_panel.png", Color(0.28, 0.30, 0.35), 0.90, 0.04, false, Vector3(0.08, 0.08, 0.08), true)
-	_mats["tunnel_portal"] = _make_mat("concrete_panel.png", Color(0.86, 0.88, 0.89), 0.82, 0.05, false, Vector3(0.06, 0.06, 0.06), true)
+	_mats["tunnel_inner"] = _make_mat(
+		"concrete_panel.png",
+		Color(0.28, 0.30, 0.35),
+		0.90,
+		0.04,
+		false,
+		Vector3(0.08, 0.08, 0.08),
+		true
+	)
+	_mats["tunnel_portal"] = _make_mat(
+		"concrete_panel.png",
+		Color(0.86, 0.88, 0.89),
+		0.82,
+		0.05,
+		false,
+		Vector3(0.06, 0.06, 0.06),
+		true
+	)
 	_mats["guardrail"] = _make_mat("fence_concrete.png", Color(0.95, 0.96, 0.98), 0.65, 0.18, false)
 
 	var light_mat := StandardMaterial3D.new()
@@ -330,8 +485,20 @@ func _build_road_curbs_and_colliders() -> void:
 		var r1 := pa + ra * road_half_width
 		var r2 := pb + rb * road_half_width
 		var r3 := pb - rb * road_half_width
-		_push_up_quad_uv(road_st, r0, r1, r2, r3, Vector2(u0, 0.0), Vector2(u0, 1.0), Vector2(u1, 1.0), Vector2(u1, 0.0))
-		_push_up_quad_uv(col_st, r0, r1, r2, r3, Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN)
+		_push_up_quad_uv(
+			road_st,
+			r0,
+			r1,
+			r2,
+			r3,
+			Vector2(u0, 0.0),
+			Vector2(u0, 1.0),
+			Vector2(u1, 1.0),
+			Vector2(u1, 0.0)
+		)
+		_push_up_quad_uv(
+			col_st, r0, r1, r2, r3, Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN
+		)
 
 		# Left and right shoulders/curbs + sleek low guardrail wall
 		var is_bridge := str(a.get("kind", "")) == "bridge"
@@ -355,7 +522,17 @@ func _build_road_curbs_and_colliders() -> void:
 				Vector2(1.0, sb * 0.12),
 				Vector2(0.0, sb * 0.12),
 			)
-			_push_up_quad_uv(curb_col_st, c_in_a + lift_in, c_out_a + lift_out, c_out_b + lift_out, c_in_b + lift_in, Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN)
+			_push_up_quad_uv(
+				curb_col_st,
+				c_in_a + lift_in,
+				c_out_a + lift_out,
+				c_out_b + lift_out,
+				c_in_b + lift_in,
+				Vector2.ZERO,
+				Vector2.RIGHT,
+				Vector2.ONE,
+				Vector2.DOWN
+			)
 
 			# Outer low barrier visual (two separated single-sided faces: 0.10m thick, zero Z-fighting)
 			# + single-sided inward-facing collision wall (1.4m)
@@ -366,7 +543,18 @@ func _build_road_curbs_and_colliders() -> void:
 			var inward_n := -(ra + rb).normalized() * side
 			var rail_thick_a := ra * (side * 0.10)
 			var rail_thick_b := rb * (side * 0.10)
-			_push_inward_wall_quad_uv(rail_st, w0, w1, w2, w3, inward_n, Vector2(sa * 0.15, 1.0), Vector2(sb * 0.15, 1.0), Vector2(sb * 0.15, 0.0), Vector2(sa * 0.15, 0.0))
+			_push_inward_wall_quad_uv(
+				rail_st,
+				w0,
+				w1,
+				w2,
+				w3,
+				inward_n,
+				Vector2(sa * 0.15, 1.0),
+				Vector2(sb * 0.15, 1.0),
+				Vector2(sb * 0.15, 0.0),
+				Vector2(sa * 0.15, 0.0)
+			)
 			_push_inward_wall_quad_uv(
 				rail_st,
 				w0 + rail_thick_a,
@@ -374,7 +562,10 @@ func _build_road_curbs_and_colliders() -> void:
 				w2 + rail_thick_b,
 				w3 + rail_thick_a,
 				-inward_n,
-				Vector2(sa * 0.15, 1.0), Vector2(sb * 0.15, 1.0), Vector2(sb * 0.15, 0.0), Vector2(sa * 0.15, 0.0),
+				Vector2(sa * 0.15, 1.0),
+				Vector2(sb * 0.15, 1.0),
+				Vector2(sb * 0.15, 0.0),
+				Vector2(sa * 0.15, 0.0),
 			)
 			_push_inward_wall_quad_uv(
 				wall_col_st,
@@ -383,7 +574,10 @@ func _build_road_curbs_and_colliders() -> void:
 				c_out_b + Vector3(0.0, 1.4, 0.0),
 				c_out_a + Vector3(0.0, 1.4, 0.0),
 				inward_n,
-				Vector2.ZERO, Vector2.ONE, Vector2.ONE, Vector2.ZERO,
+				Vector2.ZERO,
+				Vector2.ONE,
+				Vector2.ONE,
+				Vector2.ZERO,
 			)
 
 			# Concrete side beam underneath elevated bridge deck (ends at y=0 to avoid coplanar overlap with guardrail)
@@ -397,7 +591,10 @@ func _build_road_curbs_and_colliders() -> void:
 					c_out_b,
 					c_out_a,
 					-inward_n,
-					Vector2(sa * 0.08, 1.0), Vector2(sb * 0.08, 1.0), Vector2(sb * 0.08, 0.0), Vector2(sa * 0.08, 0.0),
+					Vector2(sa * 0.08, 1.0),
+					Vector2(sb * 0.08, 1.0),
+					Vector2(sb * 0.08, 0.0),
+					Vector2(sa * 0.08, 0.0),
 				)
 				_push_inward_wall_quad_uv(
 					deck_skirt_st,
@@ -406,7 +603,10 @@ func _build_road_curbs_and_colliders() -> void:
 					c_out_b + sk_in_b,
 					c_out_a + sk_in_a,
 					inward_n,
-					Vector2(sa * 0.08, 1.0), Vector2(sb * 0.08, 1.0), Vector2(sb * 0.08, 0.0), Vector2(sa * 0.08, 0.0),
+					Vector2(sa * 0.08, 1.0),
+					Vector2(sb * 0.08, 1.0),
+					Vector2(sb * 0.08, 0.0),
+					Vector2(sa * 0.08, 0.0),
 				)
 
 	for pair in [
@@ -423,7 +623,11 @@ func _build_road_curbs_and_colliders() -> void:
 			var mi := MeshInstance3D.new()
 			mi.name = pair[0]
 			mi.mesh = mesh
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if pair[3] else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mi.cast_shadow = (
+				GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+				if pair[3]
+				else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			)
 			add_child(mi)
 
 	# Separate road / curb / barrier collision bodies with semantic surface_type metadata.
@@ -537,8 +741,16 @@ func _build_tunnels() -> void:
 				var qmid := (v0 + v1 + v2 + v3) * 0.25
 				var inward_n := (center_mid - qmid).normalized()
 				_push_inward_wall_quad_uv(
-					inner_st, v0, v1, v2, v3, inward_n,
-					Vector2(t0 * 2.0, va), Vector2(t1 * 2.0, va), Vector2(t1 * 2.0, vb), Vector2(t0 * 2.0, vb),
+					inner_st,
+					v0,
+					v1,
+					v2,
+					v3,
+					inward_n,
+					Vector2(t0 * 2.0, va),
+					Vector2(t1 * 2.0, va),
+					Vector2(t1 * 2.0, vb),
+					Vector2(t0 * 2.0, vb),
 				)
 
 		var last_ls := -999.0
@@ -548,7 +760,11 @@ func _build_tunnels() -> void:
 			if cs - last_ls < 18.0:
 				continue
 			last_ls = cs
-			var p := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET + TUNNEL_CLEAR_HEIGHT - 0.55, float(s["z"]))
+			var p := Vector3(
+				float(s["x"]),
+				float(s["y"]) + TRACK_Y_OFFSET + TUNNEL_CLEAR_HEIGHT - 0.55,
+				float(s["z"])
+			)
 			var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
 			led_xforms.append(Transform3D(Basis.looking_at(fwd, Vector3.UP), p))
 
@@ -558,9 +774,24 @@ func _build_tunnels() -> void:
 			_add_tunnel_portal(idx, dir_sign, t_name, arch_r)
 
 	for pair in [
-		["HuandaoTunnelsShell", inner_st, _mats["tunnel_inner"], GeometryInstance3D.SHADOW_CASTING_SETTING_DOUBLE_SIDED],
-		["UnderpassRetainingWalls", trench_st, _mats["tunnel_portal"], GeometryInstance3D.SHADOW_CASTING_SETTING_ON],
-		["UnderpassCopingApron", coping_st, _mats["coping_apron"], GeometryInstance3D.SHADOW_CASTING_SETTING_OFF],
+		[
+			"HuandaoTunnelsShell",
+			inner_st,
+			_mats["tunnel_inner"],
+			GeometryInstance3D.SHADOW_CASTING_SETTING_DOUBLE_SIDED
+		],
+		[
+			"UnderpassRetainingWalls",
+			trench_st,
+			_mats["tunnel_portal"],
+			GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		],
+		[
+			"UnderpassCopingApron",
+			coping_st,
+			_mats["coping_apron"],
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		],
 	]:
 		var st: SurfaceTool = pair[1]
 		st.generate_normals()
@@ -598,7 +829,7 @@ func _build_underpass_tunnel(
 	var apron_y := surf_y + 0.36
 	var wall_top_y := apron_y + 0.65  # Matches former parapet lip top in a single continuous wall
 	var apron_w := 20.0  # Seals widened terrain cutout edges cleanly under concrete sidewalk apron
-	var box_h := 7.0     # Clean rectangular cut-and-cover headroom beneath city ground (5.2m)
+	var box_h := 7.0  # Clean rectangular cut-and-cover headroom beneath city ground (5.2m)
 
 	# 1. Open-air U-trench retaining walls (solid 0.45m thick, single-sided faces) + top coping aprons on BOTH ramps
 	for span_idx in range(2):
@@ -633,28 +864,63 @@ func _build_underpass_tunnel(
 				var out_bot_b := out_b + Vector3(0.0, -0.8, 0.0)
 				# Inner face (strictly inward) + outer face (+0.45m, strictly outward) + top cap (strictly up)
 				_push_inward_wall_quad_uv(
-					trench_st, bot_a, bot_b, top_b, top_a, inward_n,
-					Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0), Vector2(sa, 0.0)
+					trench_st,
+					bot_a,
+					bot_b,
+					top_b,
+					top_a,
+					inward_n,
+					Vector2(sa, 1.0),
+					Vector2(sb, 1.0),
+					Vector2(sb, 0.0),
+					Vector2(sa, 0.0)
 				)
 				_push_inward_wall_quad_uv(
-					trench_st, out_bot_a, out_bot_b, out_top_b, out_top_a, -inward_n,
-					Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0), Vector2(sa, 0.0)
+					trench_st,
+					out_bot_a,
+					out_bot_b,
+					out_top_b,
+					out_top_a,
+					-inward_n,
+					Vector2(sa, 1.0),
+					Vector2(sb, 1.0),
+					Vector2(sb, 0.0),
+					Vector2(sa, 0.0)
 				)
 				_push_up_quad_uv(
-					trench_st, top_a, out_top_a, out_top_b, top_b,
-					Vector2(sa, 0.0), Vector2(sa, 0.1), Vector2(sb, 0.1), Vector2(sb, 0.0)
+					trench_st,
+					top_a,
+					out_top_a,
+					out_top_b,
+					top_b,
+					Vector2(sa, 0.0),
+					Vector2(sa, 0.1),
+					Vector2(sb, 0.1),
+					Vector2(sb, 0.0)
 				)
 				# Seal open outer ramp ends (ri0 and ri1)
 				if (span_idx == 0 and i == s_lo) or (span_idx == 1 and i == s_hi - 1):
-					var is_start := (span_idx == 0 and i == s_lo)
-					var end_n := -Vector3(float(a["fx"]), 0.0, float(a["fz"])).normalized() if is_start else Vector3(float(b["fx"]), 0.0, float(b["fz"])).normalized()
+					var is_start := span_idx == 0 and i == s_lo
+					var end_n := (
+						-Vector3(float(a["fx"]), 0.0, float(a["fz"])).normalized()
+						if is_start
+						else Vector3(float(b["fx"]), 0.0, float(b["fz"])).normalized()
+					)
 					var eb_in := bot_a if is_start else bot_b
 					var eb_out := out_bot_a if is_start else out_bot_b
 					var et_out := out_top_a if is_start else out_top_b
 					var et_in := top_a if is_start else top_b
 					_push_inward_wall_quad_uv(
-						trench_st, eb_in, eb_out, et_out, et_in, end_n,
-						Vector2(0.0, 1.0), Vector2(0.1, 1.0), Vector2(0.1, 0.0), Vector2(0.0, 0.0)
+						trench_st,
+						eb_in,
+						eb_out,
+						et_out,
+						et_in,
+						end_n,
+						Vector2(0.0, 1.0),
+						Vector2(0.1, 1.0),
+						Vector2(0.1, 0.0),
+						Vector2(0.0, 0.0)
 					)
 
 				# Wide horizontal coping collar starts outside the solid retaining wall (no coplanar overlap)
@@ -663,8 +929,15 @@ func _build_underpass_tunnel(
 				var ap_out_a := Vector3(base_a.x, apron_y, base_a.z) + ra * (side * apron_w)
 				var ap_out_b := Vector3(base_b.x, apron_y, base_b.z) + rb * (side * apron_w)
 				_push_up_quad_uv(
-					coping_st, ap_in_a, ap_out_a, ap_out_b, ap_in_b,
-					Vector2(0.0, sa), Vector2(1.0, sa), Vector2(1.0, sb), Vector2(0.0, sb)
+					coping_st,
+					ap_in_a,
+					ap_out_a,
+					ap_out_b,
+					ap_in_b,
+					Vector2(0.0, sa),
+					Vector2(1.0, sa),
+					Vector2(1.0, sb),
+					Vector2(0.0, sb)
 				)
 
 	# 2. Covered rectangular cut-and-cover underpass box underneath surface ground & cross-roads
@@ -694,9 +967,42 @@ func _build_underpass_tunnel(
 		var br_b := pb + rb * wall_r + Vector3(0.0, -0.8, 0.0)
 
 		# Inner single-sided walls + flat ceiling (strictly inward)
-		_push_inward_wall_quad_uv(inner_st, bl_a, bl_b, tl_b, tl_a, right_n, Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0), Vector2(sa, 0.0))
-		_push_inward_wall_quad_uv(inner_st, br_a, br_b, tr_b, tr_a, -right_n, Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0), Vector2(sa, 0.0))
-		_push_inward_wall_quad_uv(inner_st, tl_a, tl_b, tr_b, tr_a, Vector3.DOWN, Vector2(0.0, sa), Vector2(0.0, sb), Vector2(1.0, sb), Vector2(1.0, sa))
+		_push_inward_wall_quad_uv(
+			inner_st,
+			bl_a,
+			bl_b,
+			tl_b,
+			tl_a,
+			right_n,
+			Vector2(sa, 1.0),
+			Vector2(sb, 1.0),
+			Vector2(sb, 0.0),
+			Vector2(sa, 0.0)
+		)
+		_push_inward_wall_quad_uv(
+			inner_st,
+			br_a,
+			br_b,
+			tr_b,
+			tr_a,
+			-right_n,
+			Vector2(sa, 1.0),
+			Vector2(sb, 1.0),
+			Vector2(sb, 0.0),
+			Vector2(sa, 0.0)
+		)
+		_push_inward_wall_quad_uv(
+			inner_st,
+			tl_a,
+			tl_b,
+			tr_b,
+			tr_a,
+			Vector3.DOWN,
+			Vector2(0.0, sa),
+			Vector2(0.0, sb),
+			Vector2(1.0, sb),
+			Vector2(1.0, sa)
+		)
 
 		# Outer shadow-blocking box shell separated by 0.45m (walls) and 0.50m (roof)
 		var obl_a := pa - ra * outer_wall_r + Vector3(0.0, -0.8, 0.0)
@@ -708,9 +1014,41 @@ func _build_underpass_tunnel(
 		var obr_a := pa + ra * outer_wall_r + Vector3(0.0, -0.8, 0.0)
 		var obr_b := pb + rb * outer_wall_r + Vector3(0.0, -0.8, 0.0)
 
-		_push_inward_wall_quad_uv(trench_st, obl_a, obl_b, otl_b, otl_a, -right_n, Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0), Vector2(sa, 0.0))
-		_push_inward_wall_quad_uv(trench_st, obr_a, obr_b, otr_b, otr_a, right_n, Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0), Vector2(sa, 0.0))
-		_push_up_quad_uv(trench_st, otl_a, otr_a, otr_b, otl_b, Vector2(0.0, sa), Vector2(1.0, sa), Vector2(1.0, sb), Vector2(0.0, sb))
+		_push_inward_wall_quad_uv(
+			trench_st,
+			obl_a,
+			obl_b,
+			otl_b,
+			otl_a,
+			-right_n,
+			Vector2(sa, 1.0),
+			Vector2(sb, 1.0),
+			Vector2(sb, 0.0),
+			Vector2(sa, 0.0)
+		)
+		_push_inward_wall_quad_uv(
+			trench_st,
+			obr_a,
+			obr_b,
+			otr_b,
+			otr_a,
+			right_n,
+			Vector2(sa, 1.0),
+			Vector2(sb, 1.0),
+			Vector2(sb, 0.0),
+			Vector2(sa, 0.0)
+		)
+		_push_up_quad_uv(
+			trench_st,
+			otl_a,
+			otr_a,
+			otr_b,
+			otl_b,
+			Vector2(0.0, sa),
+			Vector2(1.0, sa),
+			Vector2(1.0, sb),
+			Vector2(0.0, sb)
+		)
 
 	# Warm overhead LED strips inside covered underpass box every 15m
 	var last_ls := -999.0
@@ -720,7 +1058,9 @@ func _build_underpass_tunnel(
 		if cs - last_ls < 15.0:
 			continue
 		last_ls = cs
-		var p := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET + box_h - 0.25, float(s["z"]))
+		var p := Vector3(
+			float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET + box_h - 0.25, float(s["z"])
+		)
 		var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
 		led_xforms.append(Transform3D(Basis.looking_at(fwd, Vector3.UP), p))
 
@@ -811,9 +1151,10 @@ func _add_tunnel_portal(idx: int, dir_sign: float, t_name: String, arch_r: float
 
 
 func _build_streetlamps() -> void:
-	var pole_xforms: Array[Transform3D] = []
+	var lamp_xforms: Array[Transform3D] = []
 	var bulb_xforms: Array[Transform3D] = []
 	var last_s := -999.0
+	var use_a8_lamp := _prop_protos.has("streetlamp_modern")
 	for i in range(samples.size()):
 		var s: Dictionary = samples[i]
 		var kind := str(s.get("kind", ""))
@@ -824,28 +1165,130 @@ func _build_streetlamps() -> void:
 			continue
 		last_s = cs
 		var p := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET, float(s["z"]))
-		var r := Vector3(float(s["rx"]), 0.0, float(s["rz"]))
+		var r := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
 		var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
-		var b_mat := Basis.looking_at(fwd, Vector3.UP)
+		var b_fwd := Basis.looking_at(fwd, Vector3.UP)
+		var b_perp := Basis.looking_at(r, Vector3.UP)
 		for side_v in [-1.0, 1.0]:
 			var side: float = float(side_v)
-			var base: Vector3 = p + r * (side * (road_half_width + 1.5))
-			pole_xforms.append(Transform3D(b_mat, base + Vector3(0.0, 4.1, 0.0)))
-			bulb_xforms.append(Transform3D(b_mat, base - r * (side * 1.6) + Vector3(0.0, 8.15, 0.0)))
+			var base: Vector3 = p + r * (side * (road_half_width + 1.52))
+			if use_a8_lamp:
+				# streetlamp_modern.glb arms span +-Z; b_perp aligns +-Z across the road
+				lamp_xforms.append(Transform3D(b_perp.scaled(Vector3.ONE * 0.92), base))
+			else:
+				lamp_xforms.append(Transform3D(b_fwd, base + Vector3(0.0, 4.1, 0.0)))
+				bulb_xforms.append(
+					Transform3D(b_fwd, base - r * (side * 1.6) + Vector3(0.0, 8.15, 0.0))
+				)
 
-	if not pole_xforms.is_empty():
+	if use_a8_lamp:
+		_emit_prop_multimesh("HuandaoA8Streetlamps", "streetlamp_modern", lamp_xforms, false)
+	elif not lamp_xforms.is_empty():
 		var pole_m := CylinderMesh.new()
 		pole_m.top_radius = 0.11
 		pole_m.bottom_radius = 0.16
 		pole_m.height = 8.2
 		pole_m.radial_segments = 6
 		pole_m.material = _mats["steel"]
-		_add_multimesh("HuandaoLampPoles", pole_m, pole_xforms, false)
+		_add_multimesh("HuandaoLampPoles", pole_m, lamp_xforms, false)
 
 		var bulb_m := BoxMesh.new()
 		bulb_m.size = Vector3(1.1, 0.22, 0.45)
 		bulb_m.material = _mats["lamp_bulb"]
 		_add_multimesh("HuandaoLampBulbs", bulb_m, bulb_xforms, false)
+
+
+func _build_race_furniture() -> void:
+	# Authentic A8 racing concrete barriers, metallic mesh fences & festive banners at iconic race zones.
+	var barrier_xforms: Array[Transform3D] = []
+	var fence_xforms: Array[Transform3D] = []
+	var banner_xforms: Array[Transform3D] = []
+
+	var finish_idx := get_finish_sample_index()
+	# Concrete red/white chevron barriers along outer shoulders of key corners & start/finish corridors
+	var barrier_spans := [
+		[START_SAMPLE_IDX - 14, START_SAMPLE_IDX + 16, 0, 12.0],  # Start grid both sides
+		[178, 214, 1, 12.5],  # Yanwu Bridge sea-side sweeping curve
+		[392, 424, 0, 13.0],  # Zengcuo'an open sprint
+		[855, 912, 1, 13.0],  # Huandao East coastal curve 1
+		[968, 1020, 1, 13.0],  # Huandao East coastal curve 2
+		[finish_idx - 16, finish_idx + 8, 0, 12.0],  # Software Park II finish corridor
+	]
+	for span_var in barrier_spans:
+		var span: Array = span_var
+		var i0 := clampi(int(span[0]), 0, samples.size() - 1)
+		var i1 := clampi(int(span[1]), i0, samples.size() - 1)
+		var side_mode: int = int(span[2])  # 0 = both, -1 = left, 1 = right
+		var spacing: float = float(span[3])
+		var last_bs := -999.0
+		for i in range(i0, i1 + 1):
+			var s: Dictionary = samples[i]
+			var kind := str(s.get("kind", "open"))
+			if kind == "tunnel" or kind == "ramp":
+				continue
+			var cs := float(s["s"])
+			if cs - last_bs < spacing:
+				continue
+			last_bs = cs
+			var p := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET, float(s["z"]))
+			var r := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
+			var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
+			var b_mat := Basis.looking_at(fwd, Vector3.UP).scaled(Vector3(0.88, 0.88, 0.96))
+			var sides := [-1.0, 1.0] if side_mode == 0 else [float(side_mode)]
+			for sv in sides:
+				var sd: float = float(sv)
+				var pos := p + r * (sd * (road_half_width + 2.08))
+				barrier_xforms.append(Transform3D(b_mat, pos))
+
+	# Metal spectator mesh fences flanking Start & Finish gantries
+	var fence_spans := [
+		[START_SAMPLE_IDX - 6, START_SAMPLE_IDX + 8],
+		[finish_idx - 8, finish_idx + 4],
+	]
+	for fspan_var in fence_spans:
+		var fspan: Array = fspan_var
+		var i0 := clampi(int(fspan[0]), 0, samples.size() - 1)
+		var i1 := clampi(int(fspan[1]), i0, samples.size() - 1)
+		var last_fs := -999.0
+		for i in range(i0, i1 + 1):
+			var s: Dictionary = samples[i]
+			var cs := float(s["s"])
+			if cs - last_fs < 8.8:
+				continue
+			last_fs = cs
+			var p := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET, float(s["z"]))
+			var r := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
+			var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
+			var b_mat := Basis.looking_at(fwd, Vector3.UP).scaled(Vector3(1.0, 0.82, 1.0))
+			for sv in [-1.0, 1.0]:
+				var sd: float = float(sv)
+				var pos := p + r * (sd * (road_half_width + 2.68))
+				fence_xforms.append(Transform3D(b_mat, pos))
+
+	# Festive vertical banners framing Start, Yanwu Curve, Huandao East Showcase & Finish
+	for b_idx_var in [
+		START_SAMPLE_IDX - 4,
+		START_SAMPLE_IDX + 4,
+		195,
+		895,
+		finish_idx - 4,
+		finish_idx + 4,
+	]:
+		var bi := clampi(int(b_idx_var), 0, samples.size() - 1)
+		var s: Dictionary = samples[bi]
+		var p := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET, float(s["z"]))
+		var r := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
+		var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
+		# Banner plane faces +-Z in local coords; align face toward oncoming traffic (+fwd / -fwd)
+		var b_mat := Basis.looking_at(fwd, Vector3.UP).scaled(Vector3.ONE * 0.44)
+		for sv in [-1.0, 1.0]:
+			var sd: float = float(sv)
+			var pos := p + r * (sd * (road_half_width + 3.15))
+			banner_xforms.append(Transform3D(b_mat, pos))
+
+	_emit_prop_multimesh("HuandaoRaceBarriers", "race_barrier_concrete", barrier_xforms, false)
+	_emit_prop_multimesh("HuandaoRaceFences", "race_barrier_fence", fence_xforms, false)
+	_emit_prop_multimesh("HuandaoRaceBanners", "race_banner_chn", banner_xforms, false)
 
 
 func _build_start_and_finish_gantries() -> void:
@@ -912,7 +1355,9 @@ func _add_gantry(idx: int, title: String, banner_mat: Material) -> void:
 	add_child(g)
 
 
-func _add_multimesh(node_name: String, mesh: Mesh, xforms: Array[Transform3D], cast_shadow: bool) -> void:
+func _add_multimesh(
+	node_name: String, mesh: Mesh, xforms: Array[Transform3D], cast_shadow: bool
+) -> void:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.mesh = mesh
@@ -922,7 +1367,11 @@ func _add_multimesh(node_name: String, mesh: Mesh, xforms: Array[Transform3D], c
 	var mmi := MultiMeshInstance3D.new()
 	mmi.name = node_name
 	mmi.multimesh = mm
-	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.cast_shadow = (
+		GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		if cast_shadow
+		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	)
 	add_child(mmi)
 
 
@@ -946,13 +1395,19 @@ func _push_up_tri_uv(
 ) -> void:
 	var n := (c - a).cross(b - a)
 	if n.y >= 0.0:
-		st.set_uv(ua); st.add_vertex(a)
-		st.set_uv(ub); st.add_vertex(b)
-		st.set_uv(uc); st.add_vertex(c)
+		st.set_uv(ua)
+		st.add_vertex(a)
+		st.set_uv(ub)
+		st.add_vertex(b)
+		st.set_uv(uc)
+		st.add_vertex(c)
 	else:
-		st.set_uv(ua); st.add_vertex(a)
-		st.set_uv(uc); st.add_vertex(c)
-		st.set_uv(ub); st.add_vertex(b)
+		st.set_uv(ua)
+		st.add_vertex(a)
+		st.set_uv(uc)
+		st.add_vertex(c)
+		st.set_uv(ub)
+		st.add_vertex(b)
 
 
 func _push_inward_wall_quad_uv(
@@ -972,17 +1427,30 @@ func _push_inward_wall_quad_uv(
 
 
 func _push_oriented_tri_uv(
-	st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, target_n: Vector3, ua: Vector2, ub: Vector2, uc: Vector2
+	st: SurfaceTool,
+	a: Vector3,
+	b: Vector3,
+	c: Vector3,
+	target_n: Vector3,
+	ua: Vector2,
+	ub: Vector2,
+	uc: Vector2
 ) -> void:
 	var n := (c - a).cross(b - a)
 	if n.dot(target_n) >= 0.0:
-		st.set_uv(ua); st.add_vertex(a)
-		st.set_uv(ub); st.add_vertex(b)
-		st.set_uv(uc); st.add_vertex(c)
+		st.set_uv(ua)
+		st.add_vertex(a)
+		st.set_uv(ub)
+		st.add_vertex(b)
+		st.set_uv(uc)
+		st.add_vertex(c)
 	else:
-		st.set_uv(ua); st.add_vertex(a)
-		st.set_uv(uc); st.add_vertex(c)
-		st.set_uv(ub); st.add_vertex(b)
+		st.set_uv(ua)
+		st.add_vertex(a)
+		st.set_uv(uc)
+		st.add_vertex(c)
+		st.set_uv(ub)
+		st.add_vertex(b)
 
 
 func _push_double_quad_uv(
@@ -996,16 +1464,28 @@ func _push_double_quad_uv(
 	u2: Vector2,
 	u3: Vector2,
 ) -> void:
-	st.set_uv(u0); st.add_vertex(p0)
-	st.set_uv(u1); st.add_vertex(p1)
-	st.set_uv(u2); st.add_vertex(p2)
-	st.set_uv(u0); st.add_vertex(p0)
-	st.set_uv(u2); st.add_vertex(p2)
-	st.set_uv(u3); st.add_vertex(p3)
+	st.set_uv(u0)
+	st.add_vertex(p0)
+	st.set_uv(u1)
+	st.add_vertex(p1)
+	st.set_uv(u2)
+	st.add_vertex(p2)
+	st.set_uv(u0)
+	st.add_vertex(p0)
+	st.set_uv(u2)
+	st.add_vertex(p2)
+	st.set_uv(u3)
+	st.add_vertex(p3)
 
-	st.set_uv(u0); st.add_vertex(p0)
-	st.set_uv(u2); st.add_vertex(p2)
-	st.set_uv(u1); st.add_vertex(p1)
-	st.set_uv(u0); st.add_vertex(p0)
-	st.set_uv(u3); st.add_vertex(p3)
-	st.set_uv(u2); st.add_vertex(p2)
+	st.set_uv(u0)
+	st.add_vertex(p0)
+	st.set_uv(u2)
+	st.add_vertex(p2)
+	st.set_uv(u1)
+	st.add_vertex(p1)
+	st.set_uv(u0)
+	st.add_vertex(p0)
+	st.set_uv(u3)
+	st.add_vertex(p3)
+	st.set_uv(u2)
+	st.add_vertex(p2)

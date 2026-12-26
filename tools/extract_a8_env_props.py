@@ -743,13 +743,20 @@ def export_parts_to_glb(
     if not parts:
         raise RuntimeError(f"No geometry parts for {out_glb.name}")
 
-    all_v = np.vstack([p["verts"] for p in parts])
-    min_y = float(all_v[:, 1].min())
-    center_x = 0.5 * (float(all_v[:, 0].min()) + float(all_v[:, 0].max()))
-    center_z = 0.5 * (float(all_v[:, 2].min()) + float(all_v[:, 2].max()))
-    offset = np.array([center_x, min_y, center_z], dtype=np.float32)
-    for p in parts:
-        p["verts"] = p["verts"] - offset
+    if not opts.get("keep_origin", False):
+        all_v = np.vstack([p["verts"] for p in parts])
+        min_y = float(all_v[:, 1].min())
+        center_x = 0.5 * (float(all_v[:, 0].min()) + float(all_v[:, 0].max()))
+        center_z = 0.5 * (float(all_v[:, 2].min()) + float(all_v[:, 2].max()))
+        offset = np.array([center_x, min_y, center_z], dtype=np.float32)
+        for p in parts:
+            p["verts"] = p["verts"] - offset
+    else:
+        all_v = np.vstack([
+            p["verts"] + np.array(p.get("translation", [0.0, 0.0, 0.0]), dtype=np.float32)
+            for p in parts
+        ])
+        offset = np.zeros(3, dtype=np.float32)
 
     blob = bytearray()
     buffer_views: List[dict] = []
@@ -795,15 +802,18 @@ def export_parts_to_glb(
     # Pre-scan which textures are used as MASK/BLEND inside this GLB so opaque
     # materials sharing the same atlas reuse the single RGBA PNG instead of duplicating it.
     mask_mats_pre = {s.lower() for s in opts.get("mask_mats", set())}
+    blend_mats_pre = {s.lower() for s in opts.get("blend_mats", set())}
     force_mask_pre = bool(opts.get("force_mask_all", False))
+    force_opaque_pre = bool(opts.get("force_opaque", False))
     for p in parts:
         mn = p["material"].lower()
         tlow = p["diffuse_tex"].lower()
-        if not tlow:
+        if not tlow or force_opaque_pre:
             continue
         is_m = (
             force_mask_pre
             or mn in mask_mats_pre
+            or mn in blend_mats_pre
             or "_alpha" in mn
             or "leaf" in mn
             or "bush" in mn
@@ -863,14 +873,18 @@ def export_parts_to_glb(
     alpha_modes_used: Set[str] = set()
 
     mask_mats = {s.lower() for s in opts.get("mask_mats", set())}
+    blend_mats = {s.lower() for s in opts.get("blend_mats", set())}
     force_mask_all = bool(opts.get("force_mask_all", False))
+    force_opaque = bool(opts.get("force_opaque", False))
+    double_sided_all = bool(opts.get("double_sided_all", False))
 
     def get_material_idx(mat_name: str, tex_spec: str, uv_max_abs: float) -> int:
         mn = mat_name.lower()
         tlow = tex_spec.lower()
         is_glass = mn == "glass" or ("glass" in mn and not tex_spec)
         is_glow = "glow" in mn
-        is_mask = (
+        is_blend_tex = (not force_opaque) and (mn in blend_mats)
+        is_mask = (not force_opaque) and (not is_blend_tex) and (
             force_mask_all
             or mn in mask_mats
             or "_alpha" in mn
@@ -881,10 +895,16 @@ def export_parts_to_glb(
             or "tok_prop_tree_df" in tlow and mn == "sleeves"
         )
         # Do not force mask on opaque building/barrier mats with _dfa unless foliage
-        if any(k in mn for k in ("barrier", "sambadrome", "window", "fence")) and not force_mask_all:
+        if (not force_opaque) and any(k in mn for k in ("barrier", "sambadrome", "window", "fence")) and not force_mask_all:
             is_mask = True
 
-        mode_key = "GLASS" if is_glass else ("BLEND" if is_glow else ("MASK" if is_mask else "OPAQUE"))
+        mode_key = (
+            "GLASS" if is_glass else (
+                "GLOW" if is_glow else (
+                    "BLEND_TEX" if is_blend_tex else ("MASK" if is_mask else "OPAQUE")
+                )
+            )
+        )
         mkey = (mat_name, tlow, mode_key)
         if mkey in mat_cache:
             return mat_cache[mkey]
@@ -912,6 +932,16 @@ def export_parts_to_glb(
             mat["alphaMode"] = "BLEND"
             mat["doubleSided"] = True
             alpha_modes_used.add("BLEND")
+        elif is_blend_tex:
+            tidx = get_texture_idx(tex_spec, keep_alpha=True, repeat=repeat, dilate=True)
+            if tidx is not None:
+                pbr["baseColorTexture"] = {"index": tidx}
+            pbr["baseColorFactor"] = [1.0, 1.0, 1.0, 1.0]
+            pbr["metallicFactor"] = 0.0
+            pbr["roughnessFactor"] = 0.92
+            mat["alphaMode"] = "BLEND"
+            mat["doubleSided"] = True
+            alpha_modes_used.add("BLEND")
         elif is_mask:
             tidx = get_texture_idx(tex_spec, keep_alpha=True, repeat=repeat, dilate=True)
             if tidx is not None:
@@ -928,9 +958,11 @@ def export_parts_to_glb(
             if tidx is not None:
                 pbr["baseColorTexture"] = {"index": tidx}
             pbr["baseColorFactor"] = [1.0, 1.0, 1.0, 1.0]
-            is_metal = any(k in mn for k in ("lamp", "light", "bus_stop", "metal"))
+            is_metal = any(k in mn for k in ("lamp", "light", "bus_stop", "metal", "helicopter"))
             pbr["metallicFactor"] = 0.35 if is_metal else 0.04
             pbr["roughnessFactor"] = 0.45 if is_metal else 0.82
+            if double_sided_all:
+                mat["doubleSided"] = True
             alpha_modes_used.add("OPAQUE")
 
         idx = len(materials)
@@ -982,7 +1014,10 @@ def export_parts_to_glb(
                 "primitives": [{"attributes": attrs, "indices": acc_i, "material": mat_idx}],
             }
         )
-        gltf_nodes.append({"name": p["name"], "mesh": mesh_idx})
+        node_dict: dict = {"name": p["name"], "mesh": mesh_idx}
+        if "translation" in p:
+            node_dict["translation"] = [float(x) for x in p["translation"]]
+        gltf_nodes.append(node_dict)
         total_verts += len(v)
         total_tris += len(ind) // 3
 
@@ -1445,6 +1480,343 @@ def export_building_candidates(
     return exported
 
 
+def _split_part_spatial_clusters(part: dict, pad_m: float = 15.0) -> List[dict]:
+    """Split a merged prop part (e.g. multiple balloons/paragliders) into centered standalone parts."""
+    v = part["verts"]
+    tris = part["indices"].reshape(-1, 3)
+    tc = v[tris].mean(axis=1)
+    used = np.zeros(len(tris), dtype=bool)
+    out: List[dict] = []
+    for i in range(len(tris)):
+        if used[i]:
+            continue
+        mask = np.zeros(len(tris), dtype=bool)
+        mask[i] = True
+        while True:
+            pts = tc[mask]
+            mn, mx = pts.min(0) - pad_m, pts.max(0) + pad_m
+            cand = (~mask) & np.all((tc >= mn) & (tc <= mx), axis=1)
+            if not cand.any():
+                break
+            mask |= cand
+        used |= mask
+        sub_ind = tris[mask].reshape(-1)
+        cv, cn, cuv, cind = compact_mesh(part["verts"], part["norms"], part["uv0"], sub_ind)
+        cx = 0.5 * (float(cv[:, 0].min()) + float(cv[:, 0].max()))
+        cy = float(cv[:, 1].min())
+        cz = 0.5 * (float(cv[:, 2].min()) + float(cv[:, 2].max()))
+        cv = cv - np.array([cx, cy, cz], dtype=np.float32)
+        out.append(
+            {
+                "name": f"{part['name']}_c{len(out)}",
+                "material": part["material"],
+                "diffuse_tex": part["diffuse_tex"],
+                "verts": cv,
+                "norms": cn,
+                "uv0": cuv,
+                "indices": cind,
+            }
+        )
+    return out
+
+
+def _rot_y_neg90(v: np.ndarray) -> np.ndarray:
+    """Rotate -90 deg around Y (+X -> -Z, +Z -> +X) with det=+1 (preserves CCW winding)."""
+    out = np.empty_like(v)
+    out[:, 0] = v[:, 2]
+    out[:, 1] = v[:, 1]
+    out[:, 2] = -v[:, 0]
+    return out
+
+
+def export_scenic_pack(
+    models_dir: Path,
+    tex_dir: Path,
+    tex_index: Dict[str, Path],
+    work_dir: Path,
+    out_dir: Path,
+    zstd: Zstd06,
+    astcenc: Path,
+) -> List[dict]:
+    """Export Asphalt 8 sky atmosphere, distant mountain/island panoramas, and trackside race props."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    results: List[dict] = []
+
+    def rec(st: dict, oid: str, src_pig: str, cat: str, usage_zh: str, notes: str) -> None:
+        st.update({"id": oid, "source_pig": src_pig, "category": cat, "usage_zh": usage_zh, "notes": notes})
+        results.append(st)
+        print(
+            f"  SCENIC {oid:24s} | {st['size_kb']:6.1f}KB | v={st['verts']:4d} t={st['tris']:4d} "
+            f"| parts={st['parts']} | dims={st['dims_m']} | alpha={st['alpha_modes']}"
+        )
+
+    # 1. Hot Air Balloons (8 distinct balloons split into 2 texture-sharing packs)
+    fb_parts = collect_pig_parts(models_dir / "ice_prop_flyballoons.pig", zstd)
+    for idx, (oid, usage) in enumerate(
+        [
+            ("sky_balloons_a", "彩色热气球组合 A（4款：火焰/方格旗/彩虹/星条，共享单图集）"),
+            ("sky_balloons_b", "彩色热气球组合 B（4款：绿标/蓝旗/霓虹条/红箭，共享单图集）"),
+        ]
+    ):
+        if idx >= len(fb_parts):
+            continue
+        clusters = _split_part_spatial_clusters(fb_parts[idx], pad_m=18.0)
+        for ci, c in enumerate(clusters):
+            c["name"] = f"Balloon_{ci}"
+        st = export_parts_to_glb(
+            clusters,
+            tex_dir,
+            tex_index,
+            work_dir,
+            out_dir / f"{oid}.glb",
+            zstd,
+            astcenc,
+            max_tex_px=512,
+            opts={"keep_origin": True, "force_opaque": True, "double_sided_all": True},
+        )
+        rec(st, oid, "ice_prop_flyballoons.pig", "sky", usage, "4只独立居中节点 Balloon_0..3 共享1张512px图集")
+
+    # 2. Paragliders (4 distinct colorful paragliders sharing 1x 256px atlas)
+    pg_parts = collect_pig_parts(models_dir / "alp_prop_parachutes.pig", zstd)
+    if pg_parts:
+        clusters = _split_part_spatial_clusters(pg_parts[0], pad_m=10.0)
+        for ci, c in enumerate(clusters):
+            c["name"] = f"Paraglider_{ci}"
+        st = export_parts_to_glb(
+            clusters,
+            tex_dir,
+            tex_index,
+            work_dir,
+            out_dir / "sky_paragliders.glb",
+            zstd,
+            astcenc,
+            max_tex_px=256,
+            opts={"keep_origin": True, "force_mask_all": True, "double_sided_all": True},
+        )
+        rec(st, "sky_paragliders", "alp_prop_parachutes.pig", "sky", "海滨山地滑翔伞（4款共享256px贴图）", "Paraglider_0..3 居中节点")
+
+    # 3. Patrolling Helicopter with exact rotor hub pivots (nose faces -Z for Godot looking_at)
+    heli_raw = collect_pig_parts(models_dir / "prop_helicopter_biggood.pig", zstd)
+    if len(heli_raw) >= 3:
+        fuse_raw = next(p for p in heli_raw if "ChopChop" not in p["name"])
+        tail_raw = next(p for p in heli_raw if "BACK" in p["name"])
+        top_raw = next(p for p in heli_raw if "TOP" in p["name"])
+
+        fuse_v = _rot_y_neg90(fuse_raw["verts"])
+        fuse_n = _rot_y_neg90(fuse_raw["norms"]) if fuse_raw["norms"] is not None else None
+        ref_cx = 0.5 * (float(fuse_v[:, 0].min()) + float(fuse_v[:, 0].max()))
+        ref_cy = float(fuse_v[:, 1].min())
+        ref_cz = 0.5 * (float(fuse_v[:, 2].min()) + float(fuse_v[:, 2].max()))
+        ref_off = np.array([ref_cx, ref_cy, ref_cz], dtype=np.float32)
+
+        def prep_heli_part(raw: dict, node_name: str, local_pivot: bool) -> dict:
+            vv = _rot_y_neg90(raw["verts"]) - ref_off
+            nn = _rot_y_neg90(raw["norms"]) if raw["norms"] is not None else None
+            d = {
+                "name": node_name,
+                "material": raw["material"],
+                "diffuse_tex": raw["diffuse_tex"],
+                "norms": nn,
+                "uv0": raw["uv0"],
+                "indices": raw["indices"],
+            }
+            if local_pivot:
+                piv = 0.5 * (vv.min(axis=0) + vv.max(axis=0))
+                d["verts"] = (vv - piv).astype(np.float32)
+                d["translation"] = [float(x) for x in piv]
+            else:
+                d["verts"] = vv.astype(np.float32)
+            return d
+
+        heli_nodes = [
+            prep_heli_part(fuse_raw, "Fuselage", False),
+            prep_heli_part(top_raw, "RotorTop", True),
+            prep_heli_part(tail_raw, "RotorTail", True),
+        ]
+        st = export_parts_to_glb(
+            heli_nodes,
+            tex_dir,
+            tex_index,
+            work_dir,
+            out_dir / "sky_helicopter.glb",
+            zstd,
+            astcenc,
+            max_tex_px=512,
+            opts={"keep_origin": True, "force_opaque": True},
+        )
+        rec(st, "sky_helicopter", "prop_helicopter_biggood.pig", "sky", "红白巡航直升机（主旋翼/尾桨独立可旋转）", "机头朝 -Z，RotorTop 绕 Y 旋转，RotorTail 绕 X 旋转")
+
+    # 4. Soaring Coastal Seagull (vulture mesh + bright white dove_bird_animals_df texture, nose -Z)
+    bird_raw = [p for p in collect_pig_parts(models_dir / "vulture.pig", zstd) if p["material"].lower() == "buitraco"]
+    if bird_raw:
+        bp = bird_raw[0]
+        bv = _rot_y_neg90(bp["verts"])
+        bn = _rot_y_neg90(bp["norms"]) if bp["norms"] is not None else None
+        bp["name"] = "Seagull"
+        bp["verts"] = bv
+        bp["norms"] = bn
+        bp["diffuse_tex"] = "dove_bird_animals_df.tga"
+        st = export_parts_to_glb(
+            [bp],
+            tex_dir,
+            tex_index,
+            work_dir,
+            out_dir / "sky_seagull.glb",
+            zstd,
+            astcenc,
+            max_tex_px=256,
+            opts={"force_opaque": True, "double_sided_all": True},
+        )
+        rec(st, "sky_seagull", "vulture.pig", "sky", "海面盘旋海鸥（使用 dove 浅色羽翼贴图）", "机头朝 -Z，翼展 2.2m")
+
+    # 5. 3D Layered Clouds (split connected cloud cards sharing 1x 256px RGBA PNG)
+    cl_parts = collect_pig_parts(models_dir / "rio_clouds_1_a.pig", zstd)
+    cl_comps = extract_connected_components(cl_parts, snap_m=1.0)
+    cloud_nodes: List[dict] = []
+    for idx, comp in enumerate(cl_comps):
+        p = comp[0]
+        vv = p["verts"]
+        cx = 0.5 * (float(vv[:, 0].min()) + float(vv[:, 0].max()))
+        cy = float(vv[:, 1].min())
+        cz = 0.5 * (float(vv[:, 2].min()) + float(vv[:, 2].max()))
+        p["verts"] = (vv - np.array([cx, cy, cz], dtype=np.float32)).astype(np.float32)
+        p["name"] = f"Cloud_{idx}"
+        cloud_nodes.append(p)
+    if cloud_nodes:
+        st = export_parts_to_glb(
+            cloud_nodes,
+            tex_dir,
+            tex_index,
+            work_dir,
+            out_dir / "sky_clouds.glb",
+            zstd,
+            astcenc,
+            max_tex_px=256,
+            opts={
+                "keep_origin": True,
+                "blend_mats": {"rio_area_010_clouds", "rio_area_010_clouds_far"},
+                "double_sided_all": True,
+            },
+        )
+        rec(st, "sky_clouds", "rio_clouds_1_a.pig", "sky", "3D 低空立体云片（6片共享1张256px透明图）", "alphaMode=BLEND")
+
+    # 6. Offshore Background 3D Islands (2 low-poly islands from gar_2015_islands_background.pig)
+    isl_raw = collect_pig_parts(models_dir / "gar_2015_islands_background.pig", zstd)
+    isl_comps = extract_connected_components(isl_raw, snap_m=1.0)
+    isl_nodes: List[dict] = []
+    for idx, comp in enumerate(isl_comps):
+        p = comp[0]
+        vv = p["verts"]
+        cx = 0.5 * (float(vv[:, 0].min()) + float(vv[:, 0].max()))
+        cy = float(vv[:, 1].min())
+        cz = 0.5 * (float(vv[:, 2].min()) + float(vv[:, 2].max()))
+        p["verts"] = (vv - np.array([cx, cy, cz], dtype=np.float32)).astype(np.float32)
+        p["name"] = f"Island_{idx}"
+        isl_nodes.append(p)
+    if isl_nodes:
+        st = export_parts_to_glb(
+            isl_nodes,
+            tex_dir,
+            tex_index,
+            work_dir,
+            out_dir / "sky_islands_bg.glb",
+            zstd,
+            astcenc,
+            max_tex_px=512,
+            opts={"keep_origin": True, "force_opaque": True},
+        )
+        rec(st, "sky_islands_bg", "gar_2015_islands_background.pig", "horizon", "远海3D海岛群（2座独立低面海岛共享512px图）", "Island_0 / Island_1 居中底面 y=0")
+
+    # 7. Subtropical Chinese Green Mountain Panoramas (4 ridges from chn_panorama.pig)
+    pano_raw = collect_pig_parts(models_dir / "chn_panorama.pig", zstd)
+    pano_comps = extract_connected_components(pano_raw, snap_m=5.0)
+    pano_nodes: List[dict] = []
+    for idx, comp in enumerate(pano_comps[:4]):
+        all_cv = np.vstack([p["verts"] for p in comp])
+        cx = 0.5 * (float(all_cv[:, 0].min()) + float(all_cv[:, 0].max()))
+        cy = float(all_cv[:, 1].min())
+        cz = 0.5 * (float(all_cv[:, 2].min()) + float(all_cv[:, 2].max()))
+        off = np.array([cx, cy, cz], dtype=np.float32)
+        for pi, p in enumerate(comp):
+            p["verts"] = (p["verts"] - off).astype(np.float32)
+            suffix = "alpha" if "alpha" in p["material"].lower() else "solid"
+            p["name"] = f"MtnRidge_{idx}_{suffix}"
+            pano_nodes.append(p)
+    if pano_nodes:
+        st = export_parts_to_glb(
+            pano_nodes,
+            tex_dir,
+            tex_index,
+            work_dir,
+            out_dir / "sky_mtn_panoramas.glb",
+            zstd,
+            astcenc,
+            max_tex_px=512,
+            opts={
+                "keep_origin": True,
+                "mask_mats": {"panoramas_merged_alpha"},
+                "double_sided_all": True,
+            },
+        )
+        rec(st, "sky_mtn_panoramas", "chn_panorama.pig", "horizon", "亚热带远景青绿山脉剪影（4组山脊共享1张512px图）", "MtnRidge_0..3 居中底面 y=0")
+
+    # 8. Trackside Race Hardware: Concrete Red/White Barrier, Steel Mesh Fence, Festive Vertical Banner
+    cb_parts = collect_pig_parts(models_dir / "tok_propunbreak_concretebarrier01.pig", zstd)
+    if cb_parts:
+        st = export_parts_to_glb(
+            cb_parts,
+            tex_dir,
+            tex_index,
+            work_dir,
+            out_dir / "race_barrier_concrete.glb",
+            zstd,
+            astcenc,
+            max_tex_px=256,
+            opts={"force_opaque": True},
+        )
+        rec(st, "race_barrier_concrete", "tok_propunbreak_concretebarrier01.pig", "track", "红白条纹赛道混凝土防撞墩（6.1m长）", "沿 Z 轴延伸，适合起终点与弯道外侧")
+
+    gf_parts = [
+        p
+        for p in collect_pig_parts(models_dir / "gen_prop_break_grid_normal.pig", zstd)
+        if "hideonbreak" in p["name"].lower()
+    ]
+    if gf_parts:
+        st = export_parts_to_glb(
+            gf_parts,
+            tex_dir,
+            tex_index,
+            work_dir,
+            out_dir / "race_barrier_fence.glb",
+            zstd,
+            astcenc,
+            max_tex_px=256,
+            opts={"force_opaque": True, "double_sided_all": True},
+        )
+        rec(st, "race_barrier_fence", "gen_prop_break_grid_normal.pig", "track", "赛事金属网格围栏（4.4m宽×3.1m高）", "仅保留完好态 HideOnBreak")
+
+    bn_parts = collect_pig_parts(models_dir / "chn_prop_banner.pig", zstd)
+    if bn_parts:
+        st = export_parts_to_glb(
+            bn_parts,
+            tex_dir,
+            tex_index,
+            work_dir,
+            out_dir / "race_banner_chn.glb",
+            zstd,
+            astcenc,
+            max_tex_px=256,
+            opts={"force_mask_all": True, "double_sided_all": True},
+        )
+        rec(st, "race_banner_chn", "chn_prop_banner.pig", "track", "中式竖幅赛事彩旗（起终点/观景节点装饰）", "alphaMode=MASK，双面渲染")
+
+    scenic_manifest = out_dir / "scenic_props_manifest.json"
+    scenic_manifest.write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tot_kb = sum(r["bytes"] for r in results) / 1024.0
+    print(f"Total scenic pack: {len(results)} files, {tot_kb:.1f} KB ({tot_kb/1024.0:.2f} MB)")
+    return results
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--models-dir", type=Path, default=DEFAULT_MODELS_DIR)
@@ -1455,6 +1827,7 @@ def main() -> int:
     ap.add_argument("--out-tex-hq", type=Path, default=DEFAULT_OUT_TEX_HQ)
     ap.add_argument("--bldg-cand-dir", type=Path, default=None)
     ap.add_argument("--export-buildings", action="store_true")
+    ap.add_argument("--export-scenic", action="store_true")
     ap.add_argument("--skip-props", action="store_true")
     ap.add_argument("--skip-tex-hq", action="store_true")
     args = ap.parse_args()
@@ -1523,6 +1896,12 @@ def main() -> int:
         recs = export_env_hq_textures(tex_index, args.work_dir, args.out_tex_hq, zstd, astcenc, max_px=512)
         tot_kb = sum(r["size_kb"] for r in recs)
         print(f"Total env_hq textures: {len(recs)} files, {tot_kb/1024.0:.2f} MB")
+
+    if args.export_scenic:
+        print("\n=== EXPORTING SCENIC & TRACKSIDE PACK ===")
+        export_scenic_pack(
+            args.models_dir, args.tex_dir, tex_index, args.work_dir, args.out_models, zstd, astcenc
+        )
 
     if args.bldg_cand_dir is not None:
         print("\n=== EXPORTING BUILDING CANDIDATES FOR REVIEW ===")

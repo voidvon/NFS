@@ -1,106 +1,79 @@
-[gd_scene load_steps=11 format=3]
+[gd_scene load_steps=16 format=3]
 
 [ext_resource type="Script" path="res://scripts/home.gd" id="1_home"]
 [ext_resource type="Theme" path="res://resources/showcase_theme.tres" id="2_theme"]
+[ext_resource type="FontVariation" path="res://resources/lobby_title_font.tres" id="3_title_font"]
+[ext_resource type="FontVariation" path="res://resources/hud_cjk_font.tres" id="4_sub_font"]
+[ext_resource type="FontVariation" path="res://resources/racing_font.tres" id="5_body_font"]
+[ext_resource type="Texture2D" path="res://assets/ui/home/icon_race_flag.svg" id="6_icon_flag"]
+[ext_resource type="Texture2D" path="res://assets/ui/home/icon_free_roam.svg" id="7_icon_route"]
+[ext_resource type="Texture2D" path="res://assets/ui/home/icon_garage.svg" id="8_icon_garage"]
+[ext_resource type="Texture2D" path="res://assets/ui/home/icon_arrow_right.svg" id="9_icon_arrow"]
+[ext_resource type="Texture2D" path="res://assets/ui/home/icon_settings.svg" id="10_icon_gear"]
 
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_logo"]
-content_margin_left = 12.0
-content_margin_top = 4.0
-content_margin_right = 12.0
-content_margin_bottom = 4.0
-bg_color = Color(0.96, 0.45, 0.14, 0.94)
-corner_radius_top_left = 4
-corner_radius_top_right = 4
-corner_radius_bottom_right = 4
-corner_radius_bottom_left = 4
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_race_normal"]
-bg_color = Color(0.92, 0.38, 0.10, 0.94)
-border_width_left = 5
-border_width_top = 1
-border_width_right = 1
-border_width_bottom = 1
-border_color = Color(1.0, 0.78, 0.48, 0.92)
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_card_normal"]
+bg_color = Color(1.0, 1.0, 1.0, 0.985)
 corner_radius_top_left = 10
 corner_radius_top_right = 10
 corner_radius_bottom_right = 10
 corner_radius_bottom_left = 10
+shadow_color = Color(0.0, 0.0, 0.0, 0.24)
+shadow_size = 14
+shadow_offset = Vector2(0, 5)
+anti_aliasing = true
+anti_aliasing_size = 1.2
 
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_race_hover"]
-bg_color = Color(1.0, 0.47, 0.16, 0.98)
-border_width_left = 6
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_card_hover"]
+bg_color = Color(0.98, 0.995, 1.0, 1.0)
+border_width_left = 2
 border_width_top = 1
 border_width_right = 1
 border_width_bottom = 1
-border_color = Color(1.0, 0.88, 0.64, 1.0)
+border_color = Color(0.38, 0.87, 0.84, 0.72)
 corner_radius_top_left = 10
 corner_radius_top_right = 10
 corner_radius_bottom_right = 10
 corner_radius_bottom_left = 10
+shadow_color = Color(0.0, 0.0, 0.0, 0.32)
+shadow_size = 18
+shadow_offset = Vector2(0, 7)
+anti_aliasing = true
+anti_aliasing_size = 1.2
 
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_roam_normal"]
-bg_color = Color(0.08, 0.42, 0.68, 0.88)
-border_width_left = 5
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_card_pressed"]
+bg_color = Color(0.92, 0.94, 0.96, 1.0)
+border_width_left = 2
 border_width_top = 1
 border_width_right = 1
 border_width_bottom = 1
-border_color = Color(0.42, 0.84, 1.0, 0.86)
+border_color = Color(0.28, 0.76, 0.74, 0.85)
 corner_radius_top_left = 10
 corner_radius_top_right = 10
 corner_radius_bottom_right = 10
 corner_radius_bottom_left = 10
+shadow_color = Color(0.0, 0.0, 0.0, 0.20)
+shadow_size = 8
+shadow_offset = Vector2(0, 2)
+anti_aliasing = true
+anti_aliasing_size = 1.2
 
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_roam_hover"]
-bg_color = Color(0.11, 0.52, 0.82, 0.96)
-border_width_left = 6
-border_width_top = 1
-border_width_right = 1
-border_width_bottom = 1
-border_color = Color(0.62, 0.92, 1.0, 1.0)
-corner_radius_top_left = 10
-corner_radius_top_right = 10
-corner_radius_bottom_right = 10
-corner_radius_bottom_left = 10
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_garage_normal"]
-bg_color = Color(0.10, 0.13, 0.19, 0.86)
-border_width_left = 5
-border_width_top = 1
-border_width_right = 1
-border_width_bottom = 1
-border_color = Color(0.56, 0.66, 0.82, 0.72)
-corner_radius_top_left = 10
-corner_radius_top_right = 10
-corner_radius_bottom_right = 10
-corner_radius_bottom_left = 10
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_garage_hover"]
-bg_color = Color(0.16, 0.21, 0.30, 0.94)
-border_width_left = 6
-border_width_top = 1
-border_width_right = 1
-border_width_bottom = 1
-border_color = Color(0.76, 0.86, 1.0, 0.95)
-corner_radius_top_left = 10
-corner_radius_top_right = 10
-corner_radius_bottom_right = 10
-corner_radius_bottom_left = 10
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_left_bg"]
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_spec_card"]
 content_margin_left = 20.0
-content_margin_top = 18.0
+content_margin_top = 17.0
 content_margin_right = 20.0
 content_margin_bottom = 18.0
-bg_color = Color(0.04, 0.055, 0.085, 0.56)
-border_width_left = 1
-border_width_top = 1
-border_width_right = 1
-border_width_bottom = 1
-border_color = Color(0.32, 0.40, 0.56, 0.35)
-corner_radius_top_left = 14
-corner_radius_top_right = 14
-corner_radius_bottom_right = 14
-corner_radius_bottom_left = 14
+bg_color = Color(1.0, 1.0, 1.0, 0.985)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+shadow_color = Color(0.0, 0.0, 0.0, 0.22)
+shadow_size = 14
+shadow_offset = Vector2(0, 5)
+anti_aliasing = true
+anti_aliasing_size = 1.2
+
+[sub_resource type="StyleBoxEmpty" id="StyleBoxEmpty_gear"]
 
 [node name="Home" type="Control"]
 layout_mode = 3
@@ -138,239 +111,151 @@ grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 
-[node name="TopLeftBrand" type="HBoxContainer" parent="UI"]
-layout_mode = 0
-offset_left = 36.0
-offset_top = 28.0
-offset_right = 460.0
-offset_bottom = 66.0
-mouse_filter = 2
-theme_override_constants/separation = 12
-
-[node name="LogoPill" type="PanelContainer" parent="UI/TopLeftBrand"]
-layout_mode = 2
-size_flags_vertical = 4
-mouse_filter = 2
-theme_override_styles/panel = SubResource("StyleBoxFlat_logo")
-
-[node name="LogoLabel" type="Label" parent="UI/TopLeftBrand/LogoPill"]
-layout_mode = 2
-theme_override_colors/font_color = Color(1, 1, 1, 1)
-theme_override_font_sizes/font_size = 14
-text = "极速狂飙"
-
-[node name="BrandSub" type="Label" parent="UI/TopLeftBrand"]
-layout_mode = 2
-theme_override_colors/font_color = Color(0.84, 0.89, 0.96, 0.92)
-theme_override_font_sizes/font_size = 20
-text = "3D 街道竞速"
-
-[node name="LeftInfoCard" type="PanelContainer" parent="UI"]
+[node name="LeftColumn" type="VBoxContainer" parent="UI"]
 layout_mode = 1
-anchors_preset = 0
-offset_left = 36.0
-offset_top = 86.0
-offset_right = 412.0
-offset_bottom = 328.0
+anchors_preset = 4
+anchor_top = 0.5
+anchor_bottom = 0.5
+offset_left = 71.0
+offset_top = -202.0
+offset_right = 446.0
+offset_bottom = 308.0
+grow_vertical = 2
 mouse_filter = 2
-theme_override_styles/panel = SubResource("StyleBoxFlat_left_bg")
+theme_override_constants/separation = 0
 
-[node name="LeftInfo" type="VBoxContainer" parent="UI/LeftInfoCard"]
+[node name="BrandBlock" type="VBoxContainer" parent="UI/LeftColumn"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 4
+
+[node name="BrandTitle" type="Label" parent="UI/LeftColumn/BrandBlock"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(1.0, 1.0, 1.0, 1.0)
+theme_override_colors/font_shadow_color = Color(0.0, 0.0, 0.0, 0.36)
+theme_override_constants/shadow_offset_x = 0
+theme_override_constants/shadow_offset_y = 3
+theme_override_constants/shadow_outline_size = 5
+theme_override_fonts/font = ExtResource("3_title_font")
+theme_override_font_sizes/font_size = 86
+text = "鹭岛飞车"
+
+[node name="BrandSubtitle" type="Label" parent="UI/LeftColumn/BrandBlock"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.84, 0.86, 0.90, 0.90)
+theme_override_colors/font_shadow_color = Color(0.0, 0.0, 0.0, 0.40)
+theme_override_constants/shadow_offset_x = 0
+theme_override_constants/shadow_offset_y = 1
+theme_override_fonts/font = ExtResource("4_sub_font")
+theme_override_font_sizes/font_size = 14
+text = "3D 街道竞速 · LUDAO RACING"
+
+[node name="HeaderSpacer" type="Control" parent="UI/LeftColumn"]
+custom_minimum_size = Vector2(0, 56)
+layout_mode = 2
+mouse_filter = 2
+
+[node name="MenuCards" type="VBoxContainer" parent="UI/LeftColumn"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 15
+
+[node name="RaceBtn" type="Button" parent="UI/LeftColumn/MenuCards"]
+custom_minimum_size = Vector2(375, 98)
+layout_mode = 2
+mouse_default_cursor_shape = 2
+theme_override_styles/normal = SubResource("StyleBoxFlat_card_normal")
+theme_override_styles/hover = SubResource("StyleBoxFlat_card_hover")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_card_pressed")
+theme_override_styles/focus = SubResource("StyleBoxFlat_card_hover")
+
+[node name="Margin" type="MarginContainer" parent="UI/LeftColumn/MenuCards/RaceBtn"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 22
+theme_override_constants/margin_top = 15
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 14
+
+[node name="VBox" type="VBoxContainer" parent="UI/LeftColumn/MenuCards/RaceBtn/Margin"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 8
 
-[node name="BadgeRow" type="HBoxContainer" parent="UI/LeftInfoCard/LeftInfo"]
+[node name="TopRow" type="HBoxContainer" parent="UI/LeftColumn/MenuCards/RaceBtn/Margin/VBox"]
 layout_mode = 2
-mouse_filter = 2
-theme_override_constants/separation = 10
-
-[node name="BadgePanel" type="PanelContainer" parent="UI/LeftInfoCard/LeftInfo/BadgeRow"]
-layout_mode = 2
+size_flags_vertical = 3
 mouse_filter = 2
 
-[node name="BadgeLabel" type="Label" parent="UI/LeftInfoCard/LeftInfo/BadgeRow/BadgePanel"]
+[node name="TitleLabel" type="Label" parent="UI/LeftColumn/MenuCards/RaceBtn/Margin/VBox/TopRow"]
 layout_mode = 2
-theme_override_font_sizes/font_size = 12
-text = "A8 · S 级"
-
-[node name="SourceLabel" type="Label" parent="UI/LeftInfoCard/LeftInfo/BadgeRow"]
-layout_mode = 2
-theme_override_colors/font_color = Color(0.68, 0.75, 0.86, 0.85)
-theme_override_font_sizes/font_size = 12
-text = "Asphalt 8"
-
-[node name="CarNameLabel" type="Label" parent="UI/LeftInfoCard/LeftInfo"]
-layout_mode = 2
-theme_override_colors/font_color = Color(1, 1, 1, 1)
-theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.65)
-theme_override_constants/shadow_offset_y = 2
-theme_override_font_sizes/font_size = 28
-text = "梅赛德斯-AMG GT Black Series"
-
-[node name="CarSummaryLabel" type="Label" parent="UI/LeftInfoCard/LeftInfo"]
-layout_mode = 2
-theme_override_colors/font_color = Color(0.76, 0.82, 0.90, 0.9)
-theme_override_font_sizes/font_size = 13
-text = "V8 双涡轮赛道猛兽"
-autowrap_mode = 2
-
-[node name="StatsBox" type="VBoxContainer" parent="UI/LeftInfoCard/LeftInfo"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_constants/separation = 6
-
-[node name="SpeedRow" type="HBoxContainer" parent="UI/LeftInfoCard/LeftInfo/StatsBox"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_constants/separation = 10
-
-[node name="Label" type="Label" parent="UI/LeftInfoCard/LeftInfo/StatsBox/SpeedRow"]
-custom_minimum_size = Vector2(40, 0)
-layout_mode = 2
-theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 1)
-theme_override_font_sizes/font_size = 12
-text = "极速"
-
-[node name="Bar" type="ProgressBar" parent="UI/LeftInfoCard/LeftInfo/StatsBox/SpeedRow"]
-custom_minimum_size = Vector2(180, 8)
-layout_mode = 2
+size_flags_horizontal = 3
 size_flags_vertical = 4
 mouse_filter = 2
-value = 95.0
-show_percentage = false
-
-[node name="ValLabel" type="Label" parent="UI/LeftInfoCard/LeftInfo/StatsBox/SpeedRow"]
-layout_mode = 2
-theme_override_colors/font_color = Color(0.95, 0.97, 1, 1)
-theme_override_font_sizes/font_size = 12
-text = "325 km/h"
-
-[node name="AccelRow" type="HBoxContainer" parent="UI/LeftInfoCard/LeftInfo/StatsBox"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_constants/separation = 10
-
-[node name="Label" type="Label" parent="UI/LeftInfoCard/LeftInfo/StatsBox/AccelRow"]
-custom_minimum_size = Vector2(40, 0)
-layout_mode = 2
-theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 1)
-theme_override_font_sizes/font_size = 12
-text = "加速"
-
-[node name="Bar" type="ProgressBar" parent="UI/LeftInfoCard/LeftInfo/StatsBox/AccelRow"]
-custom_minimum_size = Vector2(180, 8)
-layout_mode = 2
-size_flags_vertical = 4
-mouse_filter = 2
-value = 94.0
-show_percentage = false
-
-[node name="HandlingRow" type="HBoxContainer" parent="UI/LeftInfoCard/LeftInfo/StatsBox"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_constants/separation = 10
-
-[node name="Label" type="Label" parent="UI/LeftInfoCard/LeftInfo/StatsBox/HandlingRow"]
-custom_minimum_size = Vector2(40, 0)
-layout_mode = 2
-theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 1)
-theme_override_font_sizes/font_size = 12
-text = "操控"
-
-[node name="Bar" type="ProgressBar" parent="UI/LeftInfoCard/LeftInfo/StatsBox/HandlingRow"]
-custom_minimum_size = Vector2(180, 8)
-layout_mode = 2
-size_flags_vertical = 4
-mouse_filter = 2
-value = 92.0
-show_percentage = false
-
-[node name="NitroRow" type="HBoxContainer" parent="UI/LeftInfoCard/LeftInfo/StatsBox"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_constants/separation = 10
-
-[node name="Label" type="Label" parent="UI/LeftInfoCard/LeftInfo/StatsBox/NitroRow"]
-custom_minimum_size = Vector2(40, 0)
-layout_mode = 2
-theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 1)
-theme_override_font_sizes/font_size = 12
-text = "氮气"
-
-[node name="Bar" type="ProgressBar" parent="UI/LeftInfoCard/LeftInfo/StatsBox/NitroRow"]
-custom_minimum_size = Vector2(180, 8)
-layout_mode = 2
-size_flags_vertical = 4
-mouse_filter = 2
-value = 90.0
-show_percentage = false
-
-[node name="RightMenu" type="VBoxContainer" parent="UI"]
-layout_mode = 1
-anchors_preset = 6
-anchor_left = 1.0
-anchor_top = 0.5
-anchor_right = 1.0
-anchor_bottom = 0.5
-offset_left = -316.0
-offset_top = -146.0
-offset_right = -36.0
-offset_bottom = 146.0
-grow_horizontal = 0
-grow_vertical = 2
-theme_override_constants/separation = 16
-
-[node name="RaceBtn" type="Button" parent="UI/RightMenu"]
-custom_minimum_size = Vector2(280, 88)
-layout_mode = 2
-mouse_default_cursor_shape = 2
-theme_override_styles/normal = SubResource("StyleBoxFlat_race_normal")
-theme_override_styles/hover = SubResource("StyleBoxFlat_race_hover")
-theme_override_styles/pressed = SubResource("StyleBoxFlat_race_hover")
-
-[node name="Margin" type="MarginContainer" parent="UI/RightMenu/RaceBtn"]
-layout_mode = 1
-anchors_preset = 15
-anchor_right = 1.0
-anchor_bottom = 1.0
-grow_horizontal = 2
-grow_vertical = 2
-mouse_filter = 2
-theme_override_constants/margin_left = 22
-theme_override_constants/margin_top = 14
-theme_override_constants/margin_right = 18
-theme_override_constants/margin_bottom = 14
-
-[node name="VBox" type="VBoxContainer" parent="UI/RightMenu/RaceBtn/Margin"]
-layout_mode = 2
-mouse_filter = 2
-alignment = 1
-theme_override_constants/separation = 3
-
-[node name="TitleLabel" type="Label" parent="UI/RightMenu/RaceBtn/Margin/VBox"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(1, 1, 1, 1)
-theme_override_font_sizes/font_size = 24
+theme_override_colors/font_color = Color(0.067, 0.075, 0.094, 1.0)
+theme_override_fonts/font = ExtResource("3_title_font")
+theme_override_font_sizes/font_size = 33
 text = "赛事"
 
-[node name="SubLabel" type="Label" parent="UI/RightMenu/RaceBtn/Margin/VBox"]
+[node name="IconWrap" type="CenterContainer" parent="UI/LeftColumn/MenuCards/RaceBtn/Margin/VBox/TopRow"]
+custom_minimum_size = Vector2(32, 32)
+layout_mode = 2
+size_flags_vertical = 0
+mouse_filter = 2
+
+[node name="IconRect" type="TextureRect" parent="UI/LeftColumn/MenuCards/RaceBtn/Margin/VBox/TopRow/IconWrap"]
+custom_minimum_size = Vector2(28, 28)
 layout_mode = 2
 mouse_filter = 2
-theme_override_colors/font_color = Color(1, 0.93, 0.85, 0.9)
-theme_override_font_sizes/font_size = 12
-text = "厦门环岛冲刺 · 7.2 km · 3 名对手"
+texture = ExtResource("6_icon_flag")
+expand_mode = 1
+stretch_mode = 5
 
-[node name="FreeRoamBtn" type="Button" parent="UI/RightMenu"]
-custom_minimum_size = Vector2(280, 84)
+[node name="BottomRow" type="HBoxContainer" parent="UI/LeftColumn/MenuCards/RaceBtn/Margin/VBox"]
+layout_mode = 2
+mouse_filter = 2
+
+[node name="SubLabel" type="Label" parent="UI/LeftColumn/MenuCards/RaceBtn/Margin/VBox/BottomRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.18, 0.20, 0.25, 0.92)
+theme_override_fonts/font = ExtResource("5_body_font")
+theme_override_font_sizes/font_size = 14
+text = "职业巡回赛 · 城市分站 / TOUR"
+
+[node name="ArrowWrap" type="CenterContainer" parent="UI/LeftColumn/MenuCards/RaceBtn/Margin/VBox/BottomRow"]
+custom_minimum_size = Vector2(32, 22)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+
+[node name="ArrowRect" type="TextureRect" parent="UI/LeftColumn/MenuCards/RaceBtn/Margin/VBox/BottomRow/ArrowWrap"]
+custom_minimum_size = Vector2(20, 20)
+layout_mode = 2
+mouse_filter = 2
+texture = ExtResource("9_icon_arrow")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="FreeRoamBtn" type="Button" parent="UI/LeftColumn/MenuCards"]
+custom_minimum_size = Vector2(375, 98)
 layout_mode = 2
 mouse_default_cursor_shape = 2
-theme_override_styles/normal = SubResource("StyleBoxFlat_roam_normal")
-theme_override_styles/hover = SubResource("StyleBoxFlat_roam_hover")
-theme_override_styles/pressed = SubResource("StyleBoxFlat_roam_hover")
+theme_override_styles/normal = SubResource("StyleBoxFlat_card_normal")
+theme_override_styles/hover = SubResource("StyleBoxFlat_card_hover")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_card_pressed")
+theme_override_styles/focus = SubResource("StyleBoxFlat_card_hover")
 
-[node name="Margin" type="MarginContainer" parent="UI/RightMenu/FreeRoamBtn"]
+[node name="Margin" type="MarginContainer" parent="UI/LeftColumn/MenuCards/FreeRoamBtn"]
 layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
@@ -379,39 +264,82 @@ grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 theme_override_constants/margin_left = 22
-theme_override_constants/margin_top = 14
+theme_override_constants/margin_top = 15
 theme_override_constants/margin_right = 18
 theme_override_constants/margin_bottom = 14
 
-[node name="VBox" type="VBoxContainer" parent="UI/RightMenu/FreeRoamBtn/Margin"]
+[node name="VBox" type="VBoxContainer" parent="UI/LeftColumn/MenuCards/FreeRoamBtn/Margin"]
 layout_mode = 2
 mouse_filter = 2
-alignment = 1
-theme_override_constants/separation = 3
+theme_override_constants/separation = 8
 
-[node name="TitleLabel" type="Label" parent="UI/RightMenu/FreeRoamBtn/Margin/VBox"]
+[node name="TopRow" type="HBoxContainer" parent="UI/LeftColumn/MenuCards/FreeRoamBtn/Margin/VBox"]
 layout_mode = 2
+size_flags_vertical = 3
 mouse_filter = 2
-theme_override_colors/font_color = Color(1, 1, 1, 1)
-theme_override_font_sizes/font_size = 22
+
+[node name="TitleLabel" type="Label" parent="UI/LeftColumn/MenuCards/FreeRoamBtn/Margin/VBox/TopRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.067, 0.075, 0.094, 1.0)
+theme_override_fonts/font = ExtResource("3_title_font")
+theme_override_font_sizes/font_size = 33
 text = "自由模式"
 
-[node name="SubLabel" type="Label" parent="UI/RightMenu/FreeRoamBtn/Margin/VBox"]
+[node name="IconWrap" type="CenterContainer" parent="UI/LeftColumn/MenuCards/FreeRoamBtn/Margin/VBox/TopRow"]
+custom_minimum_size = Vector2(32, 32)
+layout_mode = 2
+size_flags_vertical = 0
+mouse_filter = 2
+
+[node name="IconRect" type="TextureRect" parent="UI/LeftColumn/MenuCards/FreeRoamBtn/Margin/VBox/TopRow/IconWrap"]
+custom_minimum_size = Vector2(28, 28)
 layout_mode = 2
 mouse_filter = 2
-theme_override_colors/font_color = Color(0.84, 0.95, 1, 0.88)
-theme_override_font_sizes/font_size = 12
-text = "从家出发 · 城市自由穿梭"
+texture = ExtResource("7_icon_route")
+expand_mode = 1
+stretch_mode = 5
 
-[node name="GarageBtn" type="Button" parent="UI/RightMenu"]
-custom_minimum_size = Vector2(280, 80)
+[node name="BottomRow" type="HBoxContainer" parent="UI/LeftColumn/MenuCards/FreeRoamBtn/Margin/VBox"]
+layout_mode = 2
+mouse_filter = 2
+
+[node name="SubLabel" type="Label" parent="UI/LeftColumn/MenuCards/FreeRoamBtn/Margin/VBox/BottomRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.18, 0.20, 0.25, 0.92)
+theme_override_fonts/font = ExtResource("5_body_font")
+theme_override_font_sizes/font_size = 14
+text = "城市自由穿梭 · 探索驾驶 / FREE ROAM"
+
+[node name="ArrowWrap" type="CenterContainer" parent="UI/LeftColumn/MenuCards/FreeRoamBtn/Margin/VBox/BottomRow"]
+custom_minimum_size = Vector2(32, 22)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+
+[node name="ArrowRect" type="TextureRect" parent="UI/LeftColumn/MenuCards/FreeRoamBtn/Margin/VBox/BottomRow/ArrowWrap"]
+custom_minimum_size = Vector2(20, 20)
+layout_mode = 2
+mouse_filter = 2
+texture = ExtResource("9_icon_arrow")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="GarageBtn" type="Button" parent="UI/LeftColumn/MenuCards"]
+custom_minimum_size = Vector2(375, 98)
 layout_mode = 2
 mouse_default_cursor_shape = 2
-theme_override_styles/normal = SubResource("StyleBoxFlat_garage_normal")
-theme_override_styles/hover = SubResource("StyleBoxFlat_garage_hover")
-theme_override_styles/pressed = SubResource("StyleBoxFlat_garage_hover")
+theme_override_styles/normal = SubResource("StyleBoxFlat_card_normal")
+theme_override_styles/hover = SubResource("StyleBoxFlat_card_hover")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_card_pressed")
+theme_override_styles/focus = SubResource("StyleBoxFlat_card_hover")
 
-[node name="Margin" type="MarginContainer" parent="UI/RightMenu/GarageBtn"]
+[node name="Margin" type="MarginContainer" parent="UI/LeftColumn/MenuCards/GarageBtn"]
 layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
@@ -420,41 +348,241 @@ grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 theme_override_constants/margin_left = 22
-theme_override_constants/margin_top = 14
+theme_override_constants/margin_top = 15
 theme_override_constants/margin_right = 18
 theme_override_constants/margin_bottom = 14
 
-[node name="VBox" type="VBoxContainer" parent="UI/RightMenu/GarageBtn/Margin"]
+[node name="VBox" type="VBoxContainer" parent="UI/LeftColumn/MenuCards/GarageBtn/Margin"]
 layout_mode = 2
 mouse_filter = 2
-alignment = 1
-theme_override_constants/separation = 3
+theme_override_constants/separation = 8
 
-[node name="TitleLabel" type="Label" parent="UI/RightMenu/GarageBtn/Margin/VBox"]
+[node name="TopRow" type="HBoxContainer" parent="UI/LeftColumn/MenuCards/GarageBtn/Margin/VBox"]
 layout_mode = 2
+size_flags_vertical = 3
 mouse_filter = 2
-theme_override_colors/font_color = Color(0.96, 0.98, 1, 1)
-theme_override_font_sizes/font_size = 22
+
+[node name="TitleLabel" type="Label" parent="UI/LeftColumn/MenuCards/GarageBtn/Margin/VBox/TopRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.067, 0.075, 0.094, 1.0)
+theme_override_fonts/font = ExtResource("3_title_font")
+theme_override_font_sizes/font_size = 33
 text = "车库"
 
-[node name="SubLabel" type="Label" parent="UI/RightMenu/GarageBtn/Margin/VBox"]
+[node name="IconWrap" type="CenterContainer" parent="UI/LeftColumn/MenuCards/GarageBtn/Margin/VBox/TopRow"]
+custom_minimum_size = Vector2(32, 32)
+layout_mode = 2
+size_flags_vertical = 0
+mouse_filter = 2
+
+[node name="IconRect" type="TextureRect" parent="UI/LeftColumn/MenuCards/GarageBtn/Margin/VBox/TopRow/IconWrap"]
+custom_minimum_size = Vector2(28, 28)
 layout_mode = 2
 mouse_filter = 2
-theme_override_colors/font_color = Color(0.76, 0.82, 0.92, 0.88)
-theme_override_font_sizes/font_size = 12
-text = "切换车辆 · 6 辆全部可用"
+texture = ExtResource("8_icon_garage")
+expand_mode = 1
+stretch_mode = 5
 
-[node name="BottomHint" type="Label" parent="UI"]
-layout_mode = 1
-anchors_preset = 2
-anchor_top = 1.0
-anchor_bottom = 1.0
-offset_left = 36.0
-offset_top = -34.0
-offset_right = 560.0
-offset_bottom = -12.0
-grow_vertical = 0
+[node name="BottomRow" type="HBoxContainer" parent="UI/LeftColumn/MenuCards/GarageBtn/Margin/VBox"]
+layout_mode = 2
 mouse_filter = 2
-theme_override_colors/font_color = Color(0.62, 0.70, 0.82, 0.75)
-theme_override_font_sizes/font_size = 11
-text = "拖拽查看车辆 · 滚轮缩放 · 双击/R 复位 · Enter 开始赛事 · F 自由模式 · G 车库"
+
+[node name="SubLabel" type="Label" parent="UI/LeftColumn/MenuCards/GarageBtn/Margin/VBox/BottomRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.18, 0.20, 0.25, 0.92)
+theme_override_fonts/font = ExtResource("5_body_font")
+theme_override_font_sizes/font_size = 14
+text = "我的座驾 & 车辆改装 / GARAGE"
+
+[node name="ArrowWrap" type="CenterContainer" parent="UI/LeftColumn/MenuCards/GarageBtn/Margin/VBox/BottomRow"]
+custom_minimum_size = Vector2(32, 22)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+
+[node name="ArrowRect" type="TextureRect" parent="UI/LeftColumn/MenuCards/GarageBtn/Margin/VBox/BottomRow/ArrowWrap"]
+custom_minimum_size = Vector2(20, 20)
+layout_mode = 2
+mouse_filter = 2
+texture = ExtResource("9_icon_arrow")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="SettingsBtn" type="Button" parent="UI"]
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -108.0
+offset_top = 44.0
+offset_right = -68.0
+offset_bottom = 84.0
+grow_horizontal = 0
+mouse_default_cursor_shape = 2
+tooltip_text = "游戏设置"
+theme_override_styles/normal = SubResource("StyleBoxEmpty_gear")
+theme_override_styles/hover = SubResource("StyleBoxEmpty_gear")
+theme_override_styles/pressed = SubResource("StyleBoxEmpty_gear")
+theme_override_styles/focus = SubResource("StyleBoxEmpty_gear")
+
+[node name="GearShadow" type="TextureRect" parent="UI/SettingsBtn"]
+modulate = Color(0.0, 0.0, 0.0, 0.35)
+layout_mode = 1
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -13.0
+offset_top = -12.0
+offset_right = 13.0
+offset_bottom = 14.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+texture = ExtResource("10_icon_gear")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="GearIcon" type="TextureRect" parent="UI/SettingsBtn"]
+layout_mode = 1
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -13.0
+offset_top = -13.0
+offset_right = 13.0
+offset_bottom = 13.0
+grow_horizontal = 2
+grow_vertical = 2
+pivot_offset = Vector2(13, 13)
+mouse_filter = 2
+texture = ExtResource("10_icon_gear")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="CarSpecCard" type="PanelContainer" parent="UI"]
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -316.0
+offset_top = 108.0
+offset_right = -72.0
+offset_bottom = 274.0
+grow_horizontal = 0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_spec_card")
+
+[node name="VBox" type="VBoxContainer" parent="UI/CarSpecCard"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 12
+
+[node name="CarNameLabel" type="Label" parent="UI/CarSpecCard/VBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.067, 0.075, 0.094, 1.0)
+theme_override_fonts/font = ExtResource("3_title_font")
+theme_override_font_sizes/font_size = 21
+text = "AMG GT Black Series"
+clip_text = true
+text_overrun_behavior = 3
+
+[node name="StatsBox" type="VBoxContainer" parent="UI/CarSpecCard/VBox"]
+layout_mode = 2
+size_flags_vertical = 3
+mouse_filter = 2
+theme_override_constants/separation = 9
+
+[node name="SpeedRow" type="HBoxContainer" parent="UI/CarSpecCard/VBox/StatsBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Label" type="Label" parent="UI/CarSpecCard/VBox/StatsBox/SpeedRow"]
+custom_minimum_size = Vector2(32, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.18, 0.20, 0.25, 0.92)
+theme_override_fonts/font = ExtResource("5_body_font")
+theme_override_font_sizes/font_size = 13
+text = "极速"
+
+[node name="BarCanvas" type="Control" parent="UI/CarSpecCard/VBox/StatsBox/SpeedRow"]
+custom_minimum_size = Vector2(0, 14)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+mouse_filter = 2
+
+[node name="AccelRow" type="HBoxContainer" parent="UI/CarSpecCard/VBox/StatsBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Label" type="Label" parent="UI/CarSpecCard/VBox/StatsBox/AccelRow"]
+custom_minimum_size = Vector2(32, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.18, 0.20, 0.25, 0.92)
+theme_override_fonts/font = ExtResource("5_body_font")
+theme_override_font_sizes/font_size = 13
+text = "加速"
+
+[node name="BarCanvas" type="Control" parent="UI/CarSpecCard/VBox/StatsBox/AccelRow"]
+custom_minimum_size = Vector2(0, 14)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+mouse_filter = 2
+
+[node name="HandlingRow" type="HBoxContainer" parent="UI/CarSpecCard/VBox/StatsBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Label" type="Label" parent="UI/CarSpecCard/VBox/StatsBox/HandlingRow"]
+custom_minimum_size = Vector2(32, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.18, 0.20, 0.25, 0.92)
+theme_override_fonts/font = ExtResource("5_body_font")
+theme_override_font_sizes/font_size = 13
+text = "操控"
+
+[node name="BarCanvas" type="Control" parent="UI/CarSpecCard/VBox/StatsBox/HandlingRow"]
+custom_minimum_size = Vector2(0, 14)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+mouse_filter = 2
+
+[node name="NitroRow" type="HBoxContainer" parent="UI/CarSpecCard/VBox/StatsBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Label" type="Label" parent="UI/CarSpecCard/VBox/StatsBox/NitroRow"]
+custom_minimum_size = Vector2(32, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.18, 0.20, 0.25, 0.92)
+theme_override_fonts/font = ExtResource("5_body_font")
+theme_override_font_sizes/font_size = 13
+text = "氮气"
+
+[node name="BarCanvas" type="Control" parent="UI/CarSpecCard/VBox/StatsBox/NitroRow"]
+custom_minimum_size = Vector2(0, 14)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+mouse_filter = 2

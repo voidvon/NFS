@@ -43,18 +43,17 @@ const BUTTON_HYSTERESIS_PX := 26.0
 const STEER_PAD_PAD_PX := 18.0
 const FONT_FALLBACK_SIZE := 12
 
-# Aligned 1:1 with NFS17 (《极品飞车 17》) libapp.so + published/tweaks/tweaks.sb + cars/configs/*.config:
+# Aligned 1:1 with NFS17 (《极品飞车 17》) libapp.so + published/tweaks/tweaks.sb:
 # - tweaks.sb: MaxAccelerometerSteeringAngle = 50.0 deg
 # - tweaks.sb: AccelerometerControlSteeringInputMap = (0.02,0) -> (0.40,0.25) -> (0.75,0.50) -> (1.0,1.0)
 # - libapp.so (0x24a012..0x24a01c): SensitivityAccelerometer in [0.75, 1.25], default 1.00 (scaled before InputMap)
-# - libapp.so (0x110df0) + cars/configs/*.config: wheel_angle = steer_input * MaxSteeringAngle (25..30 deg, avg 27.0 deg)
-# - libapp.so (0x398400): 1-sample direct angle (only 12ms micro-filter for MEMS jitter; bypasses keyboard ramp-in)
+# - libapp.so (0x398400 + 0xf5726): 1-sample direct angle written directly to ArcadeCar.steer_input
+#   (ArcadeCar now natively executes NFS17 RaycastCar + WheelPhysics with exact MaxSteeringAngle 25..40 deg!)
 # - tweaks.sb: SwipeExpireTime = 0.5s, SwipeDistanceThreshold ~= 6.5% viewport height
 const NFS17_MAX_ACCEL_ANGLE_DEG := 50.0
-const NFS17_CAR_MAX_WHEEL_ANGLE_DEG := 27.0
 const TILT_FILTER_TAU_SEC := 0.012
 const SWIPE_EXPIRE_SEC := 0.50
-const SWIPE_HOLD_GRACE_SEC := 0.060
+const SWIPE_HOLD_GRACE_SEC := 0.045
 const SWIPE_PRE_CANCEL_DY_PX := 14.0
 
 var _car: ArcadeCar = null
@@ -982,18 +981,14 @@ func _update_tilt_steering(delta: float) -> void:
 	var alpha := 1.0 - exp(-delta / TILT_FILTER_TAU_SEC)
 	_filtered_tilt_deg = lerpf(_filtered_tilt_deg, rel_deg, alpha)
 
-	# Exact NFS17 pipeline (libapp.so 0x1345f0 -> 0x1346d0 -> 0x110df0):
+	# Exact 1:1 NFS17 pipeline (libapp.so 0x1345f0 -> 0x1346d0 -> 0xf5726):
 	# 1. norm = |tilt_deg| / 50.0 (tweaks.sb MaxAccelerometerSteeringAngle)
 	# 2. scaled = clamp(norm * sensitivity, 0, 1)
-	# 3. nfs17_steer = AccelerometerControlSteeringInputMap(scaled)
-	# 4. target_wheel_deg = nfs17_steer * 27.0 (avg NFS17 car MaxSteeringAngle: 25..30 deg)
-	# 5. normalize against ArcadeCar's current full-lock wheel angle so real turning matches NFS17 1:1 at every speed.
+	# 3. mapped = AccelerometerControlSteeringInputMap(scaled)
+	# Passed directly to ArcadeCar (which natively uses NFS17 MaxSteeringAngle & FrictionCurve)!
 	var abs_norm := clampf(absf(_filtered_tilt_deg) / NFS17_MAX_ACCEL_ANGLE_DEG, 0.0, 1.0)
 	var scaled := clampf(abs_norm * clampf(_tilt_sensitivity, 0.5, 1.5), 0.0, 1.0)
-	var nfs17_steer := map_nfs17_tilt_curve(scaled)
-	var target_wheel_deg := nfs17_steer * NFS17_CAR_MAX_WHEEL_ANGLE_DEG
-	var car_ref_deg := _car.get_steering_reference_deg() if (_car != null and is_instance_valid(_car)) else 10.0
-	var mapped := clampf(target_wheel_deg / maxf(car_ref_deg, 2.5), 0.0, 1.0)
+	var mapped := map_nfs17_tilt_curve(scaled)
 	# Negative tilt_deg (left edge down) => positive steer (+drive_left).
 	_tilt_steer_value = -signf(_filtered_tilt_deg) * mapped
 

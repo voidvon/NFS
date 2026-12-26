@@ -3,8 +3,9 @@ extends Control
 
 signal landmark_selected(landmark_idx: int)
 
-const BAKE_MAX_DIM_DESKTOP: int = 1536
+const BAKE_MAX_DIM_DESKTOP: int = 2048
 const BAKE_MAX_DIM_MOBILE: int = 1280
+const FADE_SHADER_PATH: String = "res://shaders/hud_minimap_fade.gdshader"
 
 var world_bounds: Rect2 = Rect2(-220.0, -220.0, 440.0, 440.0)
 var track_points: PackedVector2Array = PackedVector2Array()
@@ -18,7 +19,16 @@ var markers: Array[Dictionary] = []
 # Xiamen Island coastal radar & full-map mode
 var xiamen_mode: bool = false
 var full_map_mode: bool = false
-var radar_radius: float = 650.0
+var floating_hud_mode: bool = false:
+	set(value):
+		if floating_hud_mode == value:
+			return
+		floating_hud_mode = value
+		_invalidate_map_cache()
+		if is_inside_tree():
+			_sync_floating_pipeline()
+
+var radar_radius: float = 360.0
 var island_polygon: PackedVector2Array = PackedVector2Array()
 var islets: Array[PackedVector2Array] = []
 var lakes: Array[PackedVector2Array] = []
@@ -31,20 +41,108 @@ var main_track_polyline: PackedVector2Array = PackedVector2Array():
 		main_track_polyline = value
 		_invalidate_map_cache()
 
-# Offscreen static map cache (bakes 12,500+ island vector vertices ONCE instead of every frame)
+# Offscreen static map cache (bakes island/road vectors ONCE instead of every frame)
 var _bake_vp: SubViewport = null
 var _bake_canvas: _StaticMapBakeCanvas = null
 var _bake_dirty: bool = true
 var _bake_rebake_scheduled: bool = false
-var _bake_scale: float = 0.15
+var _bake_scale: float = 0.22
+
+# Floating HUD soft-vignette radar pipeline (transparent SubViewport + WebGL2-safe fade shader)
+var _radar_vp: SubViewport = null
+var _radar_canvas: _FloatingRadarCanvas = null
+var _radar_display: TextureRect = null
+var _fade_mat: ShaderMaterial = null
+var _player_overlay: _PlayerChevronOverlay = null
 
 
 func _ready() -> void:
-	if not full_map_mode:
-		custom_minimum_size = Vector2(180, 180)
-	clip_contents = true
+	if not full_map_mode and custom_minimum_size == Vector2.ZERO:
+		custom_minimum_size = Vector2(236, 236) if floating_hud_mode else Vector2(180, 180)
+	clip_contents = not floating_hud_mode
 	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	mouse_filter = Control.MOUSE_FILTER_STOP if full_map_mode else Control.MOUSE_FILTER_IGNORE
+	_sync_floating_pipeline()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_RESIZED and floating_hud_mode:
+		_sync_floating_viewport_size()
+
+
+func _sync_floating_pipeline() -> void:
+	clip_contents = not floating_hud_mode
+	if not floating_hud_mode:
+		if _radar_display != null:
+			_radar_display.visible = false
+		if _player_overlay != null:
+			_player_overlay.visible = false
+		return
+
+	if _radar_vp == null:
+		_radar_vp = SubViewport.new()
+		_radar_vp.name = "FloatingRadarVP"
+		_radar_vp.disable_3d = true
+		_radar_vp.transparent_bg = true
+		_radar_vp.handle_input_locally = false
+		_radar_vp.gui_disable_input = true
+		_radar_vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
+		_radar_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_radar_vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR
+		add_child(_radar_vp)
+
+		_radar_canvas = _FloatingRadarCanvas.new(self)
+		_radar_canvas.name = "FloatingRadarCanvas"
+		_radar_vp.add_child(_radar_canvas)
+
+		_radar_display = TextureRect.new()
+		_radar_display.name = "FloatingRadarDisplay"
+		_radar_display.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_radar_display.set_anchors_preset(Control.PRESET_FULL_RECT)
+		_radar_display.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_radar_display.stretch_mode = TextureRect.STRETCH_SCALE
+		_radar_display.texture = _radar_vp.get_texture()
+		var sh := load(FADE_SHADER_PATH) as Shader
+		if sh != null:
+			_fade_mat = ShaderMaterial.new()
+			_fade_mat.shader = sh
+			_fade_mat.set_shader_parameter("fade_center", Vector2(0.5, 0.5))
+			_fade_mat.set_shader_parameter("fade_radii", Vector2(0.47, 0.48))
+			_fade_mat.set_shader_parameter("fade_softness", 0.30)
+			_radar_display.material = _fade_mat
+		add_child(_radar_display)
+
+		_player_overlay = _PlayerChevronOverlay.new(self)
+		_player_overlay.name = "PlayerChevronOverlay"
+		_player_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+		add_child(_player_overlay)
+
+	_radar_display.visible = true
+	_player_overlay.visible = true
+	_sync_floating_viewport_size()
+	_request_floating_redraw()
+
+
+func _sync_floating_viewport_size() -> void:
+	if _radar_vp == null:
+		return
+	var w := maxi(int(roundf(size.x)), 64)
+	var h := maxi(int(roundf(size.y)), 64)
+	if _radar_vp.size != Vector2i(w, h):
+		_radar_vp.size = Vector2i(w, h)
+	if _radar_canvas != null:
+		_radar_canvas.position = Vector2.ZERO
+		_radar_canvas.size = Vector2(float(w), float(h))
+	_request_floating_redraw()
+
+
+func _request_floating_redraw() -> void:
+	if not floating_hud_mode or _radar_vp == null or _radar_canvas == null:
+		return
+	_radar_canvas.queue_redraw()
+	_radar_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	if _player_overlay != null:
+		_player_overlay.queue_redraw()
 
 
 func load_xiamen_overview(overview: Dictionary) -> void:
@@ -86,6 +184,9 @@ func load_xiamen_overview(overview: Dictionary) -> void:
 func _invalidate_map_cache() -> void:
 	_bake_dirty = true
 	if is_inside_tree():
+		if floating_hud_mode:
+			_ensure_baked_map()
+			_request_floating_redraw()
 		queue_redraw()
 
 
@@ -128,6 +229,8 @@ func _ensure_baked_map() -> void:
 func _finish_bake_refresh() -> void:
 	_bake_rebake_scheduled = false
 	if is_inside_tree():
+		if floating_hud_mode:
+			_request_floating_redraw()
 		queue_redraw()
 
 
@@ -137,12 +240,16 @@ func _draw_bake_canvas(canvas: Control) -> void:
 	var xform := func(pt: Vector2) -> Vector2:
 		return (pt - origin) * sc
 
-	# Match exact visual line thickness on the 180x180 radar (and scale naturally in full-map mode).
-	var ref_scale := (minf(size.x, size.y) * 0.5) / maxf(radar_radius, 1.0)
+	var ref_scale := (minf(maxf(size.x, 180.0), maxf(size.y, 180.0)) * 0.5) / maxf(radar_radius, 1.0)
 	if full_map_mode:
 		var inner := size - Vector2(56.0, 56.0)
 		ref_scale = minf(inner.x / maxf(world_bounds.size.x, 1.0), inner.y / maxf(world_bounds.size.y, 1.0))
-	var w_mult := clampf(sc / maxf(ref_scale, 0.01), 0.75, 3.0)
+	var w_mult := clampf(sc / maxf(ref_scale, 0.01), 0.65, 3.2)
+
+	if floating_hud_mode and not full_map_mode:
+		_draw_floating_roads_on(canvas, xform, w_mult)
+		return
+
 	var minor_w := (1.4 if full_map_mode else 2.2) * w_mult
 	var major_w := (2.6 if full_map_mode else 3.4) * w_mult
 	_draw_xiamen_layers_on(canvas, xform, minor_w, major_w, full_map_mode, w_mult)
@@ -150,7 +257,12 @@ func _draw_bake_canvas(canvas: Control) -> void:
 
 func set_markers(new_markers: Array[Dictionary]) -> void:
 	markers = new_markers
-	if is_visible_in_tree():
+	if not is_visible_in_tree():
+		return
+	if floating_hud_mode:
+		_ensure_baked_map()
+		_request_floating_redraw()
+	else:
 		queue_redraw()
 
 
@@ -191,17 +303,45 @@ func _map_full_point(p: Vector2) -> Vector2:
 	return Vector2(ox + (p.x - world_bounds.position.x) * scale_f, oy + (p.y - world_bounds.position.y) * scale_f)
 
 
-func _map_radar_point(p: Vector2, center: Vector2, heading: float, scale_px: float) -> Vector2:
-	# Rotate so player's forward faces UP on the radar.
+func _map_radar_point(p: Vector2, center: Vector2, heading: float, scale_px: float, canvas_sz: Vector2 = Vector2.ZERO) -> Vector2:
+	var sz := canvas_sz if canvas_sz != Vector2.ZERO else size
 	var d := p - center
 	var cs := cos(heading)
 	var sn := sin(heading)
 	var rx := d.x * cs - d.y * sn
 	var ry := d.x * sn + d.y * cs
-	return size * 0.5 + Vector2(rx, ry) * scale_px
+	return sz * 0.5 + Vector2(rx, ry) * scale_px
+
+
+func _resolve_player_marker() -> Dictionary:
+	var center := home_pos
+	var heading := 0.0
+	var p_col := Color(1.0, 0.84, 0.22, 1.0)
+	var player_idx := -1
+	for i in range(markers.size()):
+		if (markers[i] as Dictionary).has("heading"):
+			player_idx = i
+			break
+	if player_idx < 0 and not markers.is_empty():
+		player_idx = 0
+	if player_idx >= 0:
+		var mp: Dictionary = markers[player_idx]
+		center = mp["pos"] as Vector2
+		heading = float(mp.get("heading", 0.0))
+		p_col = mp.get("color", p_col) as Color
+	return {
+		"idx": player_idx,
+		"center": center,
+		"heading": heading,
+		"color": p_col,
+	}
 
 
 func _draw() -> void:
+	if floating_hud_mode and not full_map_mode:
+		# Handled by _radar_vp + _radar_display (soft radial fade) + _player_overlay
+		return
+
 	if xiamen_mode:
 		if full_map_mode:
 			_draw_xiamen_full()
@@ -248,31 +388,132 @@ func _draw() -> void:
 			draw_circle(mp, rad, col)
 
 
+func _draw_floating_radar_on(canvas: Control) -> void:
+	if not xiamen_mode:
+		return
+	_ensure_baked_map()
+
+	var pinfo := _resolve_player_marker()
+	var player_idx := int(pinfo["idx"])
+	var center: Vector2 = pinfo["center"] as Vector2
+	var heading: float = float(pinfo["heading"])
+	var csz := canvas.size
+	var scale_px := (minf(csz.x, csz.y) * 0.5) / maxf(radar_radius, 1.0)
+
+	if _bake_vp != null:
+		var tex := _bake_vp.get_texture()
+		if tex != null:
+			canvas.draw_set_transform(csz * 0.5, heading, Vector2.ONE)
+			canvas.draw_texture_rect(
+				tex,
+				Rect2((world_bounds.position - center) * scale_px, world_bounds.size * scale_px),
+				false
+			)
+			canvas.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	# Draw rival markers as glossy pearl-white dots with dark metallic ring (1:1 reference)
+	var ui_s := clampf(minf(csz.x, csz.y) / 236.0, 0.65, 1.8)
+	for i in range(markers.size()):
+		if i == player_idx:
+			continue
+		var m: Dictionary = markers[i]
+		var rp: Vector2 = _map_radar_point(m["pos"] as Vector2, center, heading, scale_px, csz)
+		if rp.x < -16.0 or rp.y < -16.0 or rp.x > csz.x + 16.0 or rp.y > csz.y + 16.0:
+			continue
+		var r := 5.6 * ui_s
+		# Soft outer shadow
+		canvas.draw_circle(rp + Vector2(0.0, 1.2 * ui_s), r + 1.6 * ui_s, Color(0.02, 0.06, 0.10, 0.40))
+		# Crisp dark steel border ring
+		canvas.draw_circle(rp, r + 1.15 * ui_s, Color(0.18, 0.28, 0.36, 0.88))
+		# Frosted pearl-silver disc
+		canvas.draw_circle(rp, r, Color(0.84, 0.90, 0.95, 0.96))
+		# Upper-left white specular sheen
+		canvas.draw_circle(rp + Vector2(-0.8 * ui_s, -1.0 * ui_s), r * 0.58, Color(0.98, 1.0, 1.0, 0.92))
+
+
+func _draw_player_chevron_on(canvas: Control) -> void:
+	if not xiamen_mode:
+		return
+	var csz := canvas.size
+	var mp := csz * 0.5
+	var s := clampf(minf(csz.x, csz.y) / 236.0, 0.65, 1.8)
+
+	# Notched golden-yellow navigation chevron pointing UP (1:1 reference image)
+	var tip := mp + Vector2(0.0, -14.8 * s)
+	var right_wing := mp + Vector2(12.2 * s, 9.6 * s)
+	var notch := mp + Vector2(0.0, 4.4 * s)
+	var left_wing := mp + Vector2(-12.2 * s, 9.6 * s)
+
+	var shadow_off := Vector2(0.0, 2.6 * s)
+	var shadow_poly := PackedVector2Array([
+		tip + shadow_off,
+		right_wing + shadow_off + Vector2(1.0 * s, 0.8 * s),
+		notch + shadow_off,
+		left_wing + shadow_off + Vector2(-1.0 * s, 0.8 * s),
+	])
+	canvas.draw_colored_polygon(shadow_poly, Color(0.04, 0.04, 0.02, 0.45))
+
+	# Full golden base
+	var base_poly := PackedVector2Array([tip, right_wing, notch, left_wing])
+	canvas.draw_colored_polygon(base_poly, Color(1.0, 0.83, 0.18, 1.0))
+
+	# Subtle sunlit highlight on left facet + warmer amber tone on right facet for 3D crispness
+	var left_facet := PackedVector2Array([tip, notch, left_wing])
+	canvas.draw_colored_polygon(left_facet, Color(1.0, 0.90, 0.34, 0.55))
+	var right_facet := PackedVector2Array([tip, right_wing, notch])
+	canvas.draw_colored_polygon(right_facet, Color(0.96, 0.72, 0.08, 0.36))
+
+	# Crisp thin golden-cream rim
+	var outline := PackedVector2Array([tip, right_wing, notch, left_wing, tip])
+	canvas.draw_polyline(outline, Color(1.0, 0.95, 0.65, 0.92), 1.15 * s, true)
+
+
+func _draw_floating_roads_on(canvas: Control, xform: Callable, w_mult: float) -> void:
+	# 1. Secondary/branching city roads: sleek translucent silver-white ribbons
+	for r_var in major_roads:
+		var r: Dictionary = r_var
+		var pts: PackedVector2Array = r["pts"]
+		if pts.size() < 2:
+			continue
+		var cls := str(r["class"])
+		if cls == "runway":
+			continue
+		var mapped := _map_poly(pts, xform)
+		var base_w := (4.8 if (cls == "trunk" or cls == "motorway") else 3.2) * w_mult
+		# Soft subtle edge shadow for readability over bright terrain
+		canvas.draw_polyline(mapped, Color(0.06, 0.12, 0.18, 0.28), base_w + 2.2 * w_mult, true)
+		# Translucent frosted silver-white road ribbon
+		canvas.draw_polyline(mapped, Color(0.84, 0.89, 0.93, 0.52), base_w, true)
+		canvas.draw_polyline(mapped, Color(0.95, 0.98, 1.0, 0.26), base_w * 0.48, true)
+
+	# 2. Active main Huandao racing route: luminous icy-cyan glowing road ribbon (1:1 reference)
+	if main_track_polyline.size() >= 2:
+		var mapped_main := _map_poly(main_track_polyline, xform)
+		# Wide soft outer cyan halo
+		canvas.draw_polyline(mapped_main, Color(0.22, 0.86, 1.0, 0.16), 22.0 * w_mult, true)
+		canvas.draw_polyline(mapped_main, Color(0.36, 0.92, 1.0, 0.28), 16.0 * w_mult, true)
+		# Crisp luminous icy-cyan outer edges
+		canvas.draw_polyline(mapped_main, Color(0.62, 0.97, 1.0, 0.86), 11.2 * w_mult, true)
+		# Translucent frosted pearl-white road fill
+		canvas.draw_polyline(mapped_main, Color(0.87, 0.95, 0.97, 0.80), 8.2 * w_mult, true)
+		# Soft inner luminous highlight
+		canvas.draw_polyline(mapped_main, Color(0.96, 0.99, 1.0, 0.35), 4.0 * w_mult, true)
+
+
 func _draw_xiamen_radar() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), Color(0.26, 0.62, 0.82, 0.90), true)
 
-	var center := home_pos
-	var heading := 0.0
-	var p_col := Color(0.98, 0.48, 0.16, 1.0)
-	var player_idx := -1
-	for i in range(markers.size()):
-		if (markers[i] as Dictionary).has("heading"):
-			player_idx = i
-			break
-	if player_idx < 0 and not markers.is_empty():
-		player_idx = 0
-	if player_idx >= 0:
-		var mp: Dictionary = markers[player_idx]
-		center = mp["pos"] as Vector2
-		heading = float(mp.get("heading", 0.0))
-		p_col = mp.get("color", p_col) as Color
+	var pinfo := _resolve_player_marker()
+	var player_idx := int(pinfo["idx"])
+	var center: Vector2 = pinfo["center"] as Vector2
+	var heading: float = float(pinfo["heading"])
+	var p_col: Color = pinfo["color"] as Color
 	var scale_px := (minf(size.x, size.y) * 0.5) / radar_radius
 
 	_ensure_baked_map()
 	if _bake_vp != null:
 		var tex := _bake_vp.get_texture()
 		if tex != null:
-			# Transform2D(heading, size*0.5) matches _map_radar_point pixel-for-pixel in 1 draw call.
 			draw_set_transform(size * 0.5, heading, Vector2.ONE)
 			draw_texture_rect(
 				tex,
@@ -281,7 +522,6 @@ func _draw_xiamen_radar() -> void:
 			)
 			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
-	# Draw rival / non-player markers on radar before player arrow
 	for i in range(markers.size()):
 		if i == player_idx:
 			continue
@@ -292,11 +532,9 @@ func _draw_xiamen_radar() -> void:
 		draw_circle(rp, rad + 1.2, Color(0.04, 0.08, 0.14, 0.85))
 		draw_circle(rp, rad, rcol)
 
-	# Player centered facing UP
 	_draw_arrow(size * 0.5, 0.0, 5.5, p_col)
 	draw_rect(Rect2(Vector2.ZERO, size), Color(0.86, 0.94, 1.0, 0.78), false, 2.0)
 
-	# North indicator dot on rim
 	var north_pt := size * 0.5 + Vector2(sin(heading), -cos(heading)) * (minf(size.x, size.y) * 0.42)
 	draw_circle(north_pt, 9.0, Color(0.06, 0.14, 0.24, 0.86))
 	var fnt := ThemeDB.fallback_font
@@ -314,7 +552,6 @@ func _draw_xiamen_full() -> void:
 			var br := _map_full_point(world_bounds.end)
 			draw_texture_rect(tex, Rect2(tl, br - tl), false)
 
-	# Draw clickable landmark pins
 	var fnt := ThemeDB.fallback_font
 	for lm in landmarks:
 		var lp := _map_full_point(Vector2(float(lm["x"]), float(lm["z"])))
@@ -390,7 +627,6 @@ func _draw_xiamen_layers_on(
 			wd = minor_w
 		canvas.draw_polyline(_map_poly(pts, xform), col, wd, true)
 
-	# Flagship Huandao main sprint corridor highlight (Siming -> Software Park II)
 	if main_track_polyline.size() >= 2:
 		var mapped_main := _map_poly(main_track_polyline, xform)
 		canvas.draw_polyline(mapped_main, Color(0.05, 0.14, 0.24, 0.85), major_w + 2.6 * w_mult, true)
@@ -442,3 +678,31 @@ class _StaticMapBakeCanvas:
 	func _draw() -> void:
 		if _owner_map != null:
 			_owner_map._draw_bake_canvas(self)
+
+
+class _FloatingRadarCanvas:
+	extends Control
+
+	var _owner_map: HudMinimap = null
+
+	func _init(owner_map: HudMinimap) -> void:
+		_owner_map = owner_map
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func _draw() -> void:
+		if _owner_map != null:
+			_owner_map._draw_floating_radar_on(self)
+
+
+class _PlayerChevronOverlay:
+	extends Control
+
+	var _owner_map: HudMinimap = null
+
+	func _init(owner_map: HudMinimap) -> void:
+		_owner_map = owner_map
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func _draw() -> void:
+		if _owner_map != null:
+			_owner_map._draw_player_chevron_on(self)

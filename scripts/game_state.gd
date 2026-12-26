@@ -2,10 +2,13 @@ extends Node
 
 const MODELS_DIR: String = "res://assets/models"
 const HANDLING_JSON_PATH: String = "res://resources/nfsmw_handling.json"
+const NFS17_HANDLING_JSON_PATH: String = "res://resources/nfs17_handling.json"
 const DEFAULT_CAR_ID: String = "AMG_GT_BLACK_SERIES"
 const SETTINGS_PATH: String = "user://settings.cfg"
 const CONTROL_MODE_TILT: String = "tilt"
 const CONTROL_MODE_BUTTONS: String = "buttons"
+const RACE_MODE_SPRINT: String = "sprint"
+const RACE_MODE_TIME_TRIAL: String = "time_trial"
 
 signal mobile_controls_changed
 
@@ -111,12 +114,14 @@ const CAR_META: Dictionary = {
 }
 
 var selected_car_id: String = DEFAULT_CAR_ID
+var current_race_mode: String = RACE_MODE_SPRINT
 var mobile_control_mode: String = CONTROL_MODE_BUTTONS
 var tilt_sensitivity: float = 1.0
 var tilt_zero_offset_deg: float = 0.0
-var show_fps_overlay: bool = true
+var show_fps_overlay: bool = false
 var _cars: Array[Dictionary] = []
 var _handling_data: Dictionary = {}
+var _nfs17_data: Dictionary = {}
 var _scene_cache: Dictionary = {}
 var _transition_in_progress: bool = false
 var _fps_layer: CanvasLayer = null
@@ -249,16 +254,17 @@ func _update_fps_overlay_dock() -> void:
 		return
 	_fps_last_scene_name = sc_name
 	if sc_name == "Race" or sc_name == "FreeRoam":
-		# Sit cleanly directly below TopLeftPanel (clear of minimap, reverse bar & touch zones).
-		_fps_panel.anchor_left = 0.0
-		_fps_panel.anchor_right = 0.0
-		_fps_panel.anchor_top = 0.0
-		_fps_panel.anchor_bottom = 0.0
-		_fps_panel.grow_horizontal = Control.GROW_DIRECTION_END
-		_fps_panel.offset_left = 24.0
-		_fps_panel.offset_right = 204.0
-		_fps_panel.offset_top = 178.0 if sc_name == "FreeRoam" else 148.0
-		_fps_panel.offset_bottom = _fps_panel.offset_top + 48.0
+		# Sit cleanly in Bottom-Right so it never overlaps the mid-left minimap or top HUD strips.
+		_fps_panel.anchor_left = 1.0
+		_fps_panel.anchor_right = 1.0
+		_fps_panel.anchor_top = 1.0
+		_fps_panel.anchor_bottom = 1.0
+		_fps_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+		_fps_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+		_fps_panel.offset_left = -204.0
+		_fps_panel.offset_right = -20.0
+		_fps_panel.offset_top = -64.0
+		_fps_panel.offset_bottom = -16.0
 	else:
 		# Home / Garage: sit cleanly at Top-Right clear of all menus.
 		_fps_panel.anchor_left = 1.0
@@ -319,7 +325,7 @@ func _load_user_settings() -> void:
 	mobile_control_mode = CONTROL_MODE_TILT if loaded_mode == CONTROL_MODE_TILT else CONTROL_MODE_BUTTONS
 	tilt_sensitivity = clampf(float(cfg.get_value("controls", "tilt_sensitivity", 1.0)), 0.5, 1.6)
 	tilt_zero_offset_deg = clampf(float(cfg.get_value("controls", "tilt_zero_offset_deg", 0.0)), -25.0, 25.0)
-	show_fps_overlay = bool(cfg.get_value("display", "show_fps_overlay", true))
+	show_fps_overlay = bool(cfg.get_value("display", "show_fps_overlay", false))
 
 
 func _save_user_settings() -> void:
@@ -347,6 +353,14 @@ func apply_mobile_viewport_scale(vp: Viewport) -> void:
 
 
 func _load_handling_data() -> void:
+	if FileAccess.file_exists(NFS17_HANDLING_JSON_PATH):
+		var n17_text := FileAccess.get_file_as_string(NFS17_HANDLING_JSON_PATH)
+		var n17_parsed: Variant = JSON.parse_string(n17_text)
+		if n17_parsed is Dictionary:
+			_nfs17_data = n17_parsed as Dictionary
+	else:
+		push_warning("GameState: missing %s" % NFS17_HANDLING_JSON_PATH)
+
 	if not FileAccess.file_exists(HANDLING_JSON_PATH):
 		push_warning("GameState: missing %s" % HANDLING_JSON_PATH)
 		return
@@ -361,6 +375,23 @@ func get_handling_spec(car_id: String) -> Dictionary:
 	if cars_map.has(car_id):
 		return cars_map[car_id] as Dictionary
 	return {}
+
+
+func get_nfs17_car_spec(car_id: String) -> Dictionary:
+	var cars_map: Dictionary = _nfs17_data.get("cars", {})
+	if cars_map.has(car_id):
+		return cars_map[car_id] as Dictionary
+	if cars_map.has(DEFAULT_CAR_ID):
+		return cars_map[DEFAULT_CAR_ID] as Dictionary
+	return {}
+
+
+func get_nfs17_tweaks() -> Dictionary:
+	return _nfs17_data.get("tweaks", {}) as Dictionary
+
+
+func get_nfs17_camera_spec() -> Dictionary:
+	return _nfs17_data.get("chase_camera", {}) as Dictionary
 
 
 func get_camera_spec(preset_name: String) -> Dictionary:
@@ -689,10 +720,21 @@ func go_garage() -> void:
 
 
 func go_race() -> void:
+	current_race_mode = RACE_MODE_SPRINT
 	_navigate_async(
 		SCENE_RACE,
 		"厦门环岛冲刺赛",
 		"提示：仅漂移可充氮气 · 按 Shift 释放氮气 · 按 R 复位赛道",
+		true
+	)
+
+
+func go_time_trial() -> void:
+	current_race_mode = RACE_MODE_TIME_TRIAL
+	_navigate_async(
+		SCENE_RACE,
+		"厦门环岛计时赛",
+		"提示：在倒计时结束前冲过终点 · 仅漂移可充氮气",
 		true
 	)
 

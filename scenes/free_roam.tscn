@@ -1,169 +1,18 @@
-[gd_scene load_steps=5 format=3]
+[gd_scene load_steps=3 format=3]
 
 [ext_resource type="Script" path="res://scripts/free_roam.gd" id="1_roam"]
-[ext_resource type="Script" path="res://scripts/hud_minimap.gd" id="2_map"]
-[ext_resource type="Theme" path="res://resources/showcase_theme.tres" id="3_theme"]
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_hud"]
-content_margin_left = 16.0
-content_margin_top = 10.0
-content_margin_right = 16.0
-content_margin_bottom = 10.0
-bg_color = Color(0.04, 0.055, 0.09, 0.72)
-border_width_left = 1
-border_width_top = 1
-border_width_right = 1
-border_width_bottom = 1
-border_color = Color(0.45, 0.58, 0.78, 0.45)
-corner_radius_top_left = 12
-corner_radius_top_right = 12
-corner_radius_bottom_right = 12
-corner_radius_bottom_left = 12
+[ext_resource type="Script" path="res://scripts/racing_hud.gd" id="2_hud"]
 
 [node name="FreeRoam" type="Node3D"]
 script = ExtResource("1_roam")
 
 [node name="HUD" type="CanvasLayer" parent="."]
 
-[node name="TopLeftPanel" type="PanelContainer" parent="HUD"]
-offset_left = 24.0
-offset_top = 20.0
-offset_right = 276.0
-offset_bottom = 126.0
-theme = ExtResource("3_theme")
-theme_override_styles/panel = SubResource("StyleBoxFlat_hud")
-
-[node name="VBox" type="VBoxContainer" parent="HUD/TopLeftPanel"]
-layout_mode = 2
-theme_override_constants/separation = 4
-
-[node name="ModeLabel" type="Label" parent="HUD/TopLeftPanel/VBox"]
-layout_mode = 2
-theme_override_colors/font_color = Color(0.32, 0.88, 0.70, 1)
-theme_override_font_sizes/font_size = 11
-text = "自由模式"
-
-[node name="ZoneLabel" type="Label" parent="HUD/TopLeftPanel/VBox"]
-layout_mode = 2
-theme_override_font_sizes/font_size = 20
-text = "家中 · 住宅区"
-
-[node name="CarLabel" type="Label" parent="HUD/TopLeftPanel/VBox"]
-layout_mode = 2
-theme_override_colors/font_color = Color(0.76, 0.83, 0.94, 0.9)
-theme_override_font_sizes/font_size = 12
-text = "梅赛德斯-AMG GT Black Series"
-
-[node name="HomeBtn" type="Button" parent="HUD/TopLeftPanel/VBox"]
-custom_minimum_size = Vector2(0, 28)
-layout_mode = 2
-text = "回到家中 (H)"
-
-[node name="TopRightBox" type="VBoxContainer" parent="HUD"]
-anchors_preset = 1
-anchor_left = 1.0
-anchor_right = 1.0
-offset_left = -204.0
-offset_top = 20.0
-offset_right = -24.0
-offset_bottom = 246.0
-grow_horizontal = 0
-theme = ExtResource("3_theme")
-theme_override_constants/separation = 8
-
-[node name="Minimap" type="Control" parent="HUD/TopRightBox"]
-custom_minimum_size = Vector2(180, 180)
-layout_mode = 2
-script = ExtResource("2_map")
-
-[node name="PauseBtn" type="Button" parent="HUD/TopRightBox"]
-custom_minimum_size = Vector2(0, 34)
-layout_mode = 2
-text = "菜单 (Esc)"
-
-[node name="BottomLeftPanel" type="PanelContainer" parent="HUD"]
-anchors_preset = 2
-anchor_top = 1.0
-anchor_bottom = 1.0
-offset_left = 24.0
-offset_top = -62.0
-offset_right = 576.0
-offset_bottom = -20.0
-grow_vertical = 0
-theme = ExtResource("3_theme")
-theme_override_styles/panel = SubResource("StyleBoxFlat_hud")
-
-[node name="HintLabel" type="Label" parent="HUD/BottomLeftPanel"]
-layout_mode = 2
-theme_override_colors/font_color = Color(0.76, 0.84, 0.94, 0.92)
-theme_override_font_sizes/font_size = 12
-text = "WASD 油门刹车转向 · Space 手刹甩尾 · Shift 氮气 · T 自动油门 · H 回家 · C 视角"
-
-[node name="BottomRightPanel" type="PanelContainer" parent="HUD"]
-anchors_preset = 3
-anchor_left = 1.0
-anchor_top = 1.0
+[node name="RacingHud" type="Control" parent="HUD"]
+layout_mode = 3
+anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_left = -304.0
-offset_top = -148.0
-offset_right = -24.0
-offset_bottom = -20.0
-grow_horizontal = 0
-grow_vertical = 0
-theme = ExtResource("3_theme")
-theme_override_styles/panel = SubResource("StyleBoxFlat_hud")
-
-[node name="VBox" type="VBoxContainer" parent="HUD/BottomRightPanel"]
-layout_mode = 2
-theme_override_constants/separation = 6
-
-[node name="SpeedRow" type="HBoxContainer" parent="HUD/BottomRightPanel/VBox"]
-layout_mode = 2
-alignment = 2
-theme_override_constants/separation = 10
-
-[node name="GearLabel" type="Label" parent="HUD/BottomRightPanel/VBox/SpeedRow"]
-custom_minimum_size = Vector2(36, 0)
-layout_mode = 2
-size_flags_vertical = 4
-theme_override_colors/font_color = Color(0.98, 0.62, 0.22, 1)
-theme_override_font_sizes/font_size = 28
-text = "1"
-horizontal_alignment = 1
-
-[node name="Spacer" type="Control" parent="HUD/BottomRightPanel/VBox/SpeedRow"]
-layout_mode = 2
-size_flags_horizontal = 3
-
-[node name="SpeedNum" type="Label" parent="HUD/BottomRightPanel/VBox/SpeedRow"]
-layout_mode = 2
-theme_override_colors/font_color = Color(1, 1, 1, 1)
-theme_override_font_sizes/font_size = 42
-text = "0"
-
-[node name="Unit" type="Label" parent="HUD/BottomRightPanel/VBox/SpeedRow"]
-layout_mode = 2
-size_flags_vertical = 8
-theme_override_colors/font_color = Color(0.74, 0.82, 0.92, 0.9)
-theme_override_font_sizes/font_size = 14
-text = "KM/H"
-
-[node name="RpmBar" type="ProgressBar" parent="HUD/BottomRightPanel/VBox"]
-custom_minimum_size = Vector2(0, 6)
-layout_mode = 2
-value = 10.0
-show_percentage = false
-
-[node name="NitroBar" type="ProgressBar" parent="HUD/BottomRightPanel/VBox"]
-custom_minimum_size = Vector2(0, 12)
-layout_mode = 2
-value = 0.0
-show_percentage = false
-
-[node name="CamLabel" type="Label" parent="HUD/BottomRightPanel/VBox"]
-layout_mode = 2
-theme_override_colors/font_color = Color(0.68, 0.78, 0.90, 0.88)
-theme_override_font_sizes/font_size = 11
-text = "视角: 近距 (C) · 自动油门: 关 (T)"
-horizontal_alignment = 2
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("2_hud")

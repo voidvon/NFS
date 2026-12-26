@@ -6,44 +6,21 @@ var _player_car: ArcadeCar
 var _camera: ChaseCamera
 var _pause_overlay: PauseOverlay
 var _touch_controls: TouchControls
-var _touch_user_enabled: bool = true
-var _touch_toggle_btn: Button
-var _control_mode_btn: Button
+var _touch_user_enabled: bool = false
 var _full_map_panel: PanelContainer
 var _full_map: HudMinimap
-var _stats_label: Label
 var _scene_ready: bool = false
-var _rpm_fill_boxes: Array[StyleBoxFlat] = []
-var _rpm_bucket: int = -1
 var _track_wp_hint: int = HuandaoTrackBuilder.START_SAMPLE_IDX
-var _last_hud_kmh: int = -1
-var _last_hud_gear: String = ""
-var _last_hud_zone: String = ""
-var _last_hud_stats: String = ""
-var _hud_text_accum: float = 1.0
+var _hud_area_accum: float = 1.0
+var _last_hud_zone: String = "演武大桥"
 
-@onready var _zone_label: Label = $HUD/TopLeftPanel/VBox/ZoneLabel
-@onready var _car_label: Label = $HUD/TopLeftPanel/VBox/CarLabel
-@onready var _home_btn: Button = $HUD/TopLeftPanel/VBox/HomeBtn
-@onready var _minimap: HudMinimap = $HUD/TopRightBox/Minimap
-@onready var _pause_btn: Button = $HUD/TopRightBox/PauseBtn
-@onready var _bottom_left_panel: PanelContainer = $HUD/BottomLeftPanel
-@onready var _bottom_right_panel: PanelContainer = $HUD/BottomRightPanel
-@onready var _gear_label: Label = $HUD/BottomRightPanel/VBox/SpeedRow/GearLabel
-@onready var _speed_label: Label = $HUD/BottomRightPanel/VBox/SpeedRow/SpeedNum
-@onready var _rpm_bar: ProgressBar = $HUD/BottomRightPanel/VBox/RpmBar
-@onready var _nitro_bar: ProgressBar = $HUD/BottomRightPanel/VBox/NitroBar
-@onready var _hint_label: Label = $HUD/BottomLeftPanel/HintLabel
-@onready var _cam_label: Label = $HUD/BottomRightPanel/VBox/CamLabel
+@onready var _hud: RacingHud = $HUD/RacingHud
 
 
 func _ready() -> void:
 	if not LoadingOverlay.is_showing():
 		LoadingOverlay.show_loading(
-			"厦门岛自由模式",
-			"正在初始化渲染环境…",
-			0.08,
-			"提示：按 M 打开全岛地图并分段传送 · 按 T 开关自动油门"
+			"厦门岛自由模式", "正在初始化渲染环境…", 0.08, "提示：按 M 打开全岛地图并分段传送 · 按 T 开关自动油门"
 		)
 	else:
 		LoadingOverlay.set_progress(0.42, "正在初始化天空与光照环境…")
@@ -61,6 +38,9 @@ func _ready() -> void:
 	_huandao = HuandaoTrackBuilder.new()
 	_huandao.name = "HuandaoMainTrack"
 	add_child(_huandao)
+	await _huandao.preload_track_assets_async()
+	if not is_inside_tree():
+		return
 	_huandao.build_track()
 
 	LoadingOverlay.set_progress(0.64, "正在加载厦门岛地形、地标与首屏区块…")
@@ -100,8 +80,7 @@ func _ready() -> void:
 	LoadingOverlay.set_progress(0.88, "正在准备引擎音效与环境声…")
 	await AudioManager.preload_drive_audio_async(
 		car_id,
-		func(p: float) -> void:
-			LoadingOverlay.set_progress(lerpf(0.88, 0.95, p), "正在准备引擎音效与环境声…")
+		func(p: float) -> void: LoadingOverlay.set_progress(lerpf(0.88, 0.95, p), "正在准备引擎音效与环境声…")
 	)
 	if not is_inside_tree():
 		return
@@ -111,56 +90,35 @@ func _ready() -> void:
 	if not is_inside_tree():
 		return
 
+	# Free Roam: hide both Rank and Countdown; keep speedometer, curved nitro bar, floating minimap & pause icon.
+	_hud.configure_mode(false, false)
+
 	var start_xform := _huandao.get_start_transform()
-	_minimap.load_xiamen_overview(_world.overview)
-	_minimap.main_track_polyline = _huandao.route_polyline_2d
-	_minimap.home_pos = Vector2(start_xform.origin.x, start_xform.origin.z)
-	_minimap.radar_radius = 650.0
+	_hud.minimap.load_xiamen_overview(_world.overview)
+	_hud.minimap.main_track_polyline = _huandao.route_polyline_2d
+	_hud.minimap.home_pos = Vector2(start_xform.origin.x, start_xform.origin.z)
+	_hud.minimap.radar_radius = 240.0
 
 	_build_full_map_overlay()
-	_stats_label = Label.new()
-	_stats_label.add_theme_font_size_override("font_size", 11)
-	_stats_label.add_theme_color_override("font_color", Color(0.68, 0.86, 0.94, 0.88))
-	$HUD/TopLeftPanel/VBox.add_child(_stats_label)
-
-	var map_btn := Button.new()
-	map_btn.custom_minimum_size = Vector2(0, 30)
-	map_btn.text = "全岛地图 (M)"
-	map_btn.pressed.connect(_toggle_full_map)
-	$HUD/TopRightBox.add_child(map_btn)
-
-	_control_mode_btn = Button.new()
-	_control_mode_btn.custom_minimum_size = Vector2(0, 28)
-	_control_mode_btn.pressed.connect(_toggle_control_mode)
-	$HUD/TopRightBox.add_child(_control_mode_btn)
-
-	if not GameState.is_mobile_platform():
-		_touch_toggle_btn = Button.new()
-		_touch_toggle_btn.custom_minimum_size = Vector2(0, 28)
-		_touch_toggle_btn.pressed.connect(_toggle_touch_controls)
-		$HUD/TopRightBox.add_child(_touch_toggle_btn)
 
 	_player_car = ArcadeCar.new()
 	_player_car.name = "PlayerCar"
 	add_child(_player_car)
 	_player_car.setup(car_id, true)
+	_player_car.set_track_builder(_huandao)
 	_player_car.reset_to_transform(start_xform)
 	_world.update_streaming(start_xform.origin)
 
 	_touch_controls = TouchControls.new()
 	add_child(_touch_controls)
 	_touch_controls.bind_car(_player_car)
-	_touch_controls.visibility_toggled.connect(_on_touch_visibility_toggled)
 	if not GameState.mobile_controls_changed.is_connected(_sync_touch_controls):
 		GameState.mobile_controls_changed.connect(_sync_touch_controls)
-	_set_mouse_filter_ignore_recursive(_bottom_right_panel)
-	if _touch_user_enabled:
-		_player_car.auto_accelerate = true
 	_sync_touch_controls()
 
 	_camera = ChaseCamera.new()
 	add_child(_camera)
-	_camera.far = 650.0 if (OS.has_feature("android") or OS.has_feature("ios")) else 900.0
+	_camera.far = 950.0 if (OS.has_feature("android") or OS.has_feature("ios")) else 1450.0
 	_camera.set_target(_player_car)
 
 	_pause_overlay = PauseOverlay.new()
@@ -169,16 +127,11 @@ func _ready() -> void:
 	add_child(_pause_overlay)
 	_pause_overlay.bind_touch_controls(_touch_controls)
 
-	_pause_btn.pressed.connect(_pause_overlay.open)
-	_home_btn.text = "回到起点 (H)"
-	_home_btn.pressed.connect(_teleport_home)
+	_hud.pause_pressed.connect(_pause_overlay.open)
 
-	_car_label.text = str(meta.get("name", car_id))
 	AudioManager.play_music_mode("drive")
 	AudioManager.attach_player_car(_player_car, car_id)
-	_style_nitro_bar()
-	_refresh_status_label()
-	_update_hud()
+	_update_hud(1.0)
 	_scene_ready = true
 
 	await get_tree().process_frame
@@ -222,7 +175,6 @@ func _build_full_map_overlay() -> void:
 	hdr.add_child(close_btn)
 	vb.add_child(hdr)
 
-	# Quick sprint track waypoint buttons
 	var wp_row := HBoxContainer.new()
 	wp_row.add_theme_constant_override("separation", 6)
 	for i in range(_huandao.waypoints.size()):
@@ -257,68 +209,19 @@ func _exit_tree() -> void:
 		GameState.mobile_controls_changed.disconnect(_sync_touch_controls)
 
 
-func _set_mouse_filter_ignore_recursive(node: Node) -> void:
-	if node is Control:
-		(node as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
-	for child in node.get_children():
-		_set_mouse_filter_ignore_recursive(child)
-
-
-func _toggle_control_mode() -> void:
-	AudioManager.play_ui_click()
-	GameState.toggle_mobile_control_mode()
-	_sync_touch_controls()
-
-
 func _toggle_touch_controls() -> void:
 	_touch_user_enabled = not _touch_user_enabled
 	if _player_car != null:
 		_player_car.auto_accelerate = _touch_user_enabled
 	_sync_touch_controls()
-	_refresh_status_label()
 
 
 func _sync_touch_controls() -> void:
-	var show_touch := _touch_user_enabled and (_full_map_panel == null or not _full_map_panel.visible)
+	var show_touch := (
+		_touch_user_enabled and (_full_map_panel == null or not _full_map_panel.visible)
+	)
 	if _touch_controls != null:
 		_touch_controls.set_touch_visible(show_touch)
-	if _touch_toggle_btn != null:
-		_touch_toggle_btn.text = "触控: %s (V)" % ("开" if _touch_user_enabled else "关")
-	if _control_mode_btn != null:
-		_control_mode_btn.text = "操控: %s" % GameState.get_mobile_control_mode_label()
-		_control_mode_btn.visible = _touch_user_enabled
-	_apply_hud_touch_layout(show_touch)
-
-
-func _on_touch_visibility_toggled(shown: bool) -> void:
-	_apply_hud_touch_layout(shown)
-
-
-func _apply_hud_touch_layout(touch_on: bool) -> void:
-	if _bottom_left_panel != null:
-		_bottom_left_panel.visible = not touch_on
-	if _bottom_right_panel == null:
-		return
-	if touch_on:
-		_bottom_right_panel.grow_vertical = Control.GROW_DIRECTION_END
-		_bottom_right_panel.anchor_left = 0.5
-		_bottom_right_panel.anchor_right = 0.5
-		_bottom_right_panel.anchor_top = 0.0
-		_bottom_right_panel.anchor_bottom = 0.0
-		_bottom_right_panel.offset_left = -132.0
-		_bottom_right_panel.offset_right = 132.0
-		_bottom_right_panel.offset_top = 48.0
-		_bottom_right_panel.offset_bottom = 178.0
-	else:
-		_bottom_right_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
-		_bottom_right_panel.anchor_left = 1.0
-		_bottom_right_panel.anchor_right = 1.0
-		_bottom_right_panel.anchor_top = 1.0
-		_bottom_right_panel.anchor_bottom = 1.0
-		_bottom_right_panel.offset_left = -304.0
-		_bottom_right_panel.offset_right = -24.0
-		_bottom_right_panel.offset_top = -148.0
-		_bottom_right_panel.offset_bottom = -20.0
 
 
 func _jump_to_track_waypoint(wp_idx: int) -> void:
@@ -360,21 +263,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			_pause_overlay.toggle()
 	elif event.is_action_pressed("drive_camera"):
 		_camera.cycle_view()
-		_refresh_status_label()
 	elif event.is_action_pressed("drive_auto_accel") and _player_car != null:
 		_player_car.auto_accelerate = not _player_car.auto_accelerate
-		_refresh_status_label()
 	elif event.is_action_pressed("drive_home") or event.is_action_pressed("drive_reset"):
 		_teleport_home()
-
-
-func _refresh_status_label() -> void:
-	var auto_txt := "开" if (_player_car != null and _player_car.auto_accelerate) else "关"
-	_cam_label.text = "视角: %s (C) · 自动油门: %s (T)" % [_camera.get_view_name(), auto_txt]
-	if _player_car != null and _player_car.auto_accelerate:
-		_hint_label.text = "A/D 转向 · S 刹车 · Space 甩尾 · Shift 氮气 · V 触控 · M 地图 · H 回起点"
-	else:
-		_hint_label.text = "WASD 驾驶 · Space 甩尾 · Shift 氮气 · T 自动油门 · V 触控 · M 地图 · H 回起点"
 
 
 func _process(delta: float) -> void:
@@ -397,90 +289,34 @@ func _teleport_home() -> void:
 
 
 func _update_hud(delta: float = 0.08) -> void:
-	if _player_car == null:
+	if _player_car == null or _hud == null:
 		return
-	_hud_text_accum += delta
-	if _hud_text_accum >= 0.08:
-		_hud_text_accum = 0.0
+	_hud_area_accum += delta
+	if _hud_area_accum >= 0.12:
+		_hud_area_accum = 0.0
 		var sec := _huandao.get_section_info(_player_car.global_position, _track_wp_hint)
 		if sec.has("sample_idx"):
 			_track_wp_hint = int(sec["sample_idx"])
-		var fps := Engine.get_frames_per_second()
-		var zone_txt := ""
-		var stats_txt := ""
 		if bool(sec.get("on_track", false)):
-			zone_txt = str(sec.get("label", "环岛干道"))
-			stats_txt = "主赛道 %.0f%% · %.2f/%.2f km · 区块 %d/%d · %d FPS" % [
-				float(sec.get("progress_pct", 0.0)),
-				float(sec.get("s_m", 0.0)) / 1000.0,
-				_huandao.total_length_m / 1000.0,
-				_world.loaded_chunks.size(),
-				_world.chunk_index.size(),
-				fps,
-			]
+			_last_hud_zone = str(sec.get("label", "环岛干道"))
 		else:
-			zone_txt = _world.get_zone_name(_player_car.global_position)
-			stats_txt = "%s · %d FPS" % [_world.get_debug_stats(), fps]
-		if zone_txt != _last_hud_zone:
-			_last_hud_zone = zone_txt
-			_zone_label.text = zone_txt
-		if stats_txt != _last_hud_stats:
-			_last_hud_stats = stats_txt
-			_stats_label.text = stats_txt
+			_last_hud_zone = _world.get_zone_name(_player_car.global_position)
 
-	var gear_txt := _player_car.get_gear_label()
-	if gear_txt != _last_hud_gear:
-		_last_hud_gear = gear_txt
-		_gear_label.text = gear_txt
-	var kmh_i := int(round(_player_car.displayed_kmh))
-	if kmh_i != _last_hud_kmh:
-		_last_hud_kmh = kmh_i
-		_speed_label.text = "%d" % kmh_i
-	_rpm_bar.value = _player_car.rpm_ratio * 100.0
-	_update_rpm_color(_player_car.rpm_ratio)
-	_nitro_bar.value = _player_car.nitro_amount * 100.0
+	_hud.update_telemetry(
+		_player_car.displayed_kmh, _player_car.nitro_amount, _player_car.is_boosting, _last_hud_zone
+	)
 
 	var mk: Array[Dictionary] = [
 		{
 			"pos": Vector2(_player_car.global_position.x, _player_car.global_position.z),
-			"color": _player_car.get_accent_color(),
+			"color": Color(1.0, 0.84, 0.22, 1.0),
 			"heading": _player_car.rotation.y,
 			"size": 5.5,
 		}
 	]
-	_minimap.set_markers(mk)
+	_hud.minimap.set_markers(mk)
 	if _full_map_panel != null and _full_map_panel.visible:
 		_full_map.set_markers(mk)
-
-
-func _style_nitro_bar() -> void:
-	var bg := StyleBoxFlat.new()
-	bg.bg_color = Color(1.0, 1.0, 1.0, 0.14)
-	bg.set_corner_radius_all(5)
-	var fg := StyleBoxFlat.new()
-	fg.bg_color = Color(0.24, 0.78, 1.0, 1.0)
-	fg.set_corner_radius_all(5)
-	_nitro_bar.add_theme_stylebox_override("background", bg)
-	_nitro_bar.add_theme_stylebox_override("fill", fg)
-
-	var rbg := StyleBoxFlat.new()
-	rbg.bg_color = Color(1.0, 1.0, 1.0, 0.12)
-	rbg.set_corner_radius_all(3)
-	_rpm_bar.add_theme_stylebox_override("background", rbg)
-	_update_rpm_color(0.0)
-
-
-func _update_rpm_color(ratio: float) -> void:
-	if _rpm_fill_boxes.is_empty():
-		for col in [Color(0.45, 0.86, 0.56, 1.0), Color(0.98, 0.70, 0.22, 1.0), Color(1.0, 0.25, 0.18, 1.0)]:
-			var sb := StyleBoxFlat.new()
-			sb.bg_color = col
-			sb.set_corner_radius_all(3)
-			_rpm_fill_boxes.append(sb)
-	var bucket := 2 if ratio > 0.88 else (1 if ratio > 0.65 else 0)
-	if bucket != _rpm_bucket:
-		_rpm_bucket = bucket
-		_rpm_bar.add_theme_stylebox_override("fill", _rpm_fill_boxes[bucket])
 
 
 func _setup_environment() -> void:

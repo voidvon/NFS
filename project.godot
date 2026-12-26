@@ -10,7 +10,7 @@ config_version=5
 
 [application]
 
-config/name="极速狂飙 · 3D 街道竞速"
+config/name="鹭岛飞车 · 3D 街道竞速"
 run/main_scene="res://scenes/home.tscn"
 run/max_fps=0
 config/features=PackedStringArray("4.8", "Mobile")
@@ -29,6 +29,11 @@ window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 window/handheld/orientation=4
 window/vsync/vsync_mode.mobile=0
+
+[gui]
+
+theme/custom="res://resources/showcase_theme.tres"
+theme/custom_font="res://resources/racing_font.tres"
 
 [input_devices]
 

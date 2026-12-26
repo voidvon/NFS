@@ -46,7 +46,8 @@ var _island_poly: PackedVector2Array = PackedVector2Array()
 var _major_roads: Array = []
 var _track_builder: HuandaoTrackBuilder
 var _scatter: XiamenScatterManager
-var _underpass_ramps: Array[Dictionary] = [] # {a: Vector2, b: Vector2}
+var _sky_atmo: XiamenSkyAtmosphere
+var _underpass_ramps: Array[Dictionary] = []  # {a: Vector2, b: Vector2}
 var _skipped_buildings_count: int = 0
 
 # Real-world 1:2 DEM heightmap (bilinear lookup for grounding buildings, roads, trees, landmarks)
@@ -74,12 +75,29 @@ func get_scatter_manager() -> XiamenScatterManager:
 	return _scatter
 
 
+func get_sky_atmosphere() -> XiamenSkyAtmosphere:
+	return _sky_atmo
+
+
 func preload_scatter_assets_async(progress_cb: Callable = Callable()) -> void:
 	if _scatter == null:
 		_scatter = XiamenScatterManager.new()
 		_scatter.name = "XiamenScatterManager"
 		add_child(_scatter)
-	await _scatter.preload_assets_async(progress_cb)
+	if _sky_atmo == null:
+		_sky_atmo = XiamenSkyAtmosphere.new()
+		_sky_atmo.name = "XiamenSkyAtmosphere"
+		add_child(_sky_atmo)
+	await _scatter.preload_assets_async(
+		func(p: float) -> void:
+			if progress_cb.is_valid():
+				progress_cb.call(p * 0.78)
+	)
+	await _sky_atmo.preload_assets_async(
+		func(p: float) -> void:
+			if progress_cb.is_valid():
+				progress_cb.call(0.78 + p * 0.22)
+	)
 
 
 func build_world() -> void:
@@ -119,6 +137,12 @@ func build_world() -> void:
 		add_child(_scatter)
 	_scatter.initialize(self, _track_builder, "medium")
 	_scatter.build_priority_regions(start_pos)
+
+	if _sky_atmo == null:
+		_sky_atmo = XiamenSkyAtmosphere.new()
+		_sky_atmo.name = "XiamenSkyAtmosphere"
+		add_child(_sky_atmo)
+	_sky_atmo.build_atmosphere()
 
 
 func update_streaming(player_pos: Vector3) -> void:
@@ -196,8 +220,16 @@ func get_teleport_transform(landmark_idx: int) -> Transform3D:
 func sample_terrain_y(x: float, z: float) -> float:
 	if _hm_w < 2 or _hm_h < 2 or _hm_data.is_empty():
 		return ISLAND_TOP_Y
-	var fx := clampf((x - _hm_min_x) / maxf(_hm_max_x - _hm_min_x, 1.0) * float(_hm_w - 1), 0.0, float(_hm_w) - 1.001)
-	var fz := clampf((z - _hm_min_z) / maxf(_hm_max_z - _hm_min_z, 1.0) * float(_hm_h - 1), 0.0, float(_hm_h) - 1.001)
+	var fx := clampf(
+		(x - _hm_min_x) / maxf(_hm_max_x - _hm_min_x, 1.0) * float(_hm_w - 1),
+		0.0,
+		float(_hm_w) - 1.001
+	)
+	var fz := clampf(
+		(z - _hm_min_z) / maxf(_hm_max_z - _hm_min_z, 1.0) * float(_hm_h - 1),
+		0.0,
+		float(_hm_h) - 1.001
+	)
 	var ix := int(fx)
 	var iz := int(fz)
 	var tx := fx - float(ix)
@@ -377,19 +409,43 @@ func _make_tiled_mat(
 
 func _init_materials() -> void:
 	_materials["grass_island"] = _make_tiled_mat(
-		"ground_grass_coastal.png", Color(0.95, 1.0, 0.92), 0.94, 0.0, Vector3(0.035, 0.035, 0.035), true, true
+		"ground_grass_coastal.png",
+		Color(0.95, 1.0, 0.92),
+		0.94,
+		0.0,
+		Vector3(0.035, 0.035, 0.035),
+		true,
+		true
 	)
 	_materials["grass_hill"] = _make_tiled_mat(
-		"ground_grass_hill.png", Color(0.90, 0.98, 0.84), 0.95, 0.0, Vector3(0.02, 0.02, 0.02), true, true
+		"ground_grass_hill.png",
+		Color(0.90, 0.98, 0.84),
+		0.95,
+		0.0,
+		Vector3(0.02, 0.02, 0.02),
+		true,
+		true
 	)
 	_materials["grass_park"] = _make_tiled_mat(
-		"ground_grass_park.png", Color(0.94, 1.0, 0.88), 0.92, 0.0, Vector3(0.04, 0.04, 0.04), true, true
+		"ground_grass_park.png",
+		Color(0.94, 1.0, 0.88),
+		0.92,
+		0.0,
+		Vector3(0.04, 0.04, 0.04),
+		true,
+		true
 	)
 	_materials["sand"] = _make_tiled_mat(
 		"ground_sand.png", Color(1.0, 0.96, 0.88), 0.92, 0.0, Vector3(0.04, 0.04, 0.04), true, true
 	)
 	_materials["bridge"] = _make_tiled_mat(
-		"bridge_concrete.png", Color(0.96, 0.96, 0.95), 0.82, 0.04, Vector3(0.08, 0.08, 0.08), true, true
+		"bridge_concrete.png",
+		Color(0.96, 0.96, 0.95),
+		0.82,
+		0.04,
+		Vector3(0.08, 0.08, 0.08),
+		true,
+		true
 	)
 	_materials["lake"] = StandardMaterial3D.new()
 	var lake_mat: StandardMaterial3D = _materials["lake"]
@@ -400,10 +456,28 @@ func _init_materials() -> void:
 	_bldg_shader = load("res://shaders/xiamen_building.gdshader") as Shader
 
 	_materials["twin_tower"] = _make_bldg_mat(
-		"facade_modern_06.png", "facade_modern_06_mk.png", Color(0.88, 0.96, 1.0), 0.36, 0.11, 0.25, 0.78, false, 0.35, Vector2(0.11, 0.11)
+		"facade_modern_06.png",
+		"facade_modern_06_mk.png",
+		Color(0.88, 0.96, 1.0),
+		0.36,
+		0.11,
+		0.25,
+		0.78,
+		false,
+		0.35,
+		Vector2(0.11, 0.11)
 	)
 	_materials["twin_podium"] = _make_bldg_mat(
-		"facade_stone_light.png", "", Color(0.94, 0.95, 0.96), 0.62, 0.62, 0.08, 0.08, true, 0.65, Vector2(0.10, 0.10)
+		"facade_stone_light.png",
+		"",
+		Color(0.94, 0.95, 0.96),
+		0.62,
+		0.62,
+		0.08,
+		0.08,
+		true,
+		0.65,
+		Vector2(0.10, 0.10)
 	)
 	_materials["white_steel"] = StandardMaterial3D.new()
 	var ws: StandardMaterial3D = _materials["white_steel"]
@@ -424,25 +498,70 @@ func _init_materials() -> void:
 	fr.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 	_materials["fort_stone"] = _make_tiled_mat(
-		"facade_brick_stone.png", Color(0.93, 0.90, 0.84), 0.88, 0.04, Vector3(0.08, 0.08, 0.08), true, true
+		"facade_brick_stone.png",
+		Color(0.93, 0.90, 0.84),
+		0.88,
+		0.04,
+		Vector3(0.08, 0.08, 0.08),
+		true,
+		true
 	)
 	_materials["heritage_brick_lm"] = _make_bldg_mat(
-		"wall_brick_heritage.png", "", Color(0.96, 0.90, 0.86), 0.86, 0.86, 0.02, 0.02, true, 0.5, Vector2(0.18, 0.18)
+		"wall_brick_heritage.png",
+		"",
+		Color(0.96, 0.90, 0.86),
+		0.86,
+		0.86,
+		0.02,
+		0.02,
+		true,
+		0.5,
+		Vector2(0.18, 0.18)
 	)
 	_materials["terracotta_lm"] = _make_bldg_mat(
-		"roof_terracotta_tiles.png", "", Color(1.0, 0.94, 0.90), 0.76, 0.76, 0.03, 0.03, true, 0.4, Vector2(0.22, 0.22)
+		"roof_terracotta_tiles.png",
+		"",
+		Color(1.0, 0.94, 0.90),
+		0.76,
+		0.76,
+		0.03,
+		0.03,
+		true,
+		0.4,
+		Vector2(0.22, 0.22)
 	)
 	_materials["airport_canopy"] = _make_tiled_mat(
-		"concrete_panel.png", Color(0.92, 0.95, 0.97), 0.52, 0.26, Vector3(0.05, 0.05, 0.05), true, true
+		"concrete_panel.png",
+		Color(0.92, 0.95, 0.97),
+		0.52,
+		0.26,
+		Vector3(0.05, 0.05, 0.05),
+		true,
+		true
 	)
 	_materials["airport_glass"] = _make_bldg_mat(
-		"facade_modern_04.png", "facade_modern_04_mk.png", Color(0.86, 0.94, 1.0), 0.42, 0.12, 0.22, 0.74, false, 0.3, Vector2(0.09, 0.09)
+		"facade_modern_04.png",
+		"facade_modern_04_mk.png",
+		Color(0.86, 0.94, 1.0),
+		0.42,
+		0.12,
+		0.22,
+		0.74,
+		false,
+		0.3,
+		Vector2(0.09, 0.09)
 	)
 
 	# Shared road materials (Asphalt 8 tileables, matte specular to avoid grazing-angle shimmer)
-	_road_mats["express"] = _make_tiled_mat("road_asphalt_express.png", Color(0.92, 0.94, 0.98), 0.88, 0.02)
-	_road_mats["coastal"] = _make_tiled_mat("road_asphalt_coastal.png", Color(0.95, 0.96, 0.98), 0.90, 0.02)
-	_road_mats["basic"] = _make_tiled_mat("road_asphalt_basic.png", Color(0.94, 0.94, 0.96), 0.91, 0.02)
+	_road_mats["express"] = _make_tiled_mat(
+		"road_asphalt_express.png", Color(0.92, 0.94, 0.98), 0.88, 0.02
+	)
+	_road_mats["coastal"] = _make_tiled_mat(
+		"road_asphalt_coastal.png", Color(0.95, 0.96, 0.98), 0.90, 0.02
+	)
+	_road_mats["basic"] = _make_tiled_mat(
+		"road_asphalt_basic.png", Color(0.94, 0.94, 0.96), 0.91, 0.02
+	)
 	_road_mats["runway"] = _make_tiled_mat("road_concrete.png", Color(0.84, 0.86, 0.88), 0.88, 0.02)
 	for rm_var in _road_mats.values():
 		var rm := rm_var as StandardMaterial3D
@@ -450,23 +569,87 @@ func _init_materials() -> void:
 			rm.metallic_specular = 0.28
 
 	# Upgraded building facade & structural materials using WebGL 2 xiamen_building.gdshader + _mk gloss masks
-	_bldg_mats["modern_light"] = _make_bldg_mat("facade_modern_01.png", "facade_modern_01_mk.png", Color(0.98, 0.97, 0.95), 0.74, 0.15, 0.05, 0.56)
-	_bldg_mats["modern_glass"] = _make_bldg_mat("facade_modern_02.png", "facade_modern_02_mk.png", Color(0.92, 0.96, 1.0), 0.58, 0.12, 0.14, 0.70)
-	_bldg_mats["modern_03"] = _make_bldg_mat("facade_modern_03.png", "", Color(0.96, 0.97, 1.0), 0.38, 0.38, 0.32, 0.32)
-	_bldg_mats["modern_04"] = _make_bldg_mat("facade_modern_04.png", "facade_modern_04_mk.png", Color(0.94, 0.97, 1.0), 0.62, 0.13, 0.12, 0.68)
-	_bldg_mats["modern_05"] = _make_bldg_mat("facade_modern_05.png", "facade_modern_05_mk.png", Color(0.98, 0.97, 0.95), 0.66, 0.14, 0.08, 0.60)
-	_bldg_mats["modern_06"] = _make_bldg_mat("facade_modern_06.png", "facade_modern_06_mk.png", Color(0.92, 0.97, 1.0), 0.50, 0.12, 0.18, 0.74)
-	_bldg_mats["glass_teal"] = _make_bldg_mat("facade_glass_teal.png", "", Color(0.95, 0.98, 0.98), 0.24, 0.24, 0.54, 0.54, true)
+	_bldg_mats["modern_light"] = _make_bldg_mat(
+		"facade_modern_01.png",
+		"facade_modern_01_mk.png",
+		Color(0.98, 0.97, 0.95),
+		0.74,
+		0.15,
+		0.05,
+		0.56
+	)
+	_bldg_mats["modern_glass"] = _make_bldg_mat(
+		"facade_modern_02.png",
+		"facade_modern_02_mk.png",
+		Color(0.92, 0.96, 1.0),
+		0.58,
+		0.12,
+		0.14,
+		0.70
+	)
+	_bldg_mats["modern_03"] = _make_bldg_mat(
+		"facade_modern_03.png", "", Color(0.96, 0.97, 1.0), 0.38, 0.38, 0.32, 0.32
+	)
+	_bldg_mats["modern_04"] = _make_bldg_mat(
+		"facade_modern_04.png",
+		"facade_modern_04_mk.png",
+		Color(0.94, 0.97, 1.0),
+		0.62,
+		0.13,
+		0.12,
+		0.68
+	)
+	_bldg_mats["modern_05"] = _make_bldg_mat(
+		"facade_modern_05.png",
+		"facade_modern_05_mk.png",
+		Color(0.98, 0.97, 0.95),
+		0.66,
+		0.14,
+		0.08,
+		0.60
+	)
+	_bldg_mats["modern_06"] = _make_bldg_mat(
+		"facade_modern_06.png",
+		"facade_modern_06_mk.png",
+		Color(0.92, 0.97, 1.0),
+		0.50,
+		0.12,
+		0.18,
+		0.74
+	)
+	_bldg_mats["glass_teal"] = _make_bldg_mat(
+		"facade_glass_teal.png", "", Color(0.95, 0.98, 0.98), 0.24, 0.24, 0.54, 0.54, true
+	)
 	# XMU / Baicheng red-brick buildings: windowed facade tinted warm terracotta + heritage brick ground accents!
-	_bldg_mats["brick_warm"] = _make_bldg_mat("facade_modern_01.png", "facade_modern_01_mk.png", Color(1.06, 0.78, 0.66), 0.80, 0.16, 0.03, 0.48)
-	_bldg_mats["heritage_brick"] = _make_bldg_mat("wall_brick_heritage.png", "", Color(0.98, 0.94, 0.90), 0.86, 0.86, 0.02, 0.02, true)
-	_bldg_mats["coastal_stucco"] = _make_bldg_mat("facade_wall_coastal.png", "", Color(1.0, 0.97, 0.92), 0.82, 0.82, 0.03, 0.03)
-	_bldg_mats["concrete_port"] = _make_bldg_mat("concrete_port.png", "", Color(0.92, 0.93, 0.92), 0.86, 0.86, 0.06, 0.06)
-	_bldg_mats["hangar"] = _make_bldg_mat("airport_hangar_wall.png", "", Color(0.94, 0.95, 0.92), 0.64, 0.64, 0.28, 0.28)
+	_bldg_mats["brick_warm"] = _make_bldg_mat(
+		"facade_modern_01.png",
+		"facade_modern_01_mk.png",
+		Color(1.06, 0.78, 0.66),
+		0.80,
+		0.16,
+		0.03,
+		0.48
+	)
+	_bldg_mats["heritage_brick"] = _make_bldg_mat(
+		"wall_brick_heritage.png", "", Color(0.98, 0.94, 0.90), 0.86, 0.86, 0.02, 0.02, true
+	)
+	_bldg_mats["coastal_stucco"] = _make_bldg_mat(
+		"facade_wall_coastal.png", "", Color(1.0, 0.97, 0.92), 0.82, 0.82, 0.03, 0.03
+	)
+	_bldg_mats["concrete_port"] = _make_bldg_mat(
+		"concrete_port.png", "", Color(0.92, 0.93, 0.92), 0.86, 0.86, 0.06, 0.06
+	)
+	_bldg_mats["hangar"] = _make_bldg_mat(
+		"airport_hangar_wall.png", "", Color(0.94, 0.95, 0.92), 0.64, 0.64, 0.28, 0.28
+	)
 	# Unified structural bucket (foundation, stone podium, parapet, concrete flat roof, rooftop penthouses)
-	_bldg_mats["bldg_struct"] = _make_bldg_mat("facade_stone_light.png", "", Color(0.96, 0.96, 0.95), 0.78, 0.78, 0.05, 0.05, true)
+	_bldg_mats["bldg_struct"] = _make_bldg_mat(
+		"facade_stone_light.png", "", Color(0.96, 0.96, 0.95), 0.78, 0.78, 0.05, 0.05, true
+	)
 	# Minnan terracotta tile pitched roofs (only emitted in chunks with brick_warm / coastal_stucco roofs)
-	_bldg_mats["bldg_roof_tile"] = _make_bldg_mat("roof_terracotta_tiles.png", "", Color(1.0, 0.94, 0.90), 0.76, 0.76, 0.03, 0.03, true)
+	_bldg_mats["bldg_roof_tile"] = _make_bldg_mat(
+		"roof_terracotta_tiles.png", "", Color(1.0, 0.94, 0.90), 0.76, 0.76, 0.03, 0.03, true
+	)
 
 
 func _build_ocean() -> void:
@@ -553,8 +736,12 @@ func _build_carved_ocean_mesh(mask_tex: Texture2D) -> ArrayMesh:
 		var b := Vector3(x1, 0.0, z0)
 		var c := Vector3(x1, 0.0, z1)
 		var d := Vector3(x0, 0.0, z1)
-		verts.append(a); verts.append(b); verts.append(c)
-		verts.append(a); verts.append(c); verts.append(d)
+		verts.append(a)
+		verts.append(b)
+		verts.append(c)
+		verts.append(a)
+		verts.append(c)
+		verts.append(d)
 		for _k in range(6):
 			norms.append(up)
 
@@ -737,8 +924,12 @@ func _load_terrain_tiles(tmat: Material) -> Array[ArrayMesh]:
 		var co := i * 4
 		var c := Color8(col_b[co], col_b[co + 1], col_b[co + 2], col_b[co + 3])
 		cols[i] = c
-		var gx := clampi(int((vx - _hm_min_x) / span_x * float(SURF_GRID_W - 1)), 0, SURF_GRID_W - 1)
-		var gz := clampi(int((vz - _hm_min_z) / span_z * float(SURF_GRID_H - 1)), 0, SURF_GRID_H - 1)
+		var gx := clampi(
+			int((vx - _hm_min_x) / span_x * float(SURF_GRID_W - 1)), 0, SURF_GRID_W - 1
+		)
+		var gz := clampi(
+			int((vz - _hm_min_z) / span_z * float(SURF_GRID_H - 1)), 0, SURF_GRID_H - 1
+		)
 		var gi := gz * SURF_GRID_W + gx
 		g_sum_r[gi] += c.r
 		g_sum_g[gi] += c.g
@@ -751,7 +942,9 @@ func _load_terrain_tiles(tmat: Material) -> Array[ArrayMesh]:
 		var cnt := g_cnt[gi]
 		if cnt > 0:
 			var inv := 1.0 / float(cnt)
-			_surf_grid[gi] = Color(g_sum_r[gi] * inv, g_sum_g[gi] * inv, g_sum_b[gi] * inv, g_sum_a[gi] * inv)
+			_surf_grid[gi] = Color(
+				g_sum_r[gi] * inv, g_sum_g[gi] * inv, g_sum_b[gi] * inv, g_sum_a[gi] * inv
+			)
 		else:
 			_surf_grid[gi] = Color(1.0, 0.0, 0.0, 0.0)
 
@@ -836,7 +1029,9 @@ func _build_land_features() -> void:
 		var pts := _to_vec2_array((item_var as Dictionary).get("pts", []))
 		if pts.size() >= 3:
 			_lake_polys_cache.append(pts)
-	_add_merged_flat_polys("LakesOverview", lake_polys, LAKE_Y + 0.06, 0.002, 0.02, _materials["lake"])
+	_add_merged_flat_polys(
+		"LakesOverview", lake_polys, LAKE_Y + 0.06, 0.002, 0.02, _materials["lake"]
+	)
 
 
 ## Returns the terrain ground material matching xiamen_terrain.gdshader + shallow water check.
@@ -850,8 +1045,16 @@ func sample_surface_type(world_pos: Vector3, floor_normal_y: float = 1.0) -> Str
 				return "shallow_water"
 	if _surf_grid.is_empty():
 		return "coastal_grass"
-	var gx := clampi(int((world_pos.x - _hm_min_x) / maxf(_hm_max_x - _hm_min_x, 1.0) * float(SURF_GRID_W - 1)), 0, SURF_GRID_W - 1)
-	var gz := clampi(int((world_pos.z - _hm_min_z) / maxf(_hm_max_z - _hm_min_z, 1.0) * float(SURF_GRID_H - 1)), 0, SURF_GRID_H - 1)
+	var gx := clampi(
+		int((world_pos.x - _hm_min_x) / maxf(_hm_max_x - _hm_min_x, 1.0) * float(SURF_GRID_W - 1)),
+		0,
+		SURF_GRID_W - 1
+	)
+	var gz := clampi(
+		int((world_pos.z - _hm_min_z) / maxf(_hm_max_z - _hm_min_z, 1.0) * float(SURF_GRID_H - 1)),
+		0,
+		SURF_GRID_H - 1
+	)
 	var c: Color = _surf_grid[gz * SURF_GRID_W + gx]
 	var w_sum := maxf(c.r + c.g + c.b + c.a, 0.001)
 	var w_g := c.g / w_sum
@@ -917,24 +1120,36 @@ func _cache_underpass_ramps() -> void:
 		if str(t.get("tunnel_kind", "")) != "underpass":
 			continue
 		var ri0 := clampi(int(t.get("ramp_start_idx", t["start_idx"])), 0, samples.size() - 2)
-		var ci0 := clampi(int(t.get("covered_start_idx", t["start_idx"])), ri0 + 1, samples.size() - 2)
+		var ci0 := clampi(
+			int(t.get("covered_start_idx", t["start_idx"])), ri0 + 1, samples.size() - 2
+		)
 		var ci1 := clampi(int(t.get("covered_end_idx", t["end_idx"])), ci0 + 1, samples.size() - 1)
 		var ri1 := clampi(int(t.get("ramp_end_idx", t["end_idx"])), ci1 + 1, samples.size() - 1)
 		for span in [[ri0, ci0], [ci1, ri1]]:
 			for i in range(int(span[0]), int(span[1])):
 				var sa: Dictionary = samples[i]
 				var sb: Dictionary = samples[i + 1]
-				_underpass_ramps.append({
-					"a": Vector2(float(sa["x"]), float(sa["z"])),
-					"b": Vector2(float(sb["x"]), float(sb["z"])),
-				})
+				(
+					_underpass_ramps
+					. append(
+						{
+							"a": Vector2(float(sa["x"]), float(sa["z"])),
+							"b": Vector2(float(sb["x"]), float(sb["z"])),
+						}
+					)
+				)
 
 
-func _should_skip_building(pts: PackedVector2Array, cx: float, cz: float, height: float, style: String, district: String) -> bool:
-	# 1. Skip the 2 original 95m OSM boxes replaced by sculpted Shimao Twin Towers landmark.
-	if district == "siming_harbor" and height >= 85.0:
+func _should_skip_building(
+	pts: PackedVector2Array, cx: float, cz: float, height: float, style: String, district: String
+) -> bool:
+	# 1. Skip the 2 original 95m OSM tower boxes and overlapping Emall podium box replaced by sculpted Shimao Twin Towers.
+	if district == "siming_harbor":
 		var c := Vector2(cx, cz)
-		if c.distance_to(TWIN_TOWER_A) < 34.0 or c.distance_to(TWIN_TOWER_B) < 34.0:
+		if height >= 85.0 and (c.distance_to(TWIN_TOWER_A) < 34.0 or c.distance_to(TWIN_TOWER_B) < 34.0):
+			return true
+		var twin_mid := (TWIN_TOWER_A + TWIN_TOWER_B) * 0.5
+		if c.distance_to(twin_mid) < 34.0 and height <= 18.0:
 			return true
 	# 2. Skip hangars overlapping the upgraded Gaoqi Airport Terminal footprint.
 	if style == "hangar":
@@ -988,166 +1203,54 @@ func _build_iconic_landmarks() -> void:
 
 
 func _build_shimao_twin_towers(parent: Node3D) -> void:
-	# Shift twin towers slightly inland (-X/-Z from Yanwu Bridge) so the podium clears the start gantry cleanly
-	var mid := (TWIN_TOWER_A + TWIN_TOWER_B) * 0.5 + Vector2(9.0, -9.0)
-	var base_y := minf(sample_terrain_y(TWIN_TOWER_A.x, TWIN_TOWER_A.y), sample_terrain_y(TWIN_TOWER_B.x, TWIN_TOWER_B.y)) - 2.0
-	var axis_ab := (TWIN_TOWER_B - TWIN_TOWER_A)
-	var yaw := atan2(axis_ab.x, axis_ab.y) # +Z points from A -> B
-
-	var twin_base := Node3D.new()
-	twin_base.name = "ShimaoTwinTowers"
-	twin_base.position = Vector3(mid.x, base_y, mid.y)
-	twin_base.rotation.y = yaw
-
-	var half_sep := axis_ab.length() * 0.5
-	var tower_h := 152.0 # 1:2 scale of real ~300m Shimao Straits Towers
-
-	# Sculpted streamlined crescent-sail towers (broader profile matching real Shimao Straits Towers)
-	var glass_st := SurfaceTool.new()
-	glass_st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var rib_st := SurfaceTool.new()
-	rib_st.begin(Mesh.PRIMITIVE_TRIANGLES)
-
-	var rings := 12
-	var segs := 20
-	for side_v in [-1.0, 1.0]:
-		var side: float = float(side_v)
-		var cz_local := side * half_sep
-		var ring_pts: Array[Array] = []
-		for ri in range(rings + 1):
-			var t := float(ri) / float(rings)
-			var y := t * tower_h
-			# Iconic broad sail bulge peaking around 32% height, sweeping cleanly inward to razor apex
-			var swell := sin(clampf(t * 1.12, 0.0, 1.0) * PI * 0.85)
-			var w_x := lerpf(19.5, 9.5, pow(t, 1.45)) + swell * 10.5
-			var d_z := lerpf(14.5, 5.5, pow(t, 1.6)) + swell * 5.2
-			var lean_z := -side * (sin(t * PI) * 4.5 + pow(t, 2.0) * 6.0)
-			var pts_r: Array[Vector3] = []
-			for si in range(segs):
-				var ang := TAU * float(si) / float(segs)
-				var sx := cos(ang)
-				var sz := sin(ang)
-				var pinch := 1.0 - 0.24 * pow(absf(sx), 3.0)
-				var vx := sx * w_x
-				var vz := cz_local + lean_z + sz * d_z * pinch
-				var vy := y
-				if t > 0.76:
-					var cap_t := (t - 0.76) / 0.24
-					vy += cap_t * (-sz * side * 11.0 + (1.0 - absf(sx)) * 5.0)
-				pts_r.append(Vector3(vx, vy, vz))
-			ring_pts.append(pts_r)
-
-		for ri in range(rings):
-			var r0: Array = ring_pts[ri]
-			var r1: Array = ring_pts[ri + 1]
-			var v0 := float(ri) / float(rings) * 18.0
-			var v1 := float(ri + 1) / float(rings) * 18.0
-			var ao0 := clampf(lerpf(0.80, 1.0, float(ri) / 2.5), 0.80, 1.0)
-			var ao1 := clampf(lerpf(0.80, 1.0, float(ri + 1) / 2.5), 0.80, 1.0)
-			for si in range(segs):
-				var sn := (si + 1) % segs
-				var p00: Vector3 = r0[si]
-				var p10: Vector3 = r0[sn]
-				var p11: Vector3 = r1[sn]
-				var p01: Vector3 = r1[si]
-				var u0 := float(si) / float(segs) * 7.0
-				var u1 := float(si + 1) / float(segs) * 7.0
-				_push_quad_col_uv(glass_st, p00, p10, p11, p01, Vector2(u0, v0), Vector2(u1, v0), Vector2(u1, v1), Vector2(u0, v1), Color(0.92, 0.97, 1.0, ao0), Color(0.92, 0.97, 1.0, ao1))
-
-		# Clean outward-flared white aluminum spine ribs & solid sky-lobby bands (no dark gaps)
-		for edge_si in [0, segs / 2]:
-			for ri in range(rings):
-				var p0: Vector3 = (ring_pts[ri] as Array)[edge_si]
-				var p1: Vector3 = (ring_pts[ri + 1] as Array)[edge_si]
-				var out_dir := Vector3(1.0 if edge_si == 0 else -1.0, 0.0, 0.0)
-				_push_double_fin(rib_st, p0, p1, out_dir * 1.4, 0.55)
-		for band_ri in [4, 8, rings]:
-			var br: Array = ring_pts[band_ri]
-			var bc := Vector3.ZERO
-			for vp in br:
-				bc += (vp as Vector3)
-			bc /= float(segs)
-			for si in range(segs):
-				var sn := (si + 1) % segs
-				var bp0: Vector3 = br[si]
-				var bp1: Vector3 = br[sn]
-				var n0 := Vector3(bp0.x - bc.x, 0.0, bp0.z - bc.z).normalized()
-				var n1 := Vector3(bp1.x - bc.x, 0.0, bp1.z - bc.z).normalized()
-				var bh := 1.45 if band_ri < rings else 2.2
-				_push_quad_col_uv(rib_st, bp0 + n0 * 0.55, bp1 + n1 * 0.55, bp1 + n1 * 0.55 + Vector3(0, bh, 0), bp0 + n0 * 0.55 + Vector3(0, bh, 0), Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1), Color.WHITE, Color.WHITE)
-
-		# Roof cap inside top ring
-		var top_r: Array = ring_pts[rings]
-		var top_c := Vector3.ZERO
-		for vp in top_r:
-			top_c += (vp as Vector3)
-		top_c /= float(segs)
-		for si in range(segs):
-			var sn := (si + 1) % segs
-			rib_st.set_color(Color(0.88, 0.92, 0.96, 1.0))
-			rib_st.set_uv(Vector2(0, 0)); rib_st.add_vertex(top_r[si] as Vector3)
-			rib_st.set_uv(Vector2(1, 0)); rib_st.add_vertex(top_r[sn] as Vector3)
-			rib_st.set_uv(Vector2(0.5, 1)); rib_st.add_vertex(top_c)
-
-	glass_st.generate_normals()
-	var g_mesh := glass_st.commit()
-	g_mesh.surface_set_material(0, _materials["twin_tower"])
-	var g_mi := MeshInstance3D.new()
-	g_mi.mesh = g_mesh
-	twin_base.add_child(g_mi)
-
-	rib_st.generate_normals()
-	var r_mesh := rib_st.commit()
-	r_mesh.surface_set_material(0, _materials["white_steel"])
-	var r_mi := MeshInstance3D.new()
-	r_mi.mesh = r_mesh
-	twin_base.add_child(r_mi)
-
-	# Sleek coastal podium: glazed commercial lower facade + limestone upper terrace + overhanging white canopy
-	var pod_glass := MeshInstance3D.new()
-	var pgm := BoxMesh.new()
-	pgm.size = Vector3(28.0, 14.0, axis_ab.length() + 26.0)
-	pgm.material = _materials["airport_glass"]
-	pod_glass.mesh = pgm
-	pod_glass.position = Vector3(0.0, 2.5, 0.0)
-	twin_base.add_child(pod_glass)
-
-	var pod_band := MeshInstance3D.new()
-	var pbm := BoxMesh.new()
-	pbm.size = Vector3(31.0, 3.2, axis_ab.length() + 29.0)
-	pbm.material = _materials["twin_podium"]
-	pod_band.mesh = pbm
-	pod_band.position = Vector3(0.0, 10.6, 0.0)
-	twin_base.add_child(pod_band)
-
-	var pod_roof := MeshInstance3D.new()
-	var prm := BoxMesh.new()
-	prm.size = Vector3(33.5, 1.3, axis_ab.length() + 31.5)
-	prm.material = _materials["white_steel"]
-	pod_roof.mesh = prm
-	pod_roof.position = Vector3(0.0, 12.8, 0.0)
-	twin_base.add_child(pod_roof)
-
-	parent.add_child(twin_base)
+	var base_y := (
+		minf(
+			sample_terrain_y(TWIN_TOWER_A.x, TWIN_TOWER_A.y),
+			sample_terrain_y(TWIN_TOWER_B.x, TWIN_TOWER_B.y)
+		)
+		- 1.0
+	)
+	XiamenTwinTowersBuilder.build_landmark(
+		parent,
+		TWIN_TOWER_A,
+		TWIN_TOWER_B,
+		base_y,
+		_materials["twin_podium"],
+		_materials["airport_glass"],
+		_materials["white_steel"],
+		_materials["dark_iron"]
+	)
 
 
 func _push_double_fin(st: SurfaceTool, a: Vector3, b: Vector3, ext: Vector3, _thick: float) -> void:
 	var c := b + ext
 	var d := a + ext
 	st.set_color(Color.WHITE)
-	st.set_uv(Vector2(0, 0)); st.add_vertex(a)
-	st.set_uv(Vector2(1, 0)); st.add_vertex(b)
-	st.set_uv(Vector2(1, 1)); st.add_vertex(c)
-	st.set_uv(Vector2(0, 0)); st.add_vertex(a)
-	st.set_uv(Vector2(1, 1)); st.add_vertex(c)
-	st.set_uv(Vector2(0, 1)); st.add_vertex(d)
+	st.set_uv(Vector2(0, 0))
+	st.add_vertex(a)
+	st.set_uv(Vector2(1, 0))
+	st.add_vertex(b)
+	st.set_uv(Vector2(1, 1))
+	st.add_vertex(c)
+	st.set_uv(Vector2(0, 0))
+	st.add_vertex(a)
+	st.set_uv(Vector2(1, 1))
+	st.add_vertex(c)
+	st.set_uv(Vector2(0, 1))
+	st.add_vertex(d)
 	# Opposite face for thin aluminum fins
-	st.set_uv(Vector2(0, 0)); st.add_vertex(a)
-	st.set_uv(Vector2(1, 1)); st.add_vertex(c)
-	st.set_uv(Vector2(1, 0)); st.add_vertex(b)
-	st.set_uv(Vector2(0, 0)); st.add_vertex(a)
-	st.set_uv(Vector2(0, 1)); st.add_vertex(d)
-	st.set_uv(Vector2(1, 1)); st.add_vertex(c)
+	st.set_uv(Vector2(0, 0))
+	st.add_vertex(a)
+	st.set_uv(Vector2(1, 1))
+	st.add_vertex(c)
+	st.set_uv(Vector2(1, 0))
+	st.add_vertex(b)
+	st.set_uv(Vector2(0, 0))
+	st.add_vertex(a)
+	st.set_uv(Vector2(0, 1))
+	st.add_vertex(d)
+	st.set_uv(Vector2(1, 1))
+	st.add_vertex(c)
 
 
 func _build_hulishan_fort(parent: Node3D) -> void:
@@ -1307,7 +1410,9 @@ func _build_wuyuan_bay_arch(parent: Node3D) -> void:
 			_push_double_fin(st, p0, p1, Vector3(0.0, 3.2, side * 0.8), 1.4)
 			if i > 0 and i % 2 == 0:
 				# Vertical suspender cable down to bridge deck
-				_push_double_fin(st, Vector3(x0, deck_y + 0.5, side * 8.4), p0, Vector3(0.38, 0.0, 0.0), 0.2)
+				_push_double_fin(
+					st, Vector3(x0, deck_y + 0.5, side * 8.4), p0, Vector3(0.38, 0.0, 0.0), 0.2
+				)
 	st.generate_normals()
 	var am := st.commit()
 	am.surface_set_material(0, _materials["white_steel"])
@@ -1358,10 +1463,14 @@ func _build_gaoqi_terminal(parent: Node3D) -> void:
 		var e1 := 15.2 + sin(t1 * PI * 3.0) * 1.9 + pow(absf(t1 - 0.5) * 2.0, 2.2) * 3.8
 		var c0 := e0 + 3.4
 		var c1 := e1 + 3.4
-		_push_up_tri(st, Vector3(x0, e0, -d_half), Vector3(x1, e1, -d_half), Vector3(x1, c1, 0.0), 0.04)
+		_push_up_tri(
+			st, Vector3(x0, e0, -d_half), Vector3(x1, e1, -d_half), Vector3(x1, c1, 0.0), 0.04
+		)
 		_push_up_tri(st, Vector3(x0, e0, -d_half), Vector3(x1, c1, 0.0), Vector3(x0, c0, 0.0), 0.04)
 		_push_up_tri(st, Vector3(x0, c0, 0.0), Vector3(x1, c1, 0.0), Vector3(x1, e1, d_half), 0.04)
-		_push_up_tri(st, Vector3(x0, c0, 0.0), Vector3(x1, e1, d_half), Vector3(x0, e0, d_half), 0.04)
+		_push_up_tri(
+			st, Vector3(x0, c0, 0.0), Vector3(x1, e1, d_half), Vector3(x0, e0, d_half), 0.04
+		)
 	st.generate_normals()
 	var roof_mesh := st.commit()
 	roof_mesh.surface_set_material(0, _materials["airport_canopy"])
@@ -1439,7 +1548,11 @@ func _instantiate_chunk(key: Vector2i) -> void:
 	for r_var in roads:
 		var r: Dictionary = r_var
 		var rid := int(r.get("id", -1))
-		if excluded_way_ids.has(rid) or excluded_way_ids.has(int(rid / 10)) or excluded_way_ids.has(int(rid / 100)):
+		if (
+			excluded_way_ids.has(rid)
+			or excluded_way_ids.has(int(rid / 10))
+			or excluded_way_ids.has(int(rid / 100))
+		):
 			continue
 		var rclass := str(r.get("class", "secondary"))
 		var mat_key := _road_mat_key(rclass)
@@ -1477,12 +1590,30 @@ func _instantiate_chunk(key: Vector2i) -> void:
 					var ground_py := minf(sample_terrain_y(p2.x, p2.y), SEA_Y) - 1.5
 					var h_p := top_py - ground_py
 					if h_p > 1.2:
-						pier_xforms.append(Transform3D(Basis.from_scale(Vector3(1.0, h_p, 1.0)), Vector3(p2.x, ground_py + h_p * 0.5, p2.y)))
+						pier_xforms.append(
+							Transform3D(
+								Basis.from_scale(Vector3(1.0, h_p, 1.0)),
+								Vector3(p2.x, ground_py + h_p * 0.5, p2.y)
+							)
+						)
 		elif mat_key == "runway":
 			# Airport runways/taxiways/aprons must have concrete colliders (avoid terrain grass penalty).
 			_append_road_ribbon(runway_col_st, pts, ys, width, y_base, 0.08)
 			runway_tri_count += (pts.size() - 1) * 2
-		elif rclass in ["motorway", "trunk", "primary", "secondary", "tertiary", "motorway_link", "trunk_link", "primary_link", "secondary_link"]:
+		elif (
+			rclass
+			in [
+				"motorway",
+				"trunk",
+				"primary",
+				"secondary",
+				"tertiary",
+				"motorway_link",
+				"trunk_link",
+				"primary_link",
+				"secondary_link"
+			]
+		):
 			# Add collider on arterial, tertiary & link ramps so tires sit directly on visible asphalt.
 			_append_road_ribbon(road_col_st, pts, ys, width, y_base, 0.05)
 			road_tri_count += (pts.size() - 1) * 2
@@ -1659,17 +1790,17 @@ func _pick_building_facade_key(style: String, height: float, seed_h: int) -> Str
 func _facade_uv_meters(mat_key: String) -> Vector2:
 	match mat_key:
 		"modern_light", "brick_warm":
-			return Vector2(9.2, 6.8) # 2 window rows -> 3.4m/floor
+			return Vector2(9.2, 6.8)  # 2 window rows -> 3.4m/floor
 		"modern_03":
-			return Vector2(10.0, 7.0) # 2 window rows
+			return Vector2(10.0, 7.0)  # 2 window rows
 		"modern_04":
-			return Vector2(9.6, 13.0) # 4 window rows
+			return Vector2(9.6, 13.0)  # 4 window rows
 		"modern_05":
-			return Vector2(9.6, 12.8) # 4 window rows
+			return Vector2(9.6, 12.8)  # 4 window rows
 		"modern_06":
 			return Vector2(9.2, 6.8)
 		"glass_teal":
-			return Vector2(10.0, 10.2) # 3 window rows
+			return Vector2(10.0, 10.2)  # 3 window rows
 		"heritage_brick":
 			return Vector2(5.5, 4.8)
 		"coastal_stucco":
@@ -1723,7 +1854,7 @@ func _append_building_detailed(
 
 	var foot_y := base_y - 4.0
 	var top_y := base_y + height
-	var has_podium := (height >= 9.5 and style != "hangar")
+	var has_podium := height >= 9.5 and style != "hangar"
 	var pod_h := (clampf(height * 0.22, 3.0, 4.4) if height < 34.0 else 5.6) if has_podium else 0.0
 	var shaft_y0 := base_y + pod_h
 
@@ -1750,13 +1881,39 @@ func _append_building_detailed(
 		var seg_len := a.distance_to(b)
 		if seg_len < 0.4:
 			continue
-		_push_wall_quad_col(struct_st, Vector3(a.x, foot_y, a.y), Vector3(b.x, foot_y, b.y), Vector3(b.x, base_y, b.y), Vector3(a.x, base_y, a.y), seg_len / 7.5, 4.0 / 6.0, foot_col_bot, foot_col_top)
+		_push_wall_quad_col(
+			struct_st,
+			Vector3(a.x, foot_y, a.y),
+			Vector3(b.x, foot_y, b.y),
+			Vector3(b.x, base_y, b.y),
+			Vector3(a.x, base_y, a.y),
+			seg_len / 7.5,
+			4.0 / 6.0,
+			foot_col_bot,
+			foot_col_top
+		)
 		struct_tris += 2
 
 	# 2. Ground-floor stone/slate podium + subtle projecting belt band
 	if has_podium:
-		var pod_bot := _srgb_lin(0.86, 0.80, 0.72, 0.78) if style == "brick_warm" else (_srgb_lin(0.40, 0.44, 0.48, 0.78) if style == "modern_glass" else _srgb_lin(0.84, 0.82, 0.78, 0.78))
-		var pod_top := _srgb_lin(0.95, 0.90, 0.82, 0.98) if style == "brick_warm" else (_srgb_lin(0.54, 0.58, 0.63, 0.96) if style == "modern_glass" else _srgb_lin(0.92, 0.90, 0.87, 0.96))
+		var pod_bot := (
+			_srgb_lin(0.86, 0.80, 0.72, 0.78)
+			if style == "brick_warm"
+			else (
+				_srgb_lin(0.40, 0.44, 0.48, 0.78)
+				if style == "modern_glass"
+				else _srgb_lin(0.84, 0.82, 0.78, 0.78)
+			)
+		)
+		var pod_top := (
+			_srgb_lin(0.95, 0.90, 0.82, 0.98)
+			if style == "brick_warm"
+			else (
+				_srgb_lin(0.54, 0.58, 0.63, 0.96)
+				if style == "modern_glass"
+				else _srgb_lin(0.92, 0.90, 0.87, 0.96)
+			)
+		)
 		var pod_out := 0.28 if (area >= 120.0 and n <= 12) else 0.0
 		var p_pts := _inset_polygon_safe(cw_pts, -pod_out, area) if pod_out > 0.0 else cw_pts
 		for i in range(n):
@@ -1765,15 +1922,41 @@ func _append_building_detailed(
 			var seg_len := a.distance_to(b)
 			if seg_len < 0.4:
 				continue
-			_push_wall_quad_col(struct_st, Vector3(a.x, base_y, a.y), Vector3(b.x, base_y, b.y), Vector3(b.x, shaft_y0, b.y), Vector3(a.x, shaft_y0, a.y), seg_len / 3.8, pod_h / 3.0, pod_bot, pod_top)
+			_push_wall_quad_col(
+				struct_st,
+				Vector3(a.x, base_y, a.y),
+				Vector3(b.x, base_y, b.y),
+				Vector3(b.x, shaft_y0, b.y),
+				Vector3(a.x, shaft_y0, a.y),
+				seg_len / 3.8,
+				pod_h / 3.0,
+				pod_bot,
+				pod_top
+			)
 			struct_tris += 2
 		if pod_out > 0.0:
 			var ledge_col := _srgb_lin(0.92, 0.91, 0.89, 1.0)
 			for i in range(n):
-				var oa := p_pts[i]; var ob := p_pts[(i + 1) % n]
-				var ia := cw_pts[i]; var ib := cw_pts[(i + 1) % n]
-				_push_up_tri_col(struct_st, Vector3(oa.x, shaft_y0, oa.y), Vector3(ob.x, shaft_y0, ob.y), Vector3(ib.x, shaft_y0, ib.y), 0.14, ledge_col)
-				_push_up_tri_col(struct_st, Vector3(oa.x, shaft_y0, oa.y), Vector3(ib.x, shaft_y0, ib.y), Vector3(ia.x, shaft_y0, ia.y), 0.14, ledge_col)
+				var oa := p_pts[i]
+				var ob := p_pts[(i + 1) % n]
+				var ia := cw_pts[i]
+				var ib := cw_pts[(i + 1) % n]
+				_push_up_tri_col(
+					struct_st,
+					Vector3(oa.x, shaft_y0, oa.y),
+					Vector3(ob.x, shaft_y0, ob.y),
+					Vector3(ib.x, shaft_y0, ib.y),
+					0.14,
+					ledge_col
+				)
+				_push_up_tri_col(
+					struct_st,
+					Vector3(oa.x, shaft_y0, oa.y),
+					Vector3(ib.x, shaft_y0, ib.y),
+					Vector3(ia.x, shaft_y0, ia.y),
+					0.14,
+					ledge_col
+				)
 				struct_tris += 2
 
 	# 3. Main windowed/curtain-wall shaft with linear hue/value tint + baked vertical AO
@@ -1790,17 +1973,35 @@ func _append_building_detailed(
 			continue
 		var u_rep := maxf(0.5, seg_len / uv_m.x)
 		var v_rep := maxf(0.5, shaft_h / uv_m.y)
-		_push_wall_quad_col(wall_st, Vector3(a.x, shaft_y0, a.y), Vector3(b.x, shaft_y0, b.y), Vector3(b.x, top_y, b.y), Vector3(a.x, top_y, a.y), u_rep, v_rep, col_bot, col_top)
+		_push_wall_quad_col(
+			wall_st,
+			Vector3(a.x, shaft_y0, a.y),
+			Vector3(b.x, shaft_y0, b.y),
+			Vector3(b.x, top_y, b.y),
+			Vector3(a.x, top_y, a.y),
+			u_rep,
+			v_rep,
+			col_bot,
+			col_top
+		)
 
 	# 4. Roof assembly: Minnan terracotta pitched hip roof (brick_warm/coastal) OR parapet + concrete roof + penthouses
-	var use_tile_pitched := (style == "brick_warm" and area >= 24.0 and area <= 1100.0) or (style == "coastal_stucco" and area >= 30.0 and area <= 420.0 and (seed_h % 2 == 0))
+	var use_tile_pitched := (
+		(style == "brick_warm" and area >= 24.0 and area <= 1100.0)
+		or (style == "coastal_stucco" and area >= 30.0 and area <= 420.0 and (seed_h % 2 == 0))
+	)
 	var convex_ok := use_tile_pitched and n <= 12 and _is_fan_valid_cw(cw_pts, centroid)
 
 	if convex_ok:
 		var eave_pts := _inset_polygon_safe(cw_pts, -0.45, area)
 		var ridge_h := clampf(min_side * 0.22, 1.35, 3.3)
 		var apex := Vector3(centroid.x, top_y + ridge_h, centroid.y)
-		var tile_col := _srgb_lin(lerpf(0.92, 1.06, float(seed_h % 100) / 100.0), lerpf(0.84, 0.96, float((seed_h >> 4) % 100) / 100.0), 0.88, 1.0)
+		var tile_col := _srgb_lin(
+			lerpf(0.92, 1.06, float(seed_h % 100) / 100.0),
+			lerpf(0.84, 0.96, float((seed_h >> 4) % 100) / 100.0),
+			0.88,
+			1.0
+		)
 		var eave_col := Color(tile_col.r, tile_col.g, tile_col.b, 0.84)
 		for i in range(n):
 			var p0 := eave_pts[i]
@@ -1809,24 +2010,70 @@ func _append_building_detailed(
 			var u0 := 0.0
 			var u1 := maxf(1.0, seg_len * 0.34)
 			var um := u1 * 0.5
-			var v_top := maxf(1.0, Vector2(centroid.x - (p0.x + p1.x) * 0.5, centroid.y - (p0.y + p1.y) * 0.5).length() * 0.36)
-			_push_up_tri_uv_col(roof_tile_st, Vector3(p0.x, top_y - 0.1, p0.y), Vector3(p1.x, top_y - 0.1, p1.y), apex, Vector2(u0, 0.0), Vector2(u1, 0.0), Vector2(um, v_top), eave_col, eave_col, tile_col)
+			var v_top := maxf(
+				1.0,
+				(
+					(
+						Vector2(centroid.x - (p0.x + p1.x) * 0.5, centroid.y - (p0.y + p1.y) * 0.5)
+						. length()
+					)
+					* 0.36
+				)
+			)
+			_push_up_tri_uv_col(
+				roof_tile_st,
+				Vector3(p0.x, top_y - 0.1, p0.y),
+				Vector3(p1.x, top_y - 0.1, p1.y),
+				apex,
+				Vector2(u0, 0.0),
+				Vector2(u1, 0.0),
+				Vector2(um, v_top),
+				eave_col,
+				eave_col,
+				tile_col
+			)
 			tile_tris += 1
 		# White fascia eave underside
 		var trim_col := _srgb_lin(0.90, 0.87, 0.82, 0.92)
 		for i in range(n):
-			var p0 := eave_pts[i]; var p1 := eave_pts[(i + 1) % n]
-			_push_wall_quad_col(struct_st, Vector3(p0.x, top_y - 0.42, p0.y), Vector3(p1.x, top_y - 0.42, p1.y), Vector3(p1.x, top_y - 0.08, p1.y), Vector3(p0.x, top_y - 0.08, p0.y), 1.0, 0.25, trim_col, trim_col)
+			var p0 := eave_pts[i]
+			var p1 := eave_pts[(i + 1) % n]
+			_push_wall_quad_col(
+				struct_st,
+				Vector3(p0.x, top_y - 0.42, p0.y),
+				Vector3(p1.x, top_y - 0.42, p1.y),
+				Vector3(p1.x, top_y - 0.08, p1.y),
+				Vector3(p0.x, top_y - 0.08, p0.y),
+				1.0,
+				0.25,
+				trim_col,
+				trim_col
+			)
 			struct_tris += 2
 	else:
 		# Flat recessed architectural roof + miter-inset parapet + rooftop equipment / setback crown
-		var para_h := 0.0 if style == "hangar" else (clampf(0.55 + height * 0.012, 0.60, 1.05) if height >= 6.5 else 0.0)
-		var inner_pts := _inset_polygon_safe(cw_pts, 0.45, area) if (para_h > 0.0 and area >= 40.0) else PackedVector2Array()
+		var para_h := (
+			0.0
+			if style == "hangar"
+			else (clampf(0.55 + height * 0.012, 0.60, 1.05) if height >= 6.5 else 0.0)
+		)
+		var inner_pts := (
+			_inset_polygon_safe(cw_pts, 0.45, area)
+			if (para_h > 0.0 and area >= 40.0)
+			else PackedVector2Array()
+		)
 		var roof_col := (
-			_srgb_lin(0.76, 0.39, 0.31, 0.96) if style == "brick_warm"
-			else (_srgb_lin(0.38, 0.41, 0.45, 0.98) if height >= 24.0
-			else (_srgb_lin(0.54, 0.58, 0.62, 0.98) if (style == "concrete_port" or style == "hangar")
-			else _srgb_lin(0.64, 0.64, 0.62, 0.98)))
+			_srgb_lin(0.76, 0.39, 0.31, 0.96)
+			if style == "brick_warm"
+			else (
+				_srgb_lin(0.38, 0.41, 0.45, 0.98)
+				if height >= 24.0
+				else (
+					_srgb_lin(0.54, 0.58, 0.62, 0.98)
+					if (style == "concrete_port" or style == "hangar")
+					else _srgb_lin(0.64, 0.64, 0.62, 0.98)
+				)
+			)
 		)
 		var roof_st := roof_tile_st if style == "brick_warm" else struct_st
 		var roof_uv := 0.24 if style == "brick_warm" else 0.09
@@ -1836,7 +2083,14 @@ func _append_building_detailed(
 			var p0 := cw_pts[tris[t]]
 			var p1 := cw_pts[tris[t + 1]]
 			var p2 := cw_pts[tris[t + 2]]
-			_push_up_tri_col(roof_st, Vector3(p0.x, roof_y, p0.y), Vector3(p1.x, roof_y, p1.y), Vector3(p2.x, roof_y, p2.y), roof_uv, Color.WHITE if style == "brick_warm" else roof_col)
+			_push_up_tri_col(
+				roof_st,
+				Vector3(p0.x, roof_y, p0.y),
+				Vector3(p1.x, roof_y, p1.y),
+				Vector3(p2.x, roof_y, p2.y),
+				roof_uv,
+				Color.WHITE if style == "brick_warm" else roof_col
+			)
 			if style == "brick_warm":
 				tile_tris += 1
 			else:
@@ -1846,18 +2100,54 @@ func _append_building_detailed(
 			var p_out_col := _srgb_lin(0.86, 0.85, 0.84, 0.96)
 			var p_cap_col := _srgb_lin(0.92, 0.92, 0.93, 1.0)
 			for i in range(n):
-				var oa := cw_pts[i]; var ob := cw_pts[(i + 1) % n]
+				var oa := cw_pts[i]
+				var ob := cw_pts[(i + 1) % n]
 				var seg_len := oa.distance_to(ob)
 				if seg_len < 0.4:
 					continue
-				_push_wall_quad_col(struct_st, Vector3(oa.x, top_y, oa.y), Vector3(ob.x, top_y, ob.y), Vector3(ob.x, top_y + para_h, ob.y), Vector3(oa.x, top_y + para_h, oa.y), seg_len / 6.0, 0.35, p_out_col, p_cap_col)
+				_push_wall_quad_col(
+					struct_st,
+					Vector3(oa.x, top_y, oa.y),
+					Vector3(ob.x, top_y, ob.y),
+					Vector3(ob.x, top_y + para_h, ob.y),
+					Vector3(oa.x, top_y + para_h, oa.y),
+					seg_len / 6.0,
+					0.35,
+					p_out_col,
+					p_cap_col
+				)
 				struct_tris += 2
 				if inner_pts.size() == n:
-					var ia := inner_pts[i]; var ib := inner_pts[(i + 1) % n]
-					_push_up_tri_col(struct_st, Vector3(oa.x, top_y + para_h, oa.y), Vector3(ob.x, top_y + para_h, ob.y), Vector3(ib.x, top_y + para_h, ib.y), 0.16, p_cap_col)
-					_push_up_tri_col(struct_st, Vector3(oa.x, top_y + para_h, oa.y), Vector3(ib.x, top_y + para_h, ib.y), Vector3(ia.x, top_y + para_h, ia.y), 0.16, p_cap_col)
+					var ia := inner_pts[i]
+					var ib := inner_pts[(i + 1) % n]
+					_push_up_tri_col(
+						struct_st,
+						Vector3(oa.x, top_y + para_h, oa.y),
+						Vector3(ob.x, top_y + para_h, ob.y),
+						Vector3(ib.x, top_y + para_h, ib.y),
+						0.16,
+						p_cap_col
+					)
+					_push_up_tri_col(
+						struct_st,
+						Vector3(oa.x, top_y + para_h, oa.y),
+						Vector3(ib.x, top_y + para_h, ib.y),
+						Vector3(ia.x, top_y + para_h, ia.y),
+						0.16,
+						p_cap_col
+					)
 					# Inner parapet return face
-					_push_wall_quad_col(struct_st, Vector3(ib.x, top_y, ib.y), Vector3(ia.x, top_y, ia.y), Vector3(ia.x, top_y + para_h, ia.y), Vector3(ib.x, top_y + para_h, ib.y), seg_len / 6.0, 0.35, p_out_col, p_cap_col)
+					_push_wall_quad_col(
+						struct_st,
+						Vector3(ib.x, top_y, ib.y),
+						Vector3(ia.x, top_y, ia.y),
+						Vector3(ia.x, top_y + para_h, ia.y),
+						Vector3(ib.x, top_y + para_h, ib.y),
+						seg_len / 6.0,
+						0.35,
+						p_out_col,
+						p_cap_col
+					)
 					struct_tris += 4
 
 		# Rooftop penthouse / HVAC box / setback crown for larger buildings
@@ -1880,34 +2170,82 @@ func _append_building_detailed(
 					break
 			if inside_ok:
 				var ph_h := clampf(2.4 + (height - 10.0) * 0.08, 2.2, 6.2)
-				var ph_c := _srgb_lin(0.60, 0.63, 0.67, 0.94) if height < 34.0 else _srgb_lin(0.46, 0.52, 0.58, 0.96)
+				var ph_c := (
+					_srgb_lin(0.60, 0.63, 0.67, 0.94)
+					if height < 34.0
+					else _srgb_lin(0.46, 0.52, 0.58, 0.96)
+				)
 				var ph_top := _srgb_lin(0.76, 0.78, 0.80, 1.0)
 				var ph_pts := _ensure_cw_xz(PackedVector2Array(corners))
 				for i in range(4):
-					var a := ph_pts[i]; var b := ph_pts[(i + 1) % 4]
-					_push_wall_quad_col(struct_st, Vector3(a.x, top_y, a.y), Vector3(b.x, top_y, b.y), Vector3(b.x, top_y + ph_h, b.y), Vector3(a.x, top_y + ph_h, a.y), 1.5, 1.0, ph_c, ph_top)
+					var a := ph_pts[i]
+					var b := ph_pts[(i + 1) % 4]
+					_push_wall_quad_col(
+						struct_st,
+						Vector3(a.x, top_y, a.y),
+						Vector3(b.x, top_y, b.y),
+						Vector3(b.x, top_y + ph_h, b.y),
+						Vector3(a.x, top_y + ph_h, a.y),
+						1.5,
+						1.0,
+						ph_c,
+						ph_top
+					)
 					struct_tris += 2
-				_push_up_tri_col(struct_st, Vector3(ph_pts[0].x, top_y + ph_h, ph_pts[0].y), Vector3(ph_pts[1].x, top_y + ph_h, ph_pts[1].y), Vector3(ph_pts[2].x, top_y + ph_h, ph_pts[2].y), 0.12, ph_top)
-				_push_up_tri_col(struct_st, Vector3(ph_pts[0].x, top_y + ph_h, ph_pts[0].y), Vector3(ph_pts[2].x, top_y + ph_h, ph_pts[2].y), Vector3(ph_pts[3].x, top_y + ph_h, ph_pts[3].y), 0.12, ph_top)
+				_push_up_tri_col(
+					struct_st,
+					Vector3(ph_pts[0].x, top_y + ph_h, ph_pts[0].y),
+					Vector3(ph_pts[1].x, top_y + ph_h, ph_pts[1].y),
+					Vector3(ph_pts[2].x, top_y + ph_h, ph_pts[2].y),
+					0.12,
+					ph_top
+				)
+				_push_up_tri_col(
+					struct_st,
+					Vector3(ph_pts[0].x, top_y + ph_h, ph_pts[0].y),
+					Vector3(ph_pts[2].x, top_y + ph_h, ph_pts[2].y),
+					Vector3(ph_pts[3].x, top_y + ph_h, ph_pts[3].y),
+					0.12,
+					ph_top
+				)
 				struct_tris += 2
 				# Tall skyline spire/beacon frame for >=65m towers
 				if height >= 65.0:
 					var sp_r := 0.7
 					var sp_h := 11.5
-					var s_pts := _ensure_cw_xz(PackedVector2Array([
-						centroid + Vector2(-sp_r, -sp_r), centroid + Vector2(sp_r, -sp_r),
-						centroid + Vector2(sp_r, sp_r), centroid + Vector2(-sp_r, sp_r),
-					]))
+					var s_pts := _ensure_cw_xz(
+						PackedVector2Array(
+							[
+								centroid + Vector2(-sp_r, -sp_r),
+								centroid + Vector2(sp_r, -sp_r),
+								centroid + Vector2(sp_r, sp_r),
+								centroid + Vector2(-sp_r, sp_r),
+							]
+						)
+					)
 					var s_col := _srgb_lin(0.92, 0.94, 0.96, 1.0)
 					for i in range(4):
-						var a := s_pts[i]; var b := s_pts[(i + 1) % 4]
-						_push_wall_quad_col(struct_st, Vector3(a.x, top_y + ph_h, a.y), Vector3(b.x, top_y + ph_h, b.y), Vector3(b.x, top_y + ph_h + sp_h, b.y), Vector3(a.x, top_y + ph_h + sp_h, a.y), 0.5, 2.0, s_col, s_col)
+						var a := s_pts[i]
+						var b := s_pts[(i + 1) % 4]
+						_push_wall_quad_col(
+							struct_st,
+							Vector3(a.x, top_y + ph_h, a.y),
+							Vector3(b.x, top_y + ph_h, b.y),
+							Vector3(b.x, top_y + ph_h + sp_h, b.y),
+							Vector3(a.x, top_y + ph_h + sp_h, a.y),
+							0.5,
+							2.0,
+							s_col,
+							s_col
+						)
 						struct_tris += 2
 
 	return Vector2i(struct_tris, tile_tris)
 
 
-func _inset_polygon_safe(cw_pts: PackedVector2Array, inset_m: float, orig_area: float) -> PackedVector2Array:
+func _inset_polygon_safe(
+	cw_pts: PackedVector2Array, inset_m: float, orig_area: float
+) -> PackedVector2Array:
 	var n := cw_pts.size()
 	var out := PackedVector2Array()
 	out.resize(n)
@@ -1931,7 +2269,8 @@ func _inset_polygon_safe(cw_pts: PackedVector2Array, inset_m: float, orig_area: 
 	if inset_m > 0.0:
 		var a2 := 0.0
 		for i in range(n):
-			var p1 := out[i]; var p2 := out[(i + 1) % n]
+			var p1 := out[i]
+			var p2 := out[(i + 1) % n]
 			a2 += p1.x * p2.y - p2.x * p1.y
 		if absf(a2) * 0.5 < orig_area * 0.35 or a2 > 0.0:
 			return PackedVector2Array()
@@ -1950,56 +2289,121 @@ func _is_fan_valid_cw(cw_pts: PackedVector2Array, center: Vector2) -> bool:
 	return true
 
 
-func _push_up_tri_col(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, uv_scale: float, col: Color) -> void:
+func _push_up_tri_col(
+	st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, uv_scale: float, col: Color
+) -> void:
 	_push_up_tri_uv_col(
-		st, a, b, c,
+		st,
+		a,
+		b,
+		c,
 		Vector2(a.x * uv_scale, a.z * uv_scale),
 		Vector2(b.x * uv_scale, b.z * uv_scale),
 		Vector2(c.x * uv_scale, c.z * uv_scale),
-		col, col, col
+		col,
+		col,
+		col
 	)
 
 
 func _push_up_tri_uv_col(
-	st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3,
-	ua: Vector2, ub: Vector2, uc: Vector2,
-	ca: Color, cb: Color, cc: Color
+	st: SurfaceTool,
+	a: Vector3,
+	b: Vector3,
+	c: Vector3,
+	ua: Vector2,
+	ub: Vector2,
+	uc: Vector2,
+	ca: Color,
+	cb: Color,
+	cc: Color
 ) -> void:
 	var n := (c - a).cross(b - a)
 	if n.y >= 0.0:
-		st.set_color(ca); st.set_uv(ua); st.add_vertex(a)
-		st.set_color(cb); st.set_uv(ub); st.add_vertex(b)
-		st.set_color(cc); st.set_uv(uc); st.add_vertex(c)
+		st.set_color(ca)
+		st.set_uv(ua)
+		st.add_vertex(a)
+		st.set_color(cb)
+		st.set_uv(ub)
+		st.add_vertex(b)
+		st.set_color(cc)
+		st.set_uv(uc)
+		st.add_vertex(c)
 	else:
-		st.set_color(ca); st.set_uv(ua); st.add_vertex(a)
-		st.set_color(cc); st.set_uv(uc); st.add_vertex(c)
-		st.set_color(cb); st.set_uv(ub); st.add_vertex(b)
+		st.set_color(ca)
+		st.set_uv(ua)
+		st.add_vertex(a)
+		st.set_color(cc)
+		st.set_uv(uc)
+		st.add_vertex(c)
+		st.set_color(cb)
+		st.set_uv(ub)
+		st.add_vertex(b)
 
 
 func _push_wall_quad_col(
-	st: SurfaceTool, v0: Vector3, v1: Vector3, v2: Vector3, v3: Vector3,
-	u_rep: float, v_rep: float, col_bot: Color, col_top: Color
+	st: SurfaceTool,
+	v0: Vector3,
+	v1: Vector3,
+	v2: Vector3,
+	v3: Vector3,
+	u_rep: float,
+	v_rep: float,
+	col_bot: Color,
+	col_top: Color
 ) -> void:
-	st.set_color(col_bot); st.set_uv(Vector2(0.0, v_rep)); st.add_vertex(v0)
-	st.set_color(col_top); st.set_uv(Vector2(u_rep, 0.0)); st.add_vertex(v2)
-	st.set_color(col_bot); st.set_uv(Vector2(u_rep, v_rep)); st.add_vertex(v1)
-	st.set_color(col_bot); st.set_uv(Vector2(0.0, v_rep)); st.add_vertex(v0)
-	st.set_color(col_top); st.set_uv(Vector2(0.0, 0.0)); st.add_vertex(v3)
-	st.set_color(col_top); st.set_uv(Vector2(u_rep, 0.0)); st.add_vertex(v2)
+	st.set_color(col_bot)
+	st.set_uv(Vector2(0.0, v_rep))
+	st.add_vertex(v0)
+	st.set_color(col_top)
+	st.set_uv(Vector2(u_rep, 0.0))
+	st.add_vertex(v2)
+	st.set_color(col_bot)
+	st.set_uv(Vector2(u_rep, v_rep))
+	st.add_vertex(v1)
+	st.set_color(col_bot)
+	st.set_uv(Vector2(0.0, v_rep))
+	st.add_vertex(v0)
+	st.set_color(col_top)
+	st.set_uv(Vector2(0.0, 0.0))
+	st.add_vertex(v3)
+	st.set_color(col_top)
+	st.set_uv(Vector2(u_rep, 0.0))
+	st.add_vertex(v2)
 
 
 func _push_quad_col_uv(
-	st: SurfaceTool, p00: Vector3, p10: Vector3, p11: Vector3, p01: Vector3,
-	u00: Vector2, u10: Vector2, u11: Vector2, u01: Vector2,
-	col_bot: Color, col_top: Color
+	st: SurfaceTool,
+	p00: Vector3,
+	p10: Vector3,
+	p11: Vector3,
+	p01: Vector3,
+	u00: Vector2,
+	u10: Vector2,
+	u11: Vector2,
+	u01: Vector2,
+	col_bot: Color,
+	col_top: Color
 ) -> void:
 	# Outward-facing CW winding for counter-clockwise (ang increasing) loft rings around +Y
-	st.set_color(col_bot); st.set_uv(u00); st.add_vertex(p00)
-	st.set_color(col_bot); st.set_uv(u10); st.add_vertex(p10)
-	st.set_color(col_top); st.set_uv(u11); st.add_vertex(p11)
-	st.set_color(col_bot); st.set_uv(u00); st.add_vertex(p00)
-	st.set_color(col_top); st.set_uv(u11); st.add_vertex(p11)
-	st.set_color(col_top); st.set_uv(u01); st.add_vertex(p01)
+	st.set_color(col_bot)
+	st.set_uv(u00)
+	st.add_vertex(p00)
+	st.set_color(col_bot)
+	st.set_uv(u10)
+	st.add_vertex(p10)
+	st.set_color(col_top)
+	st.set_uv(u11)
+	st.add_vertex(p11)
+	st.set_color(col_bot)
+	st.set_uv(u00)
+	st.add_vertex(p00)
+	st.set_color(col_top)
+	st.set_uv(u11)
+	st.add_vertex(p11)
+	st.set_color(col_top)
+	st.set_uv(u01)
+	st.add_vertex(p01)
 
 
 func _road_mat_key(rclass: String) -> String:
@@ -2116,7 +2520,9 @@ func _to_float_array(raw_ys: Array, pts: PackedVector2Array, _y_off: float) -> P
 	return out
 
 
-func _append_building(st: SurfaceTool, pts: PackedVector2Array, base_y: float, height: float) -> void:
+func _append_building(
+	st: SurfaceTool, pts: PackedVector2Array, base_y: float, height: float
+) -> void:
 	var cw_pts := _ensure_cw_xz(pts)
 	var n := cw_pts.size()
 	var uv_w := 14.0
@@ -2168,7 +2574,9 @@ func _ensure_cw_xz(pts: PackedVector2Array) -> PackedVector2Array:
 	return pts
 
 
-func _triangulate_poly_mesh(pts: PackedVector2Array, y: float, uv_scale: float, mat: Material) -> ArrayMesh:
+func _triangulate_poly_mesh(
+	pts: PackedVector2Array, y: float, uv_scale: float, mat: Material
+) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var tris := Geometry2D.triangulate_polygon(pts)
@@ -2176,7 +2584,9 @@ func _triangulate_poly_mesh(pts: PackedVector2Array, y: float, uv_scale: float, 
 		var p0 := pts[tris[t]]
 		var p1 := pts[tris[t + 1]]
 		var p2 := pts[tris[t + 2]]
-		_push_up_tri(st, Vector3(p0.x, y, p0.y), Vector3(p1.x, y, p1.y), Vector3(p2.x, y, p2.y), uv_scale)
+		_push_up_tri(
+			st, Vector3(p0.x, y, p0.y), Vector3(p1.x, y, p1.y), Vector3(p2.x, y, p2.y), uv_scale
+		)
 	st.generate_normals()
 	var m := st.commit()
 	m.surface_set_material(0, mat)
@@ -2201,35 +2611,55 @@ func _push_up_tri_uv(
 	# Godot front-face winding is clockwise; ensure +Y upward normal.
 	var n := (c - a).cross(b - a)
 	if n.y >= 0.0:
-		st.set_uv(ua); st.add_vertex(a)
-		st.set_uv(ub); st.add_vertex(b)
-		st.set_uv(uc); st.add_vertex(c)
+		st.set_uv(ua)
+		st.add_vertex(a)
+		st.set_uv(ub)
+		st.add_vertex(b)
+		st.set_uv(uc)
+		st.add_vertex(c)
 	else:
-		st.set_uv(ua); st.add_vertex(a)
-		st.set_uv(uc); st.add_vertex(c)
-		st.set_uv(ub); st.add_vertex(b)
+		st.set_uv(ua)
+		st.add_vertex(a)
+		st.set_uv(uc)
+		st.add_vertex(c)
+		st.set_uv(ub)
+		st.add_vertex(b)
 
 
-func _push_quad_outward(st: SurfaceTool, v0: Vector3, v1: Vector3, v2: Vector3, v3: Vector3) -> void:
+func _push_quad_outward(
+	st: SurfaceTool, v0: Vector3, v1: Vector3, v2: Vector3, v3: Vector3
+) -> void:
 	# For _ensure_cw_xz (area < 0), (v0, v2, v1) is clockwise front-face pointing outward in Godot.
-	st.set_uv(Vector2(0, 0)); st.add_vertex(v0)
-	st.set_uv(Vector2(1, 1)); st.add_vertex(v2)
-	st.set_uv(Vector2(1, 0)); st.add_vertex(v1)
-	st.set_uv(Vector2(0, 0)); st.add_vertex(v0)
-	st.set_uv(Vector2(0, 1)); st.add_vertex(v3)
-	st.set_uv(Vector2(1, 1)); st.add_vertex(v2)
+	st.set_uv(Vector2(0, 0))
+	st.add_vertex(v0)
+	st.set_uv(Vector2(1, 1))
+	st.add_vertex(v2)
+	st.set_uv(Vector2(1, 0))
+	st.add_vertex(v1)
+	st.set_uv(Vector2(0, 0))
+	st.add_vertex(v0)
+	st.set_uv(Vector2(0, 1))
+	st.add_vertex(v3)
+	st.set_uv(Vector2(1, 1))
+	st.add_vertex(v2)
 
 
 func _push_wall_quad(
 	st: SurfaceTool, v0: Vector3, v1: Vector3, v2: Vector3, v3: Vector3, u_rep: float, v_rep: float
 ) -> void:
 	# For _ensure_cw_xz (area < 0), (v0, v2, v1) is clockwise front-face pointing outward in Godot.
-	st.set_uv(Vector2(0.0, v_rep)); st.add_vertex(v0)
-	st.set_uv(Vector2(u_rep, 0.0)); st.add_vertex(v2)
-	st.set_uv(Vector2(u_rep, v_rep)); st.add_vertex(v1)
-	st.set_uv(Vector2(0.0, v_rep)); st.add_vertex(v0)
-	st.set_uv(Vector2(0.0, 0.0)); st.add_vertex(v3)
-	st.set_uv(Vector2(u_rep, 0.0)); st.add_vertex(v2)
+	st.set_uv(Vector2(0.0, v_rep))
+	st.add_vertex(v0)
+	st.set_uv(Vector2(u_rep, 0.0))
+	st.add_vertex(v2)
+	st.set_uv(Vector2(u_rep, v_rep))
+	st.add_vertex(v1)
+	st.set_uv(Vector2(0.0, v_rep))
+	st.add_vertex(v0)
+	st.set_uv(Vector2(0.0, 0.0))
+	st.add_vertex(v3)
+	st.set_uv(Vector2(u_rep, 0.0))
+	st.add_vertex(v2)
 
 
 func _to_vec2_array(raw_pts: Array) -> PackedVector2Array:

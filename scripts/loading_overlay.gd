@@ -201,16 +201,16 @@ func _build_ui() -> void:
 	var pill_sb := StyleBoxFlat.new()
 	pill_sb.bg_color = Color(0.96, 0.45, 0.14, 0.94)
 	pill_sb.set_corner_radius_all(4)
-	pill_sb.content_margin_left = 12.0
-	pill_sb.content_margin_right = 12.0
+	pill_sb.content_margin_left = 14.0
+	pill_sb.content_margin_right = 18.0
 	pill_sb.content_margin_top = 4.0
 	pill_sb.content_margin_bottom = 4.0
 	pill.add_theme_stylebox_override("panel", pill_sb)
 	brand_row.add_child(pill)
 
 	var logo_lbl := Label.new()
-	logo_lbl.text = "极速狂飙"
-	logo_lbl.add_theme_font_size_override("font_size", 14)
+	logo_lbl.text = "鹭岛飞车"
+	logo_lbl.add_theme_font_size_override("font_size", 18)
 	logo_lbl.add_theme_color_override("font_color", Color.WHITE)
 	pill.add_child(logo_lbl)
 

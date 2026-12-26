@@ -2,6 +2,7 @@ extends Node3D
 
 const NUM_AI: int = 3
 const COUNTDOWN_SECONDS: float = 3.2
+const TIME_TRIAL_LIMIT_SECONDS: float = 180.0
 
 var _world: XiamenWorldManager
 var _huandao: HuandaoTrackBuilder
@@ -9,11 +10,11 @@ var _player_car: ArcadeCar
 var _camera: ChaseCamera
 var _pause_overlay: PauseOverlay
 var _touch_controls: TouchControls
-var _touch_user_enabled: bool = true
-var _touch_toggle_btn: Button
-var _control_mode_btn: Button
+var _touch_user_enabled: bool = false
 var _racers: Array[Dictionary] = []
 
+var _is_time_trial: bool = false
+var _time_trial_remaining: float = TIME_TRIAL_LIMIT_SECONDS
 var _countdown_timer: float = COUNTDOWN_SECONDS
 var _last_countdown_digit: int = -1
 var _race_started: bool = false
@@ -26,31 +27,12 @@ var _race_length_m: float = 1.0
 var _finish_counter: int = 0
 var _physics_delta: float = 0.0167
 var _scene_ready: bool = false
-var _rpm_fill_boxes: Array[StyleBoxFlat] = []
-var _rpm_bucket: int = -1
-var _last_hud_rank: int = -1
-var _last_hud_kmh: int = -1
-var _last_hud_gear: String = ""
-var _last_hud_lap_txt: String = ""
-var _last_hud_time_txt: String = ""
-var _hud_text_accum: float = 1.0
+var _hud_area_accum: float = 1.0
+var _last_area_name: String = "演武大桥"
 
-@onready var _rank_label: Label = $HUD/TopLeftPanel/VBox/RankLabel
-@onready var _lap_label: Label = $HUD/TopLeftPanel/VBox/LapLabel
-@onready var _time_label: Label = $HUD/TopLeftPanel/VBox/TimeLabel
-@onready var _car_label: Label = $HUD/BottomLeftPanel/VBox/CarLabel
-@onready var _bottom_left_panel: PanelContainer = $HUD/BottomLeftPanel
-@onready var _bottom_right_panel: PanelContainer = $HUD/BottomRightPanel
-@onready var _gear_label: Label = $HUD/BottomRightPanel/VBox/SpeedRow/GearLabel
-@onready var _speed_label: Label = $HUD/BottomRightPanel/VBox/SpeedRow/SpeedNum
-@onready var _rpm_bar: ProgressBar = $HUD/BottomRightPanel/VBox/RpmBar
-@onready var _nitro_bar: ProgressBar = $HUD/BottomRightPanel/VBox/NitroBar
-@onready var _hint_label: Label = $HUD/BottomLeftPanel/VBox/HintLabel
-@onready var _cam_label: Label = $HUD/BottomRightPanel/VBox/CamLabel
+@onready var _hud: RacingHud = $HUD/RacingHud
 @onready var _center_banner: Label = $HUD/CenterBanner
 @onready var _wrong_way_label: Label = $HUD/WrongWayLabel
-@onready var _minimap: HudMinimap = $HUD/TopRightBox/Minimap
-@onready var _pause_btn: Button = $HUD/TopRightBox/PauseBtn
 @onready var _finish_panel: Control = $HUD/FinishOverlay
 @onready var _finish_rank_label: Label = $HUD/FinishOverlay/Center/Panel/VBox/RankResult
 @onready var _finish_time_label: Label = $HUD/FinishOverlay/Center/Panel/VBox/TimeResult
@@ -60,9 +42,12 @@ var _hud_text_accum: float = 1.0
 
 
 func _ready() -> void:
+	_is_time_trial = GameState.current_race_mode == GameState.RACE_MODE_TIME_TRIAL
+	_time_trial_remaining = TIME_TRIAL_LIMIT_SECONDS
+
 	if not LoadingOverlay.is_showing():
 		LoadingOverlay.show_loading(
-			"厦门环岛冲刺赛",
+			"厦门环岛计时赛" if _is_time_trial else "厦门环岛冲刺赛",
 			"正在初始化渲染环境…",
 			0.08,
 			"提示：仅漂移可充氮气 · 按 Shift 释放氮气 · 按 R 复位赛道"
@@ -83,6 +68,9 @@ func _ready() -> void:
 	_huandao = HuandaoTrackBuilder.new()
 	_huandao.name = "HuandaoMainTrack"
 	add_child(_huandao)
+	await _huandao.preload_track_assets_async()
+	if not is_inside_tree():
+		return
 	_huandao.build_track()
 
 	LoadingOverlay.set_progress(0.60, "正在加载厦门岛地形、地标与首屏区块…")
@@ -131,8 +119,7 @@ func _ready() -> void:
 	LoadingOverlay.set_progress(0.89, "正在准备引擎音效与环境声…")
 	await AudioManager.preload_drive_audio_async(
 		player_id,
-		func(p: float) -> void:
-			LoadingOverlay.set_progress(lerpf(0.89, 0.95, p), "正在准备引擎音效与环境声…")
+		func(p: float) -> void: LoadingOverlay.set_progress(lerpf(0.89, 0.95, p), "正在准备引擎音效与环境声…")
 	)
 	if not is_inside_tree():
 		return
@@ -147,58 +134,46 @@ func _ready() -> void:
 	_finish_s = _huandao.get_sample_distance(_finish_idx)
 	_race_length_m = maxf(_finish_s - _start_s, 1.0)
 
+	# Rank is shown in all races; Countdown is shown ONLY in Time Trial mode.
+	_hud.configure_mode(true, _is_time_trial)
+	_hud.update_countdown(_time_trial_remaining)
+
 	var start_xf := _huandao.get_start_transform()
-	_minimap.load_xiamen_overview(_world.overview)
-	_minimap.main_track_polyline = _huandao.route_polyline_2d
-	_minimap.home_pos = Vector2(start_xf.origin.x, start_xf.origin.z)
-	_minimap.radar_radius = 650.0
+	_hud.minimap.load_xiamen_overview(_world.overview)
+	_hud.minimap.main_track_polyline = _huandao.route_polyline_2d
+	_hud.minimap.home_pos = Vector2(start_xf.origin.x, start_xf.origin.z)
+	_hud.minimap.radar_radius = 240.0
 
 	_camera = ChaseCamera.new()
 	add_child(_camera)
-	_camera.far = 650.0 if (OS.has_feature("android") or OS.has_feature("ios")) else 900.0
+	_camera.far = 950.0 if (OS.has_feature("android") or OS.has_feature("ios")) else 1450.0
 
 	_pause_overlay = PauseOverlay.new()
 	_pause_overlay.restart_label = "重新开始本场赛事"
-	_pause_overlay.restart_requested.connect(GameState.go_race)
+	_pause_overlay.restart_requested.connect(_restart_current_mode)
 	add_child(_pause_overlay)
 
-	_pause_btn.pressed.connect(_pause_overlay.open)
-	_retry_btn.pressed.connect(GameState.go_race)
+	_hud.pause_pressed.connect(_pause_overlay.open)
+	_retry_btn.pressed.connect(_restart_current_mode)
 	_roam_btn.pressed.connect(GameState.go_free_roam)
 	_home_btn.pressed.connect(GameState.go_home)
 	_finish_panel.visible = false
 	_wrong_way_label.visible = false
 
 	_spawn_racers()
-	_control_mode_btn = Button.new()
-	_control_mode_btn.custom_minimum_size = Vector2(0, 28)
-	_control_mode_btn.pressed.connect(_toggle_control_mode)
-	$HUD/TopRightBox.add_child(_control_mode_btn)
-
-	if not GameState.is_mobile_platform():
-		_touch_toggle_btn = Button.new()
-		_touch_toggle_btn.custom_minimum_size = Vector2(0, 28)
-		_touch_toggle_btn.pressed.connect(_toggle_touch_controls)
-		$HUD/TopRightBox.add_child(_touch_toggle_btn)
 
 	_touch_controls = TouchControls.new()
 	add_child(_touch_controls)
 	_pause_overlay.bind_touch_controls(_touch_controls)
 	if _player_car != null:
 		_touch_controls.bind_car(_player_car)
-		if _touch_user_enabled:
-			_player_car.auto_accelerate = true
-	_touch_controls.visibility_toggled.connect(_on_touch_visibility_toggled)
 	if not GameState.mobile_controls_changed.is_connected(_sync_touch_controls):
 		GameState.mobile_controls_changed.connect(_sync_touch_controls)
-	_set_mouse_filter_ignore_recursive(_bottom_right_panel)
 	_sync_touch_controls()
 
 	AudioManager.play_music_mode("drive")
 	if _player_car != null:
 		AudioManager.attach_player_car(_player_car, GameState.selected_car_id)
-	_style_nitro_bar()
-	_refresh_status_label()
 	_update_hud(0.0)
 	_countdown_timer = COUNTDOWN_SECONDS
 	_scene_ready = true
@@ -206,6 +181,13 @@ func _ready() -> void:
 	await get_tree().process_frame
 	if is_inside_tree():
 		LoadingOverlay.finish_and_hide(0.10)
+
+
+func _restart_current_mode() -> void:
+	if _is_time_trial:
+		GameState.go_time_trial()
+	else:
+		GameState.go_race()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -217,21 +199,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		_toggle_touch_controls()
 	elif event.is_action_pressed("drive_camera"):
 		_camera.cycle_view()
-		_refresh_status_label()
 	elif event.is_action_pressed("drive_auto_accel") and _player_car != null:
 		_player_car.auto_accelerate = not _player_car.auto_accelerate
-		_refresh_status_label()
 	elif event.is_action_pressed("drive_reset") and _race_started:
 		_reset_player_to_track()
-
-
-func _refresh_status_label() -> void:
-	var auto_txt := "开" if (_player_car != null and _player_car.auto_accelerate) else "关"
-	_cam_label.text = "视角: %s (C) · 自动油门: %s (T)" % [_camera.get_view_name(), auto_txt]
-	if _player_car != null and _player_car.auto_accelerate:
-		_hint_label.text = "A/D 转向 · S 刹车/倒车 · Space 手刹甩尾 · Shift 氮气 · R 复位赛道 · C 视角"
-	else:
-		_hint_label.text = "W/S 油门刹车 · A/D 转向 · Space 手刹甩尾 · Shift 氮气 · R 复位赛道 · C 视角"
 
 
 func _process(delta: float) -> void:
@@ -270,6 +241,10 @@ func _process(delta: float) -> void:
 			tw.tween_callback(func() -> void: _center_banner.visible = false)
 	elif not _race_finished:
 		_race_elapsed += delta
+		if _is_time_trial:
+			_time_trial_remaining = maxf(_time_trial_remaining - delta, 0.0)
+			if _time_trial_remaining <= 0.0:
+				_finish_race(true)
 
 	_update_hud(delta)
 
@@ -316,7 +291,7 @@ func _physics_process(delta: float) -> void:
 				r["finish_order"] = _finish_counter
 				r["score"] = _finish_s + 10000.0 - float(_finish_counter) * 100.0
 				if bool(r["is_player"]) and not _race_finished:
-					_finish_race()
+					_finish_race(false)
 
 		if not bool(r["is_player"]) and _race_started:
 			if bool(r["finished"]):
@@ -345,11 +320,10 @@ func _drive_ai(r: Dictionary, player_progress: float) -> void:
 	var slip_deg := car.get_slip_angle_deg()
 	var yaw_rate := car.get_yaw_rate()
 
-	# Stability-aware AI steering (counter-steers + yaw damping; never blindly yanks handbrake!)
-	var steer := cross_y * 2.1 - deg_to_rad(slip_deg) * 1.15 - yaw_rate * 0.16
+	var steer := cross_y * 1.45 - deg_to_rad(slip_deg) * 0.85 - yaw_rate * 0.18
 	if dot_val < 0.0:
-		steer = 1.0 if cross_y >= 0.0 else -1.0
-	steer = clampf(steer, -1.0, 1.0)
+		steer = 0.65 if cross_y >= 0.0 else -0.65
+	steer = clampf(steer, -0.75, 0.75)
 
 	var base_skill := float(r["skill"])
 	var gap_m := player_progress - float(r["score"])
@@ -366,7 +340,9 @@ func _drive_ai(r: Dictionary, player_progress: float) -> void:
 	if absf(cross_y) > 0.60 and car.displayed_kmh > 95.0:
 		throttle = 0.0
 		brake = 0.70
-	var use_nitro := absf(steer) < 0.14 and absf(slip_deg) < 8.0 and gap_m > 25.0 and car.nitro_amount > 0.30
+	var use_nitro := (
+		absf(steer) < 0.14 and absf(slip_deg) < 8.0 and gap_m > 25.0 and car.nitro_amount > 0.30
+	)
 	car.set_controls(throttle, brake, steer, false, use_nitro)
 
 
@@ -397,11 +373,14 @@ func _spawn_racers() -> void:
 		car.name = "PlayerCar" if is_p else ("AICar_%d" % i)
 		add_child(car)
 		car.setup(cid, is_p)
+		car.set_track_builder(_huandao)
 		car.use_external_input = not is_p
 		car.controls_locked = true
 		car.reset_to_transform(xf)
 
-		var wp := _huandao.get_closest_sample_index(xf.origin, HuandaoTrackBuilder.START_SAMPLE_IDX, 24)
+		var wp := _huandao.get_closest_sample_index(
+			xf.origin, HuandaoTrackBuilder.START_SAMPLE_IDX, 24
+		)
 		var s_m := _huandao.get_sample_distance(wp)
 		(
 			_racers
@@ -421,12 +400,9 @@ func _spawn_racers() -> void:
 		)
 		if is_p:
 			_player_car = car
-			# NFS:MW (2005) default: manual throttle (press T anytime for auto-accelerate).
 			_player_car.auto_accelerate = false
 			_world.update_streaming(xf.origin)
 			_camera.set_target(car)
-			var meta := GameState.get_car_by_id(cid)
-			_car_label.text = str(meta.get("name", cid))
 
 
 func _reset_player_to_track() -> void:
@@ -462,129 +438,66 @@ func _exit_tree() -> void:
 		GameState.mobile_controls_changed.disconnect(_sync_touch_controls)
 
 
-func _set_mouse_filter_ignore_recursive(node: Node) -> void:
-	if node is Control:
-		(node as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
-	for child in node.get_children():
-		_set_mouse_filter_ignore_recursive(child)
-
-
-func _toggle_control_mode() -> void:
-	AudioManager.play_ui_click()
-	GameState.toggle_mobile_control_mode()
-	_sync_touch_controls()
-
-
 func _toggle_touch_controls() -> void:
 	_touch_user_enabled = not _touch_user_enabled
 	if _player_car != null:
 		_player_car.auto_accelerate = _touch_user_enabled
 	_sync_touch_controls()
-	_refresh_status_label()
 
 
 func _sync_touch_controls() -> void:
 	var show_touch := _touch_user_enabled and not _race_finished
 	if _touch_controls != null:
 		_touch_controls.set_touch_visible(show_touch)
-	if _touch_toggle_btn != null:
-		_touch_toggle_btn.text = "触控: %s (V)" % ("开" if _touch_user_enabled else "关")
-	if _control_mode_btn != null:
-		_control_mode_btn.text = "操控: %s" % GameState.get_mobile_control_mode_label()
-		_control_mode_btn.visible = _touch_user_enabled
-	_apply_hud_touch_layout(show_touch)
 
 
-func _on_touch_visibility_toggled(shown: bool) -> void:
-	_apply_hud_touch_layout(shown)
-
-
-func _apply_hud_touch_layout(touch_on: bool) -> void:
-	if _bottom_left_panel != null:
-		_bottom_left_panel.visible = not touch_on
-	if _wrong_way_label != null:
-		_wrong_way_label.offset_top = 186.0 if touch_on else 72.0
-		_wrong_way_label.offset_bottom = 232.0 if touch_on else 118.0
-	if _bottom_right_panel == null:
-		return
-	if touch_on:
-		_bottom_right_panel.grow_vertical = Control.GROW_DIRECTION_END
-		_bottom_right_panel.anchor_left = 0.5
-		_bottom_right_panel.anchor_right = 0.5
-		_bottom_right_panel.anchor_top = 0.0
-		_bottom_right_panel.anchor_bottom = 0.0
-		_bottom_right_panel.offset_left = -132.0
-		_bottom_right_panel.offset_right = 132.0
-		_bottom_right_panel.offset_top = 48.0
-		_bottom_right_panel.offset_bottom = 178.0
-	else:
-		_bottom_right_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
-		_bottom_right_panel.anchor_left = 1.0
-		_bottom_right_panel.anchor_right = 1.0
-		_bottom_right_panel.anchor_top = 1.0
-		_bottom_right_panel.anchor_bottom = 1.0
-		_bottom_right_panel.offset_left = -304.0
-		_bottom_right_panel.offset_right = -24.0
-		_bottom_right_panel.offset_top = -148.0
-		_bottom_right_panel.offset_bottom = -20.0
-
-
-func _finish_race() -> void:
+func _finish_race(timed_out: bool = false) -> void:
 	_race_finished = true
 	_sync_touch_controls()
 	var rank := _compute_player_rank()
-	AudioManager.play_finish(rank == 1)
+	AudioManager.play_finish(not timed_out and rank == 1)
 	_player_car.controls_locked = true
 	_finish_panel.visible = true
-	_finish_rank_label.text = "第 %d 名 / %d" % [rank, _racers.size()]
-	_finish_time_label.text = (
-		"总用时 %s  ·  厦门环岛冲刺 %.2f km"
-		% [_format_time(_race_elapsed), _race_length_m / 1000.0]
-	)
+	if timed_out:
+		_finish_rank_label.text = "倒计时结束"
+		_finish_time_label.text = "未能在限定时间内完赛 · 厦门环岛计时赛"
+	else:
+		_finish_rank_label.text = "第 %d 名 / %d" % [rank, _racers.size()]
+		_finish_time_label.text = (
+			"总用时 %s  ·  厦门环岛冲刺 %.2f km" % [_format_time(_race_elapsed), _race_length_m / 1000.0]
+		)
 
 
 func _update_hud(delta: float) -> void:
-	if _player_car == null:
+	if _player_car == null or _hud == null:
 		return
 	var rank := _compute_player_rank()
-	if rank != _last_hud_rank:
-		_last_hud_rank = rank
-		_rank_label.text = "%d / %d" % [rank, _racers.size()]
+	_hud.update_race_info(rank, _racers.size(), 1, 1)
 
 	var p_wp := HuandaoTrackBuilder.START_SAMPLE_IDX
-	var p_s := _start_s
 	for r in _racers:
 		if bool(r["is_player"]):
 			p_wp = int(r["wp"])
-			p_s = float(r["s_m"])
 			break
 
-	_hud_text_accum += delta
-	if _hud_text_accum >= 0.08:
-		_hud_text_accum = 0.0
-		var driven_m := clampf(p_s - _start_s, 0.0, _race_length_m)
-		var pct := clampf((driven_m / _race_length_m) * 100.0, 0.0, 100.0)
-		var sec_label := str((_huandao.samples[clampi(p_wp, 0, _huandao.samples.size() - 1)] as Dictionary).get("label", "环岛干道"))
-		var lap_txt := "进度 %.0f%% · %.2f / %.2f km" % [pct, driven_m / 1000.0, _race_length_m / 1000.0]
-		if lap_txt != _last_hud_lap_txt:
-			_last_hud_lap_txt = lap_txt
-			_lap_label.text = lap_txt
-		var time_txt := "%s · %s · %d FPS" % [_format_time(_race_elapsed), sec_label, Engine.get_frames_per_second()]
-		if time_txt != _last_hud_time_txt:
-			_last_hud_time_txt = time_txt
-			_time_label.text = time_txt
+	_hud_area_accum += delta
+	if _hud_area_accum >= 0.12:
+		_hud_area_accum = 0.0
+		if not _huandao.samples.is_empty():
+			_last_area_name = str(
+				(_huandao.samples[clampi(p_wp, 0, _huandao.samples.size() - 1)] as Dictionary).get(
+					"label", "环岛干道"
+				)
+			)
 
-	var gear_txt := _player_car.get_gear_label()
-	if gear_txt != _last_hud_gear:
-		_last_hud_gear = gear_txt
-		_gear_label.text = gear_txt
-	var kmh_i := int(round(_player_car.displayed_kmh))
-	if kmh_i != _last_hud_kmh:
-		_last_hud_kmh = kmh_i
-		_speed_label.text = "%d" % kmh_i
-	_rpm_bar.value = _player_car.rpm_ratio * 100.0
-	_update_rpm_color(_player_car.rpm_ratio)
-	_nitro_bar.value = _player_car.nitro_amount * 100.0
+	_hud.update_telemetry(
+		_player_car.displayed_kmh,
+		_player_car.nitro_amount,
+		_player_car.is_boosting,
+		_last_area_name
+	)
+	if _is_time_trial:
+		_hud.update_countdown(_time_trial_remaining)
 
 	# Wrong way indicator
 	var track_fwd := _huandao.get_sample_fwd(p_wp)
@@ -599,49 +512,19 @@ func _update_hud(delta: float) -> void:
 		var is_p := bool(r["is_player"])
 		var m := {
 			"pos": Vector2(c.global_position.x, c.global_position.z),
-			"color": Color(0.98, 0.50, 0.14, 1.0) if is_p else Color(0.42, 0.80, 1.0, 0.95),
-			"size": 5.5 if is_p else 4.2,
+			"color": Color(1.0, 0.84, 0.22, 1.0) if is_p else Color(0.92, 0.96, 1.0, 0.96),
+			"size": 5.5 if is_p else 5.0,
 		}
 		if is_p:
 			m["heading"] = c.rotation.y
 		markers.append(m)
-	_minimap.set_markers(markers)
+	_hud.minimap.set_markers(markers)
 
 
 func _format_time(sec: float) -> String:
 	var mins := int(sec / 60.0)
 	var rem := fmod(sec, 60.0)
 	return "%02d:%04.1f" % [mins, rem]
-
-
-func _style_nitro_bar() -> void:
-	var bg := StyleBoxFlat.new()
-	bg.bg_color = Color(1.0, 1.0, 1.0, 0.14)
-	bg.set_corner_radius_all(5)
-	var fg := StyleBoxFlat.new()
-	fg.bg_color = Color(0.24, 0.78, 1.0, 1.0)
-	fg.set_corner_radius_all(5)
-	_nitro_bar.add_theme_stylebox_override("background", bg)
-	_nitro_bar.add_theme_stylebox_override("fill", fg)
-
-	var rbg := StyleBoxFlat.new()
-	rbg.bg_color = Color(1.0, 1.0, 1.0, 0.12)
-	rbg.set_corner_radius_all(3)
-	_rpm_bar.add_theme_stylebox_override("background", rbg)
-	_update_rpm_color(0.0)
-
-
-func _update_rpm_color(ratio: float) -> void:
-	if _rpm_fill_boxes.is_empty():
-		for col in [Color(0.45, 0.86, 0.56, 1.0), Color(0.98, 0.70, 0.22, 1.0), Color(1.0, 0.25, 0.18, 1.0)]:
-			var sb := StyleBoxFlat.new()
-			sb.bg_color = col
-			sb.set_corner_radius_all(3)
-			_rpm_fill_boxes.append(sb)
-	var bucket := 2 if ratio > 0.88 else (1 if ratio > 0.65 else 0)
-	if bucket != _rpm_bucket:
-		_rpm_bucket = bucket
-		_rpm_bar.add_theme_stylebox_override("fill", _rpm_fill_boxes[bucket])
 
 
 func _setup_environment() -> void:
