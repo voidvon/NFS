@@ -398,13 +398,11 @@ func _build_ui() -> void:
 	_reverse_idle_sb.bg_color = Color(0.04, 0.06, 0.10, 0.44)
 	_reverse_idle_sb.border_color = Color(0.72, 0.84, 0.98, 0.26)
 	_reverse_idle_sb.set_border_width_all(1)
-	_reverse_idle_sb.set_corner_radius_all(14)
 
 	_reverse_active_sb = StyleBoxFlat.new()
 	_reverse_active_sb.bg_color = Color(0.86, 0.22, 0.14, 0.82)
 	_reverse_active_sb.border_color = Color(1.0, 0.72, 0.36, 0.96)
 	_reverse_active_sb.set_border_width_all(2)
-	_reverse_active_sb.set_corner_radius_all(14)
 
 	_root_canvas = _TouchOverlayCanvas.new(self)
 	_root_canvas.name = "TouchOverlayCanvas"
@@ -536,13 +534,6 @@ func _relayout(override_size: Vector2 = Vector2.ZERO) -> void:
 		_right_rect.end.x - _left_rect.position.x + pad_pad * 2.0,
 		_steer_sz + pad_pad * 2.0
 	)
-	if _pad_sb != null:
-		_pad_sb.set_corner_radius_all(int(clampf(_steer_sz * 0.24, 14.0, 26.0)))
-	var half_pad_r := int(clampf(_steer_sz * 0.20, 12.0, 22.0))
-	if _left_active_sb != null:
-		_left_active_sb.set_corner_radius_all(half_pad_r)
-	if _right_active_sb != null:
-		_right_active_sb.set_corner_radius_all(half_pad_r)
 
 	# Bottom-left Brake visual anchor (Tilt mode — touching anywhere on left half lights this up).
 	var tilt_brake_x := margin_l + clampf(w * 0.012, 8.0, 22.0)

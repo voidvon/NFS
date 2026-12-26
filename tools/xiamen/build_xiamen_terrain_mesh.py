@@ -8,7 +8,7 @@ import json
 import math
 import struct
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -20,6 +20,7 @@ HMAP_META = OUT_DIR / "xiamen_heightmap.json"
 OVERVIEW_JSON = OUT_DIR / "xiamen_overview.json"
 MANIFEST_JSON = OUT_DIR / "xiamen_manifest.json"
 TRACK_JSON = OUT_DIR / "huandao_main_track.json"
+STAGE_NET_JSON = OUT_DIR / "xiamen_track_network.json"
 TERRAIN_BIN = OUT_DIR / "xiamen_terrain_mesh.bin"
 DEM_Z14_NPY = REPO_ROOT / "tools" / "xiamen" / "raw" / "dem_z14" / "xiamen_south_dem_z14.npy"
 DEM_Z14_META = REPO_ROOT / "tools" / "xiamen" / "raw" / "dem_z14" / "meta.json"
@@ -268,6 +269,7 @@ def build_grid_surface(
     all_tunnel_segs: List[dict],
     city_road_segs: List[dict],
     portal_guards: List[dict],
+    stage_open_segs: Optional[List[dict]] = None,
     is_fine: bool = False,
     recess_open: bool = True,
     snap_border_to_coarse: bool = False,
@@ -400,6 +402,69 @@ def build_grid_surface(
             w = np.clip(w, 0.0, 1.0)
             target = np.minimum(yy[in_shoulder], ref_y_arr[in_shoulder] - sh_drop)
             yy[in_shoulder] = yy[in_shoulder] * (1.0 - w) + target * w
+
+    # Sculpt smooth roadbed cut & embankment beneath all 15 shared 8-stage highways so
+    # steep mountain switchbacks never get clipped by diagonal terrain triangles and never float.
+    if recess_open and stage_open_segs:
+        st_min_d = np.full(yy.shape, 999.0, dtype=np.float32)
+        st_ref_y = yy.copy()
+        st_hw = np.full(yy.shape, 6.5, dtype=np.float32)
+        extra_core = 6.2 if is_fine else 15.0
+        sh_w_st = 16.0 if is_fine else 20.0
+        for seg in stage_open_segs:
+            ax, az, ay = seg["ax"], seg["az"], seg["ay"]
+            bx, bz, by = seg["bx"], seg["bz"], seg["by"]
+            hw_s = float(seg.get("half_w", 6.5))
+            pad_r = hw_s + extra_core + sh_w_st + 4.0
+            minx, maxx = min(ax, bx) - pad_r, max(ax, bx) + pad_r
+            minz, maxz = min(az, bz) - pad_r, max(az, bz) + pad_r
+            ix0 = max(0, int(np.searchsorted(xs, minx)) - 1)
+            ix1 = min(nx, int(np.searchsorted(xs, maxx)) + 1)
+            iz0 = max(0, int(np.searchsorted(zs, minz)) - 1)
+            iz1 = min(nz, int(np.searchsorted(zs, maxz)) + 1)
+            if ix1 <= ix0 or iz1 <= iz0:
+                continue
+            sxx = xx[iz0:iz1, ix0:ix1]
+            szz = zz[iz0:iz1, ix0:ix1]
+            d, t = dist_to_segment_vec(sxx, szz, ax, az, bx, bz)
+            # Protect only the actual Huandao portal headwall & vault (±22m), leaving F1 at 31.4m clear
+            for pg in portal_guards:
+                rx = sxx - pg["px"]
+                rz = szz - pg["pz"]
+                along = rx * pg["ifx"] + rz * pg["ifz"]
+                lat = np.abs(-rx * pg["ifz"] + rz * pg["ifx"])
+                shielded = (along > -1.0) & (along < 92.0) & (lat < 22.0)
+                if np.any(shielded):
+                    d = np.where(shielded, 999.0, d)
+            cur = st_min_d[iz0:iz1, ix0:ix1]
+            better = d < cur
+            if np.any(better):
+                cur[better] = d[better]
+                ry = (ay + (by - ay) * t).astype(np.float32)
+                ry_sl = st_ref_y[iz0:iz1, ix0:ix1]
+                ry_sl[better] = ry[better]
+                hw_sl = st_hw[iz0:iz1, ix0:ix1]
+                hw_sl[better] = hw_s
+                st_min_d[iz0:iz1, ix0:ix1] = cur
+                st_ref_y[iz0:iz1, ix0:ix1] = ry_sl
+                st_hw[iz0:iz1, ix0:ix1] = hw_sl
+
+        core_r_st = st_hw + extra_core
+        max_r_st = core_r_st + sh_w_st
+        in_core_st = (st_min_d < core_r_st) & land
+        in_sh_st = (st_min_d >= core_r_st) & (st_min_d < max_r_st) & land
+        st_drop = 0.85 if is_fine else 1.25
+        # Shave down hillside crests poking above road deck; gently raise shallow dips (<3.8m) to form embankment
+        core_target = np.minimum(yy, st_ref_y - st_drop)
+        embank_ok = in_core_st & ((st_ref_y - yy) > 1.25) & ((st_ref_y - yy) < 4.0)
+        core_target = np.where(embank_ok, st_ref_y - 0.90, core_target)
+        yy = np.where(in_core_st, core_target, yy)
+        if np.any(in_sh_st):
+            w = 1.0 - (st_min_d[in_sh_st] - core_r_st[in_sh_st]) / sh_w_st
+            w = np.clip(w, 0.0, 1.0)
+            w = w * w * (3.0 - 2.0 * w)
+            target_sh = np.minimum(yy[in_sh_st], st_ref_y[in_sh_st] - 0.55)
+            yy[in_sh_st] = yy[in_sh_st] * (1.0 - w) + target_sh * w
 
     # Snap intermediate border vertices of fine 12m patches linearly to their enclosing 36m coarse corners
     # so the coarse-to-fine seam is 100% watertight with zero T-junction cracks.
@@ -792,6 +857,62 @@ def main() -> int:
     else:
         city_road_segs = []
 
+    # Load all 15 shared 8-stage corridors so Free Roam terrain aligns 100% cleanly beneath every stage:
+    # 1) Protect mountain stage roads (M1..M4, F2..F3) from 1:1 dem_z14 tunnel-ridge uplift (zero buried roads!)
+    # 2) Add crisp 12m fine terrain patches along steep mountain switchbacks for clean roadbed molding!
+    stage_open_segs: List[dict] = []
+    stage_hill_rects: List[Tuple[float, float, float, float]] = []
+    if STAGE_NET_JSON.exists():
+        snet = json.loads(STAGE_NET_JSON.read_text(encoding="utf-8"))
+        # Include every stage's exact smoothed spline (captures joint seams & runoff ends cleanly)
+        for st_obj in snet.get("stages", []):
+            pts_s = st_obj.get("pts", [])
+            hw_s = float(st_obj.get("width_m", 13.0)) * 0.5
+            for k in range(len(pts_s) - 1):
+                pa, pb = pts_s[k], pts_s[k + 1]
+                br_a = int(pa[3]) if len(pa) > 3 else 0
+                br_b = int(pb[3]) if len(pb) > 3 else 0
+                if br_a == 1 and br_b == 1:
+                    continue
+                stage_open_segs.append({
+                    "ax": float(pa[0]), "az": float(pa[2]), "ay": float(pa[1]),
+                    "bx": float(pb[0]), "bz": float(pb[2]), "by": float(pb[1]),
+                    "half_w": hw_s,
+                })
+        for se in snet.get("shared_edges", []):
+            pts_e = se.get("pts", [])
+            hw_e = float(se.get("width_m", 13.0)) * 0.5
+            rkind_e = str(se.get("road_kind", "city"))
+            eid_e = str(se.get("id", ""))
+            hx_list: List[float] = []
+            hz_list: List[float] = []
+            for k in range(len(pts_e) - 1):
+                pa, pb = pts_e[k], pts_e[k + 1]
+                br_a = int(pa[3]) if len(pa) > 3 else 0
+                br_b = int(pb[3]) if len(pb) > 3 else 0
+                if br_a == 1 and br_b == 1:
+                    continue
+                city_road_segs.append({
+                    "ax": float(pa[0]), "az": float(pa[2]),
+                    "bx": float(pb[0]), "bz": float(pb[2]),
+                })
+                if rkind_e in ("touge", "foothill") or eid_e in ("S4", "S6"):
+                    hx_list.append(float(pa[0]))
+                    hz_list.append(float(pa[2]))
+            # Tile fine 12m patches along steep mountain edges in compact ~360m boxes (keeps mesh lean!)
+            if hx_list:
+                pad_s = 36.0
+                stride = 24  # ~120m chunks along spline -> tight corridor envelope, zero wasted flat boxes
+                for s_i in range(0, len(hx_list), stride):
+                    sub_x = hx_list[s_i : s_i + stride + 1]
+                    sub_z = hz_list[s_i : s_i + stride + 1]
+                    rx0 = math.floor((min(sub_x) - pad_s) / COARSE_CELL) * COARSE_CELL
+                    rx1 = math.ceil((max(sub_x) + pad_s) / COARSE_CELL) * COARSE_CELL
+                    rz0 = math.floor((min(sub_z) - pad_s) / COARSE_CELL) * COARSE_CELL
+                    rz1 = math.ceil((max(sub_z) + pad_s) / COARSE_CELL) * COARSE_CELL
+                    stage_hill_rects.append((rx0, rx1, rz0, rz1))
+        print(f"Loaded {len(stage_open_segs)} stage road segments + {len(stage_hill_rects)} mountain fine patch tiles")
+
     # Build exact segment-distance cutout corridors & fine 12m patch bounds for:
     # 1) Both portal mouths of every mountain tunnel (narrow slot just behind 5.5m headwall!)
     # 2) FULL length + flanks of all mountain tunnels (crisp 12m ridge geometry matching z=14 DEM!)
@@ -847,6 +968,9 @@ def main() -> int:
             g0, g1 = int(ta["end_idx"]), int(tb["start_idx"])
             add_cutout_range(g0, g1, TRACK_HALF_W + 2.0)
             add_patch_for_range(g0 - 3, g1 + 3, pad=72.0)
+
+    # Include mountain stage fine patches in the 12m watertight patch set (snaps to exact 36m coarse grid!)
+    fine_rects.extend(stage_hill_rects)
 
     # Deduplicate/merge overlapping fine_rects so patches don't overlap each other
     merged_rects: List[Tuple[float, float, float, float]] = []
@@ -905,11 +1029,13 @@ def main() -> int:
         cutout_polys=[], exclude_rects=merged_rects,
         open_samples=open_segs, covered_samples=covered_segs,
         all_tunnel_segs=all_tunnel_segs, city_road_segs=city_road_segs,
-        portal_guards=portal_guards, is_fine=False, snap_border_to_coarse=False,
+        portal_guards=portal_guards, stage_open_segs=stage_open_segs,
+        is_fine=False, snap_border_to_coarse=False,
     )
     append_part(p, n, c, i)
 
-    # Build crisp 12m local patches covering all 4 mountain tunnels & Qianpu underpass ramps
+    # Build crisp 12m local patches covering all 4 mountain tunnels, Qianpu underpass ramps,
+    # and the steep mountain switchback corridors of the 8-stage network.
     # (12m divides 36m exactly by 3, with border vertices snapped linearly for watertight seams!)
     for rx0, rx1, rz0, rz1 in merged_rects:
         f_xs = np.arange(rx0, rx1 + 1.0, FINE_CELL, dtype=np.float32)
@@ -919,7 +1045,8 @@ def main() -> int:
             cutout_polys=cutout_segs, exclude_rects=[],
             open_samples=open_segs, covered_samples=covered_segs,
             all_tunnel_segs=all_tunnel_segs, city_road_segs=city_road_segs,
-            portal_guards=portal_guards, is_fine=True, snap_border_to_coarse=True,
+            portal_guards=portal_guards, stage_open_segs=stage_open_segs,
+            is_fine=True, snap_border_to_coarse=True,
         )
         append_part(p, n, c, i)
 

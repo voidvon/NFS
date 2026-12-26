@@ -1,4 +1,4 @@
-[gd_scene load_steps=16 format=3]
+[gd_scene load_steps=15 format=3]
 
 [ext_resource type="Script" path="res://scripts/home.gd" id="1_home"]
 [ext_resource type="Theme" path="res://resources/showcase_theme.tres" id="2_theme"]
@@ -36,8 +36,6 @@ content_margin_top = 17.0
 content_margin_right = 20.0
 content_margin_bottom = 18.0
 bg_color = Color(1.0, 1.0, 1.0, 0.985)
-
-[sub_resource type="StyleBoxEmpty" id="StyleBoxEmpty_gear"]
 
 [node name="Home" type="Control"]
 layout_mode = 3
@@ -377,80 +375,33 @@ texture = ExtResource("9_icon_arrow")
 expand_mode = 1
 stretch_mode = 5
 
-[node name="SettingsBtn" type="Button" parent="UI"]
+[node name="TopRightRow" type="HBoxContainer" parent="UI"]
 layout_mode = 1
 anchors_preset = 1
 anchor_left = 1.0
 anchor_right = 1.0
-offset_left = -108.0
+offset_left = -378.0
 offset_top = 44.0
-offset_right = -68.0
-offset_bottom = 84.0
-grow_horizontal = 0
-mouse_default_cursor_shape = 2
-tooltip_text = "游戏设置"
-theme_override_styles/normal = SubResource("StyleBoxEmpty_gear")
-theme_override_styles/hover = SubResource("StyleBoxEmpty_gear")
-theme_override_styles/pressed = SubResource("StyleBoxEmpty_gear")
-theme_override_styles/focus = SubResource("StyleBoxEmpty_gear")
-
-[node name="GearShadow" type="TextureRect" parent="UI/SettingsBtn"]
-modulate = Color(0.0, 0.0, 0.0, 0.35)
-layout_mode = 1
-anchors_preset = 8
-anchor_left = 0.5
-anchor_top = 0.5
-anchor_right = 0.5
-anchor_bottom = 0.5
-offset_left = -13.0
-offset_top = -12.0
-offset_right = 13.0
-offset_bottom = 14.0
-grow_horizontal = 2
-grow_vertical = 2
-mouse_filter = 2
-texture = ExtResource("10_icon_gear")
-expand_mode = 1
-stretch_mode = 5
-
-[node name="GearIcon" type="TextureRect" parent="UI/SettingsBtn"]
-layout_mode = 1
-anchors_preset = 8
-anchor_left = 0.5
-anchor_top = 0.5
-anchor_right = 0.5
-anchor_bottom = 0.5
-offset_left = -13.0
-offset_top = -13.0
-offset_right = 13.0
-offset_bottom = 13.0
-grow_horizontal = 2
-grow_vertical = 2
-pivot_offset = Vector2(13, 13)
-mouse_filter = 2
-texture = ExtResource("10_icon_gear")
-expand_mode = 1
-stretch_mode = 5
-
-[node name="CarSpecCard" type="PanelContainer" parent="UI"]
-layout_mode = 1
-anchors_preset = 1
-anchor_left = 1.0
-anchor_right = 1.0
-offset_left = -316.0
-offset_top = 108.0
 offset_right = -72.0
-offset_bottom = 274.0
+offset_bottom = 210.0
 grow_horizontal = 0
+mouse_filter = 2
+theme_override_constants/separation = 14
+alignment = 2
+
+[node name="CarSpecCard" type="PanelContainer" parent="UI/TopRightRow"]
+custom_minimum_size = Vector2(244, 166)
+layout_mode = 2
+size_flags_vertical = 0
 mouse_filter = 2
 theme_override_styles/panel = SubResource("StyleBoxFlat_spec_card")
 
-[node name="VBox" type="VBoxContainer" parent="UI/CarSpecCard"]
+[node name="VBox" type="VBoxContainer" parent="UI/TopRightRow/CarSpecCard"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 12
 
-[node name="CarNameLabel" type="Label" parent="UI/CarSpecCard/VBox"]
+[node name="CarNameLabel" type="Label" parent="UI/TopRightRow/CarSpecCard/VBox"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.067, 0.075, 0.094, 1.0)
@@ -460,18 +411,18 @@ text = "AMG GT Black Series"
 clip_text = true
 text_overrun_behavior = 3
 
-[node name="StatsBox" type="VBoxContainer" parent="UI/CarSpecCard/VBox"]
+[node name="StatsBox" type="VBoxContainer" parent="UI/TopRightRow/CarSpecCard/VBox"]
 layout_mode = 2
 size_flags_vertical = 3
 mouse_filter = 2
 theme_override_constants/separation = 9
 
-[node name="SpeedRow" type="HBoxContainer" parent="UI/CarSpecCard/VBox/StatsBox"]
+[node name="SpeedRow" type="HBoxContainer" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 10
 
-[node name="Label" type="Label" parent="UI/CarSpecCard/VBox/StatsBox/SpeedRow"]
+[node name="Label" type="Label" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox/SpeedRow"]
 custom_minimum_size = Vector2(32, 0)
 layout_mode = 2
 mouse_filter = 2
@@ -480,19 +431,19 @@ theme_override_fonts/font = ExtResource("5_body_font")
 theme_override_font_sizes/font_size = 13
 text = "极速"
 
-[node name="BarCanvas" type="Control" parent="UI/CarSpecCard/VBox/StatsBox/SpeedRow"]
+[node name="BarCanvas" type="Control" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox/SpeedRow"]
 custom_minimum_size = Vector2(0, 14)
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 4
 mouse_filter = 2
 
-[node name="AccelRow" type="HBoxContainer" parent="UI/CarSpecCard/VBox/StatsBox"]
+[node name="AccelRow" type="HBoxContainer" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 10
 
-[node name="Label" type="Label" parent="UI/CarSpecCard/VBox/StatsBox/AccelRow"]
+[node name="Label" type="Label" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox/AccelRow"]
 custom_minimum_size = Vector2(32, 0)
 layout_mode = 2
 mouse_filter = 2
@@ -501,19 +452,19 @@ theme_override_fonts/font = ExtResource("5_body_font")
 theme_override_font_sizes/font_size = 13
 text = "加速"
 
-[node name="BarCanvas" type="Control" parent="UI/CarSpecCard/VBox/StatsBox/AccelRow"]
+[node name="BarCanvas" type="Control" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox/AccelRow"]
 custom_minimum_size = Vector2(0, 14)
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 4
 mouse_filter = 2
 
-[node name="HandlingRow" type="HBoxContainer" parent="UI/CarSpecCard/VBox/StatsBox"]
+[node name="HandlingRow" type="HBoxContainer" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 10
 
-[node name="Label" type="Label" parent="UI/CarSpecCard/VBox/StatsBox/HandlingRow"]
+[node name="Label" type="Label" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox/HandlingRow"]
 custom_minimum_size = Vector2(32, 0)
 layout_mode = 2
 mouse_filter = 2
@@ -522,19 +473,19 @@ theme_override_fonts/font = ExtResource("5_body_font")
 theme_override_font_sizes/font_size = 13
 text = "操控"
 
-[node name="BarCanvas" type="Control" parent="UI/CarSpecCard/VBox/StatsBox/HandlingRow"]
+[node name="BarCanvas" type="Control" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox/HandlingRow"]
 custom_minimum_size = Vector2(0, 14)
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 4
 mouse_filter = 2
 
-[node name="NitroRow" type="HBoxContainer" parent="UI/CarSpecCard/VBox/StatsBox"]
+[node name="NitroRow" type="HBoxContainer" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 10
 
-[node name="Label" type="Label" parent="UI/CarSpecCard/VBox/StatsBox/NitroRow"]
+[node name="Label" type="Label" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox/NitroRow"]
 custom_minimum_size = Vector2(32, 0)
 layout_mode = 2
 mouse_filter = 2
@@ -543,9 +494,40 @@ theme_override_fonts/font = ExtResource("5_body_font")
 theme_override_font_sizes/font_size = 13
 text = "氮气"
 
-[node name="BarCanvas" type="Control" parent="UI/CarSpecCard/VBox/StatsBox/NitroRow"]
+[node name="BarCanvas" type="Control" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox/NitroRow"]
 custom_minimum_size = Vector2(0, 14)
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 4
 mouse_filter = 2
+
+[node name="SettingsBtn" type="Button" parent="UI/TopRightRow"]
+custom_minimum_size = Vector2(48, 48)
+layout_mode = 2
+size_flags_vertical = 0
+mouse_default_cursor_shape = 2
+tooltip_text = "游戏设置"
+theme_override_styles/normal = SubResource("StyleBoxFlat_card_normal")
+theme_override_styles/hover = SubResource("StyleBoxFlat_card_hover")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_card_pressed")
+theme_override_styles/focus = SubResource("StyleBoxFlat_card_hover")
+
+[node name="GearIcon" type="TextureRect" parent="UI/TopRightRow/SettingsBtn"]
+modulate = Color(0.078, 0.094, 0.122, 1.0)
+layout_mode = 1
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -12.0
+offset_top = -12.0
+offset_right = 12.0
+offset_bottom = 12.0
+grow_horizontal = 2
+grow_vertical = 2
+pivot_offset = Vector2(12, 12)
+mouse_filter = 2
+texture = ExtResource("10_icon_gear")
+expand_mode = 1
+stretch_mode = 5

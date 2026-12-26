@@ -8,8 +8,7 @@ var _camera: ChaseCamera
 var _pause_overlay: PauseOverlay
 var _touch_controls: TouchControls
 var _touch_user_enabled: bool = false
-var _full_map_panel: PanelContainer
-var _full_map: HudMinimap
+var _full_map_overlay: FullMapOverlay
 var _scene_ready: bool = false
 var _track_wp_hint: int = HuandaoTrackBuilder.START_SAMPLE_IDX
 var _hud_area_accum: float = 1.0
@@ -125,10 +124,29 @@ func _ready() -> void:
 	_camera.set_target(_player_car)
 
 	_pause_overlay = PauseOverlay.new()
+	_pause_overlay.subtitle_text = "FREE ROAM PAUSED · 厦门岛自由模式"
 	_pause_overlay.restart_label = "回到起点"
+	_pause_overlay.restart_subtitle = "TELEPORT START · 传送回演武大桥"
+	(
+		_pause_overlay
+		. set_shortcuts(
+			[
+				{"key": "WASD", "label": "驾驶"},
+				{"key": "Space", "label": "漂移"},
+				{"key": "Shift", "label": "氮气"},
+				{"key": "M", "label": "全岛地图"},
+				{"key": "C", "label": "视角"},
+				{"key": "N", "label": "时段"},
+				{"key": "ESC", "label": "继续"},
+			]
+		)
+	)
 	_pause_overlay.restart_requested.connect(_teleport_home)
+	_pause_overlay.opened.connect(_sync_touch_controls)
+	_pause_overlay.resumed.connect(_sync_touch_controls)
 	add_child(_pause_overlay)
 	_pause_overlay.bind_touch_controls(_touch_controls)
+	_pause_overlay.bind_hud(_hud)
 
 	_hud.pause_pressed.connect(_pause_overlay.open)
 
@@ -147,68 +165,19 @@ func _ready() -> void:
 
 
 func _build_full_map_overlay() -> void:
-	_full_map_panel = PanelContainer.new()
-	_full_map_panel.visible = false
-	_full_map_panel.set_anchors_preset(Control.PRESET_CENTER)
-	_full_map_panel.offset_left = -380.0
-	_full_map_panel.offset_right = 380.0
-	_full_map_panel.offset_top = -325.0
-	_full_map_panel.offset_bottom = 325.0
-
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.06, 0.14, 0.22, 0.92)
-	sb.border_color = Color(0.72, 0.88, 0.98, 0.72)
-	sb.set_border_width_all(2)
-	sb.set_corner_radius_all(14)
-	sb.content_margin_left = 14.0
-	sb.content_margin_right = 14.0
-	sb.content_margin_top = 12.0
-	sb.content_margin_bottom = 12.0
-	_full_map_panel.add_theme_stylebox_override("panel", sb)
-
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 8)
-	_full_map_panel.add_child(vb)
-
-	var hdr := HBoxContainer.new()
-	var title := Label.new()
-	title.text = "厦门岛 1:2 全岛地图 · 青色主赛道：演武大桥 → 软件园二期"
-	title.add_theme_font_size_override("font_size", 14)
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hdr.add_child(title)
-	var close_btn := Button.new()
-	close_btn.text = "关闭 (M)"
-	close_btn.pressed.connect(_toggle_full_map)
-	hdr.add_child(close_btn)
-	vb.add_child(hdr)
-
-	var wp_row := HBoxContainer.new()
-	wp_row.add_theme_constant_override("separation", 6)
-	for i in range(_huandao.waypoints.size()):
-		var wp: Dictionary = _huandao.waypoints[i]
-		var btn := Button.new()
-		btn.text = str(wp.get("name", "分段"))
-		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var wp_idx := i
-		btn.pressed.connect(func() -> void: _jump_to_track_waypoint(wp_idx))
-		wp_row.add_child(btn)
-	vb.add_child(wp_row)
-
-	_full_map = HudMinimap.new()
-	_full_map.full_map_mode = true
-	_full_map.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_full_map.custom_minimum_size = Vector2(720, 500)
-	_full_map.load_xiamen_overview(_world.overview)
-	_full_map.main_track_polyline = _huandao.route_polyline_2d
-	_full_map.landmark_selected.connect(_on_landmark_selected)
-	vb.add_child(_full_map)
-
-	$HUD.add_child(_full_map_panel)
+	_full_map_overlay = FullMapOverlay.new()
+	_full_map_overlay.waypoint_selected.connect(_jump_to_track_waypoint)
+	_full_map_overlay.landmark_selected.connect(_on_landmark_selected)
+	_full_map_overlay.opened.connect(_sync_touch_controls)
+	_full_map_overlay.closed.connect(_sync_touch_controls)
+	add_child(_full_map_overlay)
+	_full_map_overlay.bind_hud(_hud)
+	_full_map_overlay.setup_map(_world.overview, _huandao.route_polyline_2d, _huandao.waypoints)
 
 
 func _toggle_full_map() -> void:
-	_full_map_panel.visible = not _full_map_panel.visible
-	_sync_touch_controls()
+	if _full_map_overlay != null:
+		_full_map_overlay.toggle()
 
 
 func _exit_tree() -> void:
@@ -243,7 +212,9 @@ func _toggle_touch_controls() -> void:
 
 func _sync_touch_controls() -> void:
 	var show_touch := (
-		_touch_user_enabled and (_full_map_panel == null or not _full_map_panel.visible)
+		_touch_user_enabled
+		and (_full_map_overlay == null or not _full_map_overlay.is_open())
+		and (_pause_overlay == null or not _pause_overlay.is_open())
 	)
 	if _touch_controls != null:
 		_touch_controls.set_touch_visible(show_touch)
@@ -256,7 +227,6 @@ func _jump_to_track_waypoint(wp_idx: int) -> void:
 	_player_car.reset_to_transform(xform)
 	_world.update_streaming(xform.origin)
 	_camera.snap_immediately()
-	_full_map_panel.visible = false
 	_sync_touch_controls()
 
 
@@ -267,7 +237,6 @@ func _on_landmark_selected(idx: int) -> void:
 	_player_car.reset_to_transform(xform)
 	_world.update_streaming(xform.origin)
 	_camera.snap_immediately()
-	_full_map_panel.visible = false
 	_sync_touch_controls()
 
 
@@ -284,9 +253,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		GameState.cycle_time_of_day()
 		return
 	if event.is_action_pressed("game_pause"):
-		if _full_map_panel.visible:
-			_full_map_panel.visible = false
-			_sync_touch_controls()
+		if _full_map_overlay != null and _full_map_overlay.is_open():
+			_full_map_overlay.close()
 		else:
 			_pause_overlay.toggle()
 	elif event.is_action_pressed("drive_camera"):
@@ -350,8 +318,8 @@ func _update_hud(delta: float = 0.08) -> void:
 		}
 	]
 	_hud.minimap.set_markers(mk)
-	if _full_map_panel != null and _full_map_panel.visible:
-		_full_map.set_markers(mk)
+	if _full_map_overlay != null and _full_map_overlay.is_open():
+		_full_map_overlay.set_markers(mk)
 
 
 func _setup_environment() -> void:

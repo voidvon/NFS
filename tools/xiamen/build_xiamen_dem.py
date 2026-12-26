@@ -176,9 +176,24 @@ def main() -> int:
             rw_f = np.clip(rw_f * 1.45, 0.0, 1.0) * island_mask
             hmap = hmap * (1.0 - rw_f) + rw_y * rw_f
 
-    # 5. Flatten inner lakes (Yundang Lake etc.) to flat water basin
-    if np.any(lake_mask):
-        hmap[lake_mask] = LAKE_Y
+    # 5. Flatten inner lakes & elevated reservoirs to their own authentic water elevation.
+    #    Coastal lakes (Yundang Lake, etc., raw DEM < 5m) sit at flat LAKE_Y (0.15m);
+    #    high-altitude mountain reservoirs (Shangli ~33m, Dongshan ~53m, Hubian ~8.5m)
+    #    flatten smoothly at their real DEM water surface instead of punching 50m sinkholes!
+    for lk in overview.get("lakes", []):
+        pts = lk.get("pts", [])
+        if len(pts) < 3:
+            continue
+        this_mask = rasterize_polys([pts], GRID_W, GRID_H) & island_mask
+        if not np.any(this_mask):
+            continue
+        raw_vals = dem_y[this_mask]
+        med_y = float(np.median(raw_vals))
+        if med_y < 5.0:
+            hmap[this_mask] = LAKE_Y
+        else:
+            res_y = max(LAKE_Y, float(np.percentile(raw_vals, 25)) - 0.5)
+            hmap[this_mask] = res_y
 
     # 6. Soft blend right outside coast to avoid sharp vertical steps in the heightfield
     # (exact coastline edge is dropped cleanly in terrain mesh generation).

@@ -17,13 +17,13 @@ const LAYER_CAR_STUDIO: int = 2
 @export var auto_rotate: bool = false
 @export var auto_rotate_speed_deg: float = 4.0
 @export var default_yaw_deg: float = -128.0
-@export var default_pitch_deg: float = 13.0
+@export var default_pitch_deg: float = 10.8
 @export var default_distance: float = 6.3
 @export var screen_shift_right: float = -0.88
 @export var subtle_camera_drift: bool = true
 
 var _yaw_deg: float = -128.0
-var _pitch_deg: float = 13.0
+var _pitch_deg: float = 10.8
 var _distance: float = 6.3
 var _min_distance: float = 3.4
 var _max_distance: float = 9.8
@@ -41,6 +41,7 @@ var _drift_time: float = 0.0
 var _camera: Camera3D
 var _car_mount: Node3D
 var _garage_root: Node3D
+var _bay_root: Node3D
 var _fx_root: Node3D
 var _hero_spot: SpotLight3D
 var _lm_shader: Shader = preload("res://shaders/a8_garage_lm.gdshader")
@@ -54,6 +55,7 @@ func _ready() -> void:
 	_distance = default_distance
 	_build_environment()
 	_build_a8_garage_2021()
+	_bay_root = GarageBayBuilder.build_into(self)
 	_build_atmosphere_fx()
 	_apply_camera_transform()
 
@@ -140,11 +142,19 @@ func show_car(car_id: String, accent: Color) -> void:
 		child.queue_free()
 
 	var visual := GameState.instantiate_car_visual(car_id)
+	CarPaintEnhancer.set_studio_mode(visual, true)
 	# Put hero car on both Layer 1 (casts shadow on podium) & Layer 2 (receives crisp studio lighting)
 	_set_layers_recursive(visual, LAYER_GARAGE | LAYER_CAR_STUDIO)
 	_car_mount.add_child(visual)
 
 	var bsize: Vector3 = visual.get_meta("bounds_size", Vector3(2.0, 1.3, 4.5))
+	if _bay_root != null:
+		var shadow_mi := _bay_root.get_node_or_null("CarFloorContactShadow") as MeshInstance3D
+		if shadow_mi != null:
+			var qm := shadow_mi.mesh as QuadMesh
+			if qm != null:
+				qm.size = Vector2(bsize.x * 1.28, bsize.z * 1.18)
+			shadow_mi.visible = true
 	_target_center = Vector3(0.0, bsize.y * 0.44, 0.0)
 	var radius := bsize.length() * 0.5
 	default_distance = clampf(radius * 2.54, 5.8, 6.75)
@@ -247,15 +257,15 @@ func _build_environment() -> void:
 	_hero_spot.shadow_bias = 0.03
 	add_child(_hero_spot)
 
-	# Subtle cool-blue headlight / wet floor bounce in front of the car bumper
+	# Soft overhead cool fill in front of the service bay (raised high so no harsh floor hotspot)
 	var front_blue := OmniLight3D.new()
 	front_blue.name = "FrontBlueFloorBounce"
 	front_blue.light_cull_mask = LAYER_GARAGE
-	front_blue.position = Vector3(-1.1, 0.65, -2.9)
-	front_blue.light_color = Color(0.28, 0.56, 1.0, 1.0)
-	front_blue.light_energy = 1.2
-	front_blue.omni_range = 5.4
-	front_blue.omni_attenuation = 1.55
+	front_blue.position = Vector3(-1.4, 2.35, -3.4)
+	front_blue.light_color = Color(0.54, 0.74, 0.96, 1.0)
+	front_blue.light_energy = 0.45
+	front_blue.omni_range = 7.5
+	front_blue.omni_attenuation = 1.45
 	add_child(front_blue)
 
 	# Cool cyan-ice ambient lift over the indoor water pool & sloped ramp edge
@@ -273,12 +283,64 @@ func _build_environment() -> void:
 	var warm_left := OmniLight3D.new()
 	warm_left.name = "LeftCorridorWarmGlow"
 	warm_left.light_cull_mask = LAYER_GARAGE
-	warm_left.position = Vector3(12.2, 2.2, -1.8)
+	warm_left.position = Vector3(13.2, 3.6, -2.6)
 	warm_left.light_color = Color(1.0, 0.80, 0.58, 1.0)
-	warm_left.light_energy = 1.55
+	warm_left.light_energy = 1.10
 	warm_left.omni_range = 16.0
 	warm_left.omni_attenuation = 1.45
 	add_child(warm_left)
+
+	# Smooth top-down wall wash over the roll-up shutter door & adjacent tire rack (no point hotspot)
+	var shutter_light := SpotLight3D.new()
+	shutter_light.name = "ShutterDoorWashLight"
+	shutter_light.light_cull_mask = LAYER_GARAGE
+	shutter_light.position = Vector3(10.5, 4.35, 6.2)
+	shutter_light.look_at_from_position(
+		Vector3(10.5, 4.35, 6.2), Vector3(12.45, 1.35, 6.0), Vector3.UP
+	)
+	shutter_light.light_color = Color(0.84, 0.91, 1.0, 1.0)
+	shutter_light.light_energy = 3.8
+	shutter_light.spot_range = 11.5
+	shutter_light.spot_angle = 58.0
+	shutter_light.spot_attenuation = 1.25
+	add_child(shutter_light)
+
+	# Warm workshop under-cabinet task spill over the mechanic workbench & tool chest
+	var bench_light := OmniLight3D.new()
+	bench_light.name = "WorkbenchTaskLight"
+	bench_light.light_cull_mask = LAYER_GARAGE
+	bench_light.position = Vector3(9.8, 2.05, 8.25)
+	bench_light.light_color = Color(1.0, 0.88, 0.72, 1.0)
+	bench_light.light_energy = 2.2
+	bench_light.omni_range = 7.8
+	bench_light.omni_attenuation = 1.45
+	add_child(bench_light)
+
+	# Subtle garage bay light on the opposite -X workshop wall for 360-degree Garage orbit
+	var opp_light := OmniLight3D.new()
+	opp_light.name = "OppositeBayLight"
+	opp_light.light_cull_mask = LAYER_GARAGE
+	opp_light.position = Vector3(-6.2, 2.75, -0.4)
+	opp_light.light_color = Color(0.88, 0.92, 1.0, 1.0)
+	opp_light.light_energy = 2.0
+	opp_light.omni_range = 9.0
+	opp_light.omni_attenuation = 1.45
+	add_child(opp_light)
+
+	# Soft wash light on the rear industrial shutter door (visible when orbiting behind car)
+	var rear_shutter_light := SpotLight3D.new()
+	rear_shutter_light.name = "RearShutterWashLight"
+	rear_shutter_light.light_cull_mask = LAYER_GARAGE
+	rear_shutter_light.position = Vector3(0.0, 4.35, -10.8)
+	rear_shutter_light.look_at_from_position(
+		Vector3(0.0, 4.35, -10.8), Vector3(0.0, 1.35, -13.15), Vector3.UP
+	)
+	rear_shutter_light.light_color = Color(0.84, 0.90, 1.0, 1.0)
+	rear_shutter_light.light_energy = 3.2
+	rear_shutter_light.spot_range = 10.0
+	rear_shutter_light.spot_angle = 56.0
+	rear_shutter_light.spot_attenuation = 1.25
+	add_child(rear_shutter_light)
 
 	# --- LAYER 2 (HERO CAR STUDIO LIGHTING - VIVID PAINT AGAINST DARK HANGAR) ---
 	var car_key := DirectionalLight3D.new()
@@ -414,13 +476,13 @@ func _upgrade_garage_materials(node: Node, lm_main: Texture2D, lm_details: Textu
 							sm.set_shader_parameter("roughness_val", 0.78)
 						else:
 							# Deep charcoal concrete walls, sloped ramp & louvered columns (readable dark geometry)
-							var wall_energy := 0.54 if is_dark else (0.62 if is_details else 0.60)
-							sm.set_shader_parameter("tint_color", Vector3(0.76, 0.78, 0.84))
+							var wall_energy := 0.64 if is_dark else (0.70 if is_details else 0.68)
+							sm.set_shader_parameter("tint_color", Vector3(0.78, 0.80, 0.85))
 							sm.set_shader_parameter("lm_energy", wall_energy)
-							sm.set_shader_parameter("lm_contrast", 1.52 if is_dark else 1.44)
+							sm.set_shader_parameter("lm_contrast", 1.44 if is_dark else 1.38)
 							sm.set_shader_parameter("lm_emission_share", 0.38)
-							sm.set_shader_parameter("lm_min_floor", 0.026 if is_dark else 0.036)
-							sm.set_shader_parameter("albedo_direct_scale", 0.46)
+							sm.set_shader_parameter("lm_min_floor", 0.036 if is_dark else 0.044)
+							sm.set_shader_parameter("albedo_direct_scale", 0.54)
 							sm.set_shader_parameter("roughness_val", 0.34 if is_metal else 0.66)
 							sm.set_shader_parameter("metallic_val", 0.62 if is_metal else 0.04)
 							sm.set_shader_parameter("specular_val", 0.52)
@@ -509,16 +571,16 @@ func _upgrade_garage_materials(node: Node, lm_main: Texture2D, lm_details: Textu
 					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 					mi.set_surface_override_material(s, bm)
 				elif mname == "decal_roadmarks":
-					# Vivid warm amber-orange podium circle & floor stripes matching A8 screenshot
+					# Subtle painted amber epoxy garage floor lane stripes
 					var dm := StandardMaterial3D.new()
 					dm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 					dm.albedo_texture = base_tex
-					dm.albedo_color = Color(1.0, 0.72, 0.28, 0.92)
+					dm.albedo_color = Color(0.95, 0.68, 0.28, 0.78)
 					dm.emission_enabled = true
 					dm.emission_texture = base_tex
-					dm.emission = Color(0.92, 0.52, 0.12, 1.0)
-					dm.emission_energy_multiplier = 0.42
-					dm.roughness = 0.36
+					dm.emission = Color(0.88, 0.50, 0.12, 1.0)
+					dm.emission_energy_multiplier = 0.22
+					dm.roughness = 0.42
 					dm.vertex_color_use_as_albedo = true
 					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 					mi.set_surface_override_material(s, dm)
@@ -540,35 +602,35 @@ func _build_atmosphere_fx() -> void:
 	# 1. Left far corridor wall base (soft warm-grey mist)
 	_add_mist_ribbon(
 		fog_band_tex,
-		Vector3(10.6, 1.32, -2.4),
+		Vector3(10.6, 1.42, -2.4),
 		Vector3(0.0, -76.0, 0.0),
 		Vector2(18.0, 2.6),
-		Color(0.80, 0.78, 0.76, 0.24),
+		Color(0.80, 0.78, 0.76, 0.22),
 		Vector2(0.011, 0.0),
 		Vector2(-0.007, 0.0),
-		0.02
+		0.12
 	)
 	# 2. Water pool & sloped ramp edge (delicate icy-cyan mist)
 	_add_mist_ribbon(
 		fog_band_tex,
-		Vector3(-1.0, 1.08, 15.0),
+		Vector3(-1.0, 1.18, 15.0),
 		Vector3(0.0, -14.0, 0.0),
 		Vector2(24.0, 2.5),
-		Color(0.58, 0.78, 0.88, 0.22),
+		Color(0.58, 0.78, 0.88, 0.20),
 		Vector2(0.010, 0.0),
 		Vector2(-0.006, 0.0),
-		-0.18
+		-0.07
 	)
 	# 3. Opposite-side far surround mist for seamless 360-degree garage orbit
 	_add_mist_ribbon(
 		fog_band_tex,
-		Vector3(-11.2, 1.35, 1.5),
+		Vector3(-11.2, 1.45, 1.5),
 		Vector3(0.0, 84.0, 0.0),
 		Vector2(20.0, 2.7),
-		Color(0.62, 0.70, 0.80, 0.16),
+		Color(0.62, 0.70, 0.80, 0.15),
 		Vector2(0.009, 0.0),
 		Vector2(-0.005, 0.0),
-		0.02
+		0.12
 	)
 
 

@@ -1,0 +1,121 @@
+shader_type spatial;
+render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
+
+// WebGL2 / Mobile friendly multi-layer automotive clearcoat shader.
+// Eliminates the flat "white clay / plastic" look without ray tracing via:
+//   1. View-angle metallic flop (deepens grazing angles for liquid-metal depth)
+//   2. Subtle procedural micro-flake shimmer
+//   3. Virtual studio softbox / horizon-split clearcoat reflection modulated by Fresnel
+//   4. Native PBR clearcoat glaze over decals & liveries
+
+uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_disable;
+uniform vec4 albedo_tint : source_color = vec4(1.0, 1.0, 1.0, 1.0);
+uniform float metallic_base : hint_range(0.0, 1.0) = 0.72;
+uniform float roughness_base : hint_range(0.04, 0.8) = 0.22;
+uniform float clearcoat_amount : hint_range(0.0, 1.0) = 1.0;
+uniform float clearcoat_rough : hint_range(0.01, 0.3) = 0.055;
+
+// Studio vs Outdoor reflection controls
+uniform float studio_mode : hint_range(0.0, 1.0) = 1.0;
+uniform float reflection_boost : hint_range(0.0, 1.2) = 0.42;
+uniform float flop_strength : hint_range(0.0, 0.65) = 0.34;
+uniform float flake_strength : hint_range(0.0, 0.25) = 0.015;
+uniform float flake_scale = 420.0;
+
+varying vec3 v_local_pos;
+
+float hash31(vec3 p) {
+	p = fract(p * vec3(443.8975, 397.2973, 491.1871));
+	p += dot(p.zxy, p.yxz + 19.19);
+	return fract(p.x * p.y * p.z);
+}
+
+// High-contrast virtual reflection probe (softbox strips in studio, crisp sky/horizon outdoors)
+vec3 sample_virtual_reflection(vec3 r_world, float is_studio) {
+	vec3 r = normalize(r_world);
+	float ry = r.y;
+
+	// --- 1. Studio dark hangar with crisp overhead LED softbox strips ---
+	// Deep moody lower floor bounce vs dark ceiling + vivid overhead light bars
+	vec3 studio_floor = mix(vec3(0.04, 0.055, 0.08), vec3(0.16, 0.21, 0.28), smoothstep(-0.45, -0.02, ry));
+	vec3 studio_upper = mix(vec3(0.11, 0.145, 0.20), vec3(0.03, 0.04, 0.065), smoothstep(0.0, 0.85, ry));
+	vec3 studio_env = mix(studio_floor, studio_upper, smoothstep(-0.04, 0.05, ry));
+
+	// Horizon crisp rim band (simulates bright bay walls / light strip along horizon)
+	float horizon_rim = exp(-abs(ry - 0.04) * 14.0) * (0.55 + 0.45 * abs(r.x));
+	studio_env += vec3(0.46, 0.58, 0.72) * horizon_rim * 0.55;
+
+	// Primary long overhead softbox light strip sweeping across hood/roof/fenders
+	float strip_main = smoothstep(0.42, 0.62, ry) * (1.0 - smoothstep(0.76, 0.90, ry))
+		* exp(-abs(r.x * 0.85 + r.z * 0.35) * 4.8);
+	// Secondary flanking cool-white LED strip
+	float strip_side_a = smoothstep(0.18, 0.30, ry) * (1.0 - smoothstep(0.42, 0.52, ry))
+		* exp(-abs(r.z - 0.55) * 5.5);
+	float strip_side_b = smoothstep(0.22, 0.34, ry) * (1.0 - smoothstep(0.46, 0.56, ry))
+		* exp(-abs(r.z + 0.58) * 5.2);
+
+	studio_env += vec3(1.15, 1.20, 1.28) * strip_main * 1.15;
+	studio_env += vec3(0.78, 0.94, 1.12) * strip_side_a * 0.72;
+	studio_env += vec3(1.00, 0.92, 0.82) * strip_side_b * 0.55;
+
+	// --- 2. Outdoor coastal track crisp horizon-split reflection ---
+	vec3 out_ground = mix(vec3(0.06, 0.07, 0.08), vec3(0.24, 0.25, 0.27), smoothstep(-0.4, 0.0, ry));
+	vec3 out_sky = mix(vec3(0.78, 0.86, 0.96), vec3(0.24, 0.44, 0.74), smoothstep(0.0, 0.75, ry));
+	vec3 out_env = mix(out_ground, out_sky, smoothstep(-0.02, 0.03, ry));
+	float out_horizon = exp(-abs(ry - 0.03) * 16.0);
+	out_env += vec3(0.85, 0.88, 0.92) * out_horizon * 0.35;
+
+	return mix(out_env, studio_env, is_studio);
+}
+
+void vertex() {
+	v_local_pos = VERTEX;
+}
+
+void fragment() {
+	vec4 tex = texture(albedo_tex, UV);
+	vec3 base_col = tex.rgb * albedo_tint.rgb;
+	float luma = dot(base_col, vec3(0.299, 0.587, 0.114));
+
+	// Preserve clean luminous saturation on teal/white decals, apply deeper metallic flop on body paint
+	float sat = max(base_col.r, max(base_col.g, base_col.b)) - min(base_col.r, min(base_col.g, base_col.b));
+	float paint_mask = 1.0 - smoothstep(0.35, 0.72, sat);
+
+	float ndotv = clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0);
+	float fresnel = pow(1.0 - ndotv, 4.2);
+
+	// 1. Metallic Flop: rich bright core at facing angle, deep liquid-steel dropoff at oblique angles
+	float flop = mix(1.0 - flop_strength * (0.45 + 0.55 * paint_mask), 1.08, pow(ndotv, 0.75));
+	// Keep dark obsidian blacks deeply grounded, boost silver metallic presence
+	vec3 shaded_albedo = base_col * flop;
+
+	// 2. Ultra-fine metallic flake micro-glint (subtle satin-metal luster without noisy white speckles)
+	vec3 flake_cell = floor(v_local_pos * flake_scale);
+	float flake = hash31(flake_cell);
+	float flake_spark = smoothstep(0.84, 0.995, flake) * pow(ndotv, 2.2) * smoothstep(0.08, 0.35, luma);
+	shaded_albedo += mix(base_col, vec3(0.88, 0.93, 1.0), 0.28) * flake_spark * flake_strength * paint_mask;
+
+	// 3. Adaptive metallic & roughness: bright matte/vinyl decals look slightly less metallic than raw paint
+	float dyn_metallic = metallic_base * mix(0.38, 1.0, paint_mask) * mix(0.88, 1.0, smoothstep(0.05, 0.25, luma));
+	float dyn_roughness = mix(roughness_base + 0.07, roughness_base, paint_mask);
+
+	// 4. Virtual studio/sky clearcoat reflection stripe (gives wet-glass sheen without ray tracing)
+	vec3 r_view = reflect(-normalize(VIEW), normalize(NORMAL));
+	vec3 r_world = normalize((INV_VIEW_MATRIX * vec4(r_view, 0.0)).xyz);
+	vec3 virt_refl = sample_virtual_reflection(r_world, studio_mode);
+
+	// Clearcoat dielectric Fresnel (F0 = 0.045) + subtle base metallic reflection contribution
+	float coat_fresnel = 0.045 + 0.955 * fresnel;
+	// Attenuate reflection inside deeply occluded panel crevices (very low luma AO seams)
+	float ao_guard = smoothstep(0.012, 0.065, luma);
+	vec3 refl_tint = mix(vec3(1.0), base_col * 1.15 + vec3(0.18), 0.28 * paint_mask);
+	vec3 clearcoat_glint = virt_refl * refl_tint * coat_fresnel * reflection_boost * (0.45 + 0.55 * ao_guard);
+
+	ALBEDO = clamp(shaded_albedo, vec3(0.0), vec3(1.0));
+	METALLIC = dyn_metallic;
+	ROUGHNESS = dyn_roughness;
+	SPECULAR = 0.72;
+	CLEARCOAT = clearcoat_amount;
+	CLEARCOAT_ROUGHNESS = clearcoat_rough;
+	EMISSION = clearcoat_glint;
+}

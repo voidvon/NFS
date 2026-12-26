@@ -565,6 +565,24 @@ def main() -> int:
             out_runs.append((cur_p, cur_y))
         return out_runs
 
+    # Also load the 15 shared 8-stage corridors so:
+    # 1) Missing mountain/old-town stage roads (e.g. Longhu North, Meihailing, Dongpingshan, Yunding, Huwei)
+    #    are injected into Free Roam chunks & overview minimap -> 100% unified Xiamen Island map!
+    # 2) Buildings overlapping widened 12-14m stage corridors are cleanly excluded in BOTH modes.
+    stage_net_path = OUT_DIR / "xiamen_track_network.json"
+    stage_shared_edges: List[dict] = []
+    stage_corridor_pts = np.zeros((0, 3), dtype=np.float64)  # [x, z, clear_r]
+    if stage_net_path.exists():
+        sn = json.loads(stage_net_path.read_text(encoding="utf-8"))
+        stage_shared_edges = sn.get("shared_edges", [])
+        sc_list = []
+        for se in stage_shared_edges:
+            clear_r = float(se.get("width_m", 13.0)) * 0.5 + 3.0
+            for p in se.get("pts", []):
+                sc_list.append([float(p[0]), float(p[2]), clear_r])
+        if sc_list:
+            stage_corridor_pts = np.asarray(sc_list, dtype=np.float64)
+
     for e in road_sources:
         wid = e["id"]
         if wid in seen_way_ids:
@@ -649,6 +667,76 @@ def main() -> int:
                     }
                 )
 
+    # 2b. Inject missing segments of the 15 shared 8-stage mountain/old-town corridors into Free Roam
+    #     so every mountain touge road (Shangli/Longhu/Meihailing/Dongpingshan/Yunding/Huwei) is
+    #     physically built & drivable in Free Roam and visible on the Free Roam island minimap!
+    injected_stage_roads = 0
+    if stage_shared_edges:
+        existing_road_pts_list = [pt for r in roads for pt in r["pts"]]
+        if len(track_open_pts) > 0:
+            existing_road_pts_list.extend([(float(p[0]), float(p[1])) for p in track_open_pts])
+        existing_arr = np.asarray(existing_road_pts_list, dtype=np.float64) if existing_road_pts_list else np.zeros((0, 2))
+        next_synth_id = 9000100
+        for se in stage_shared_edges:
+            epts = se.get("pts", [])
+            if len(epts) < 2:
+                continue
+            rkind = str(se.get("road_kind", "touge"))
+            ewidth = float(se.get("width_m", 12.5))
+            elabel = str(se.get("label", se.get("id", "山海公路")))
+            # For touge edges (M1..M4, S6), always keep full smooth mountain road in Free Roam;
+            # for city/foothill edges, inject only stretches > 12m away from existing Free Roam roads.
+            keep_flags = []
+            for p in epts:
+                px, py, pz = float(p[0]), float(p[1]), float(p[2])
+                if rkind == "touge" or len(existing_arr) == 0:
+                    keep_flags.append(True)
+                else:
+                    d2 = (existing_arr[:, 0] - px) ** 2 + (existing_arr[:, 1] - pz) ** 2
+                    keep_flags.append(float(np.min(d2)) > 12.0 * 12.0)
+            # Dilate by 2 samples so injected runs connect cleanly into existing Free Roam streets
+            kf = list(keep_flags)
+            for k in range(len(keep_flags)):
+                if keep_flags[k]:
+                    for d in (-2, -1, 1, 2):
+                        if 0 <= k + d < len(kf):
+                            kf[k + d] = True
+            # Split into contiguous runs (every 2nd point = ~10m step for lean JSON)
+            k = 0
+            while k < len(epts):
+                if not kf[k]:
+                    k += 1
+                    continue
+                j = k
+                while j < len(epts) and kf[j]:
+                    j += 1
+                if j - k >= 3:
+                    idxs = list(range(k, j, 2))
+                    if idxs[-1] != j - 1:
+                        idxs.append(j - 1)
+                    sp = [[round(float(epts[ii][0]), 2), round(float(epts[ii][2]), 2)] for ii in idxs]
+                    sy = [round(float(epts[ii][1]) - 0.14, 2) for ii in idxs]
+                    has_br = any(int(epts[ii][3]) == 1 for ii in idxs if len(epts[ii]) > 3)
+                    roads.append(
+                        {
+                            "id": next_synth_id,
+                            "name": elabel,
+                            "class": "tertiary",
+                            "stage_network": True,
+                            "width": ewidth,
+                            "elevation": 0.0,
+                            "bridge": has_br,
+                            "stub": False,
+                            "oneway": False,
+                            "pts": sp,
+                            "ys": sy,
+                        }
+                    )
+                    next_synth_id += 1
+                    injected_stage_roads += 1
+                k = j
+    print(f"Injected {injected_stage_roads} shared 8-stage mountain/old-town road runs into Free Roam chunks")
+
     # 3. Landuse polygons (water, park, forest/wood, beach)
     land_polys = []
     for e in extra["elements"]:
@@ -715,9 +803,10 @@ def main() -> int:
                     }
                 )
 
-    # 4. Buildings inside Xiamen Island (skip buildings clipping into Qianpu underpass walls/ramps)
+    # 4. Buildings inside Xiamen Island (skip buildings clipping Qianpu underpass OR 8-stage corridors)
     buildings = []
     skipped_underpass_bldgs = 0
+    skipped_stage_bldgs = 0
     style_counts = Counter()
     for e in bldg["elements"]:
         geom = e.get("geometry", [])
@@ -750,6 +839,29 @@ def main() -> int:
                 )
                 if min_vd < 16.5:
                     skipped_underpass_bldgs += 1
+                    continue
+        if len(stage_corridor_pts) > 0:
+            dc_s = np.hypot(stage_corridor_pts[:, 0] - cx, stage_corridor_pts[:, 1] - cz)
+            if float(np.min(dc_s)) < 48.0:
+                hit_stage = False
+                for px, pz in spts:
+                    dv = np.hypot(stage_corridor_pts[:, 0] - px, stage_corridor_pts[:, 1] - pz)
+                    mi = int(np.argmin(dv))
+                    if dv[mi] < float(stage_corridor_pts[mi, 2]):
+                        hit_stage = True
+                        break
+                if not hit_stage:
+                    # Also check edge midpoints so long walls cannot slice across road edge
+                    for si in range(len(spts)):
+                        mx = 0.5 * (spts[si][0] + spts[(si + 1) % len(spts)][0])
+                        mz = 0.5 * (spts[si][1] + spts[(si + 1) % len(spts)][1])
+                        dv = np.hypot(stage_corridor_pts[:, 0] - mx, stage_corridor_pts[:, 1] - mz)
+                        mi = int(np.argmin(dv))
+                        if dv[mi] < float(stage_corridor_pts[mi, 2]):
+                            hit_stage = True
+                            break
+                if hit_stage:
+                    skipped_stage_bldgs += 1
                     continue
         district = classify_district(cx, cz)
         style, height = infer_building_style_height(e.get("tags", {}), area, district)
@@ -868,6 +980,15 @@ def main() -> int:
                     "road": r["name"],
                 }
 
+    def infer_lake_water_y(lpts: List[Tuple[float, float]]) -> float:
+        cx_l = sum(p[0] for p in lpts) / len(lpts)
+        cz_l = sum(p[1] for p in lpts) / len(lpts)
+        ys_l = [hmap.sample(cx_l, cz_l)] + [hmap.sample(p[0], p[1]) for p in lpts[:: max(1, len(lpts) // 8)]]
+        med_y = float(np.median(ys_l))
+        if med_y < 5.0:
+            return 0.21
+        return round(float(np.percentile(ys_l, 30)) + 0.12, 2)
+
     # Overview file for HLOD island shell & dynamic minimap
     overview = {
         "scale": WORLD_SCALE,
@@ -882,7 +1003,7 @@ def main() -> int:
         "island_polygon": island_poly,
         "islets": islets,
         "lakes": [
-            {"name": lp["name"], "pts": lp["pts"]}
+            {"name": lp["name"], "water_y": infer_lake_water_y(lp["pts"]), "pts": lp["pts"]}
             for lp in land_polys
             if lp["kind"] == "water" and lp["area"] > 8000.0
         ],
@@ -900,7 +1021,7 @@ def main() -> int:
         "major_roads": [
             {"name": r["name"], "class": r["class"], "width": r["width"], "pts": r["pts"]}
             for r in roads
-            if r["class"] in ("trunk", "motorway", "primary", "runway")
+            if r["class"] in ("trunk", "motorway", "primary", "runway") or r.get("stage_network")
         ],
     }
     ov_path = OUT_DIR / "xiamen_overview.json"
@@ -1009,7 +1130,7 @@ def main() -> int:
 
     img.save(PREVIEW_PNG)
 
-    print(f"Roads kept: {len(roads)}, Land polys: {len(land_polys)}, Buildings: {len(buildings)} (skipped {skipped_underpass_bldgs} overlapping underpass)")
+    print(f"Roads kept: {len(roads)}, Land polys: {len(land_polys)}, Buildings: {len(buildings)} (skipped {skipped_underpass_bldgs} underpass, {skipped_stage_bldgs} stage-corridor)")
     print(f"Building styles: {dict(style_counts)}")
     print(f"Chunks: {len(chunk_index)} ({total_chunk_bytes/1048576:.2f} MB JSON)")
     print(f"Overview: {ov_path} ({ov_path.stat().st_size/1024:.1f} KB)")

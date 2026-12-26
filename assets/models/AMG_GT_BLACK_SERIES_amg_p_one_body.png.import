@@ -2,21 +2,21 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://d1f6bao1itgnd"
-path.s3tc="res://.godot/imported/AMG_GT_BLACK_SERIES_car_mercedes_benz_amg_gt_black_series_occ.png-e85abcdfde5b5da10f55d793e3ecbd96.s3tc.ctex"
-path.etc2="res://.godot/imported/AMG_GT_BLACK_SERIES_car_mercedes_benz_amg_gt_black_series_occ.png-e85abcdfde5b5da10f55d793e3ecbd96.etc2.ctex"
+uid="uid://b1fsuktm6g28c"
+path.s3tc="res://.godot/imported/AMG_GT_BLACK_SERIES_amg_p_one_body.png-58d6d5c9a47803f0eba726b7dcae4a62.s3tc.ctex"
+path.etc2="res://.godot/imported/AMG_GT_BLACK_SERIES_amg_p_one_body.png-58d6d5c9a47803f0eba726b7dcae4a62.etc2.ctex"
 metadata={
 "imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 generator_parameters={
-"md5": "910cbad237c48e34208c2c37ab294219"
+"md5": "8f8e7fe3df4d3ae03c3ea7b2854ce6d4"
 }
 
 [deps]
 
-source_file="res://assets/models/AMG_GT_BLACK_SERIES_car_mercedes_benz_amg_gt_black_series_occ.png"
-dest_files=["res://.godot/imported/AMG_GT_BLACK_SERIES_car_mercedes_benz_amg_gt_black_series_occ.png-e85abcdfde5b5da10f55d793e3ecbd96.s3tc.ctex", "res://.godot/imported/AMG_GT_BLACK_SERIES_car_mercedes_benz_amg_gt_black_series_occ.png-e85abcdfde5b5da10f55d793e3ecbd96.etc2.ctex"]
+source_file="res://assets/models/AMG_GT_BLACK_SERIES_amg_p_one_body.png"
+dest_files=["res://.godot/imported/AMG_GT_BLACK_SERIES_amg_p_one_body.png-58d6d5c9a47803f0eba726b7dcae4a62.s3tc.ctex", "res://.godot/imported/AMG_GT_BLACK_SERIES_amg_p_one_body.png-58d6d5c9a47803f0eba726b7dcae4a62.etc2.ctex"]
 
 [params]
 

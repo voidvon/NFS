@@ -193,7 +193,6 @@ func _setup_styles() -> void:
 	_card_style_idle.bg_color = Color(0.09, 0.105, 0.14, 0.96)
 	_card_style_idle.set_border_width_all(1)
 	_card_style_idle.border_color = Color(0.22, 0.27, 0.35, 0.8)
-	_card_style_idle.set_corner_radius_all(14)
 
 	_card_style_active = _card_style_idle.duplicate() as StyleBoxFlat
 	_card_style_active.border_color = accent_color.lerp(Color.WHITE, 0.15)
@@ -205,7 +204,6 @@ func _setup_styles() -> void:
 	badge_style.bg_color = Color(accent_color.r, accent_color.g, accent_color.b, 0.18)
 	badge_style.border_color = Color(accent_color.r, accent_color.g, accent_color.b, 0.65)
 	badge_style.set_border_width_all(1)
-	badge_style.set_corner_radius_all(10)
 	badge_style.content_margin_left = 10.0
 	badge_style.content_margin_right = 10.0
 	badge_style.content_margin_top = 3.0

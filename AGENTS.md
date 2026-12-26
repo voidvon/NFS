@@ -15,6 +15,10 @@
 - **环境贴图来源**：《狂野飙车8》环境贴图（`assets/textures/env/`）。
 - **主赛道起点**：双子塔（世茂海峡大厦）下方演武大桥路段（`HuandaoTrackBuilder.START_SAMPLE_IDX = 114`）。
 
+## UI 视觉风格规范
+- **全局直角风格（严禁圆角）**：项目所有 UI 界面元素——包括卡片、按钮、弹窗、缩略图框、进度条、悬浮面板与共享主题（`StyleBoxFlat`、`.tscn`、`.tres` 及自定义 `_draw()` 矩形控件）——统一采用**锐利直角（`corner_radius = 0`）**，禁止设置圆角（禁止 `set_corner_radius_all(>0)`、`corner_radius_* > 0` 或胶囊圆角条）。
+- 仅功能性圆形符号本身（如小地图雷达标记点、秒表图标、图标 SVG 内部几何）不受矩形直角限制；后续新增或修改任何 UI 页面时均须严格遵循 0px 直角规范（参考首页 `scenes/home.tscn` 卡片风格）。
+
 ## 开发与验证约定
 - Godot 二进制：`/opt/homebrew/bin/godot`（4.8 Mobile 渲染器）；Python 环境：`/Volumes/DATA/Space/NFS/.venv/bin/python3`。
 - 临时测试/截图脚本放到对话 scratch 目录，不写入项目仓库。

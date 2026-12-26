@@ -1,6 +1,5 @@
 extends Control
 
-const TITLE_FONT: Font = preload("res://resources/lobby_title_font.tres")
 const BODY_FONT: Font = preload("res://resources/racing_font.tres")
 
 # Exact reference palette sampled from design mockup
@@ -25,31 +24,25 @@ var _bar_values: Dictionary = {
 	"nitro": 0.58,
 }
 
-# Settings modal state
-var _settings_modal: Control
-var _settings_open: bool = false
-var _set_tilt_btn: Button
-var _set_keys_btn: Button
-var _set_sens_row: HBoxContainer
-var _set_sens_slider: HSlider
-var _set_sens_val: Label
-var _set_fps_btn: Button
-var _set_tod_btn: Button
-var _set_music_btn: Button
-var _set_audio_btn: Button
+# Full-screen animated settings overlay
+var _settings_overlay: SettingsOverlay
+var _lobby_ui_tween: Tween = null
 
 @onready var _viewport: SubViewport = $BackgroundViewport/SubViewport
 @onready var _bg_container: SubViewportContainer = $BackgroundViewport
-@onready var _car_name_label: Label = $UI/CarSpecCard/VBox/CarNameLabel
-@onready var _bar_speed: Control = $UI/CarSpecCard/VBox/StatsBox/SpeedRow/BarCanvas
-@onready var _bar_accel: Control = $UI/CarSpecCard/VBox/StatsBox/AccelRow/BarCanvas
-@onready var _bar_handling: Control = $UI/CarSpecCard/VBox/StatsBox/HandlingRow/BarCanvas
-@onready var _bar_nitro: Control = $UI/CarSpecCard/VBox/StatsBox/NitroRow/BarCanvas
+@onready var _left_column: Control = $UI/LeftColumn
+@onready var _top_right_row: Control = $UI/TopRightRow
+@onready var _car_name_label: Label = $UI/TopRightRow/CarSpecCard/VBox/CarNameLabel
+@onready var _stats_box: VBoxContainer = $UI/TopRightRow/CarSpecCard/VBox/StatsBox
+@onready var _bar_speed: Control = _stats_box.get_node("SpeedRow/BarCanvas") as Control
+@onready var _bar_accel: Control = _stats_box.get_node("AccelRow/BarCanvas") as Control
+@onready var _bar_handling: Control = _stats_box.get_node("HandlingRow/BarCanvas") as Control
+@onready var _bar_nitro: Control = _stats_box.get_node("NitroRow/BarCanvas") as Control
 @onready var _race_btn: Button = $UI/LeftColumn/MenuCards/RaceBtn
 @onready var _roam_btn: Button = $UI/LeftColumn/MenuCards/FreeRoamBtn
 @onready var _garage_btn: Button = $UI/LeftColumn/MenuCards/GarageBtn
-@onready var _settings_btn: Button = $UI/SettingsBtn
-@onready var _gear_icon: TextureRect = $UI/SettingsBtn/GearIcon
+@onready var _settings_btn: Button = $UI/TopRightRow/SettingsBtn
+@onready var _gear_icon: TextureRect = $UI/TopRightRow/SettingsBtn/GearIcon
 
 
 func _ready() -> void:
@@ -58,7 +51,7 @@ func _ready() -> void:
 
 	_stage = ShowroomStage.new()
 	_stage.default_yaw_deg = -128.0
-	_stage.default_pitch_deg = 13.0
+	_stage.default_pitch_deg = 10.8
 	_stage.default_distance = 6.3
 	_stage.screen_shift_right = -0.88
 	_stage.auto_rotate = false
@@ -81,7 +74,7 @@ func _ready() -> void:
 			AudioManager.play_ui_click()
 			GameState.go_garage()
 	)
-	_settings_btn.pressed.connect(_toggle_settings_modal)
+	_settings_btn.pressed.connect(_toggle_settings)
 
 	_wire_card_hover(_race_btn)
 	_wire_card_hover(_roam_btn)
@@ -90,23 +83,16 @@ func _ready() -> void:
 	_wire_stat_bars()
 
 	_build_car_loading_indicator()
-	_build_settings_modal()
-	if not GameState.mobile_controls_changed.is_connected(_refresh_settings_ui):
-		GameState.mobile_controls_changed.connect(_refresh_settings_ui)
+	_build_settings_overlay()
 
 	AudioManager.play_music_mode("frontend")
 	_refresh_selected_car()
 
 
-func _exit_tree() -> void:
-	if GameState.mobile_controls_changed.is_connected(_refresh_settings_ui):
-		GameState.mobile_controls_changed.disconnect(_refresh_settings_ui)
-
-
 func _unhandled_input(event: InputEvent) -> void:
-	if _settings_open:
+	if _settings_overlay != null and _settings_overlay.is_open():
 		if event.is_action_pressed("game_pause"):
-			_set_settings_open(false)
+			_settings_overlay.close()
 			get_viewport().set_input_as_handled()
 		return
 	if event.is_action_pressed("drive_reset"):
@@ -163,49 +149,33 @@ func _draw_stat_bar(ctrl: Control, key: String, is_cyan_gradient: bool) -> void:
 	if sz.x < 4.0 or sz.y < 4.0:
 		return
 	var bar_h := 7.0
-	var radius := bar_h * 0.5
 	var y0 := (sz.y - bar_h) * 0.5
-	var cy := sz.y * 0.5
 
-	# Full capsule track (light neutral grey matching reference)
-	_draw_capsule(ctrl, 0.0, y0, sz.x, bar_h, BAR_TRACK_COLOR)
+	# Full right-angle track (light neutral grey matching reference)
+	ctrl.draw_rect(Rect2(0.0, y0, sz.x, bar_h), BAR_TRACK_COLOR, true)
 
 	var frac := clampf(float(_bar_values.get(key, 0.5)), 0.06, 1.0)
 	var fill_w := maxf(sz.x * frac, bar_h)
 	if not is_cyan_gradient:
-		_draw_capsule(ctrl, 0.0, y0, fill_w, bar_h, BAR_SLATE_COLOR)
+		ctrl.draw_rect(Rect2(0.0, y0, fill_w, bar_h), BAR_SLATE_COLOR, true)
 		return
 
-	# Smooth dark-slate to vibrant-cyan gradient capsule for "极速" bar
+	# Smooth dark-slate to vibrant-cyan gradient bar for "极速" bar
 	var segs := 28
-	var inner_start := radius
-	var inner_end := maxf(fill_w - radius, radius)
-	var span := maxf(inner_end - inner_start, 0.001)
-	ctrl.draw_circle(Vector2(radius, cy), radius, BAR_SPEED_LEFT)
 	for i in range(segs):
 		var t0 := float(i) / float(segs)
 		var t1 := float(i + 1) / float(segs)
 		var tm := (t0 + t1) * 0.5
 		var c := _sample_speed_gradient(tm)
-		var x0 := inner_start + t0 * span
-		var x1 := inner_start + t1 * span + 0.6
+		var x0 := t0 * fill_w
+		var x1 := minf(t1 * fill_w + 0.6, fill_w)
 		ctrl.draw_rect(Rect2(x0, y0, x1 - x0, bar_h), c, true)
-	ctrl.draw_circle(Vector2(inner_end, cy), radius, BAR_SPEED_RIGHT)
 
 
 func _sample_speed_gradient(t: float) -> Color:
 	if t < 0.48:
 		return BAR_SPEED_LEFT.lerp(BAR_SPEED_MID, t / 0.48)
 	return BAR_SPEED_MID.lerp(BAR_SPEED_RIGHT, (t - 0.48) / 0.52)
-
-
-func _draw_capsule(ctrl: Control, x: float, y: float, w: float, h: float, col: Color) -> void:
-	var r := minf(h * 0.5, w * 0.5)
-	var cy := y + h * 0.5
-	ctrl.draw_circle(Vector2(x + r, cy), r, col)
-	if w > r * 2.0:
-		ctrl.draw_rect(Rect2(x + r, y, w - r * 2.0, h), col, true)
-		ctrl.draw_circle(Vector2(x + w - r, cy), r, col)
 
 
 func _format_lobby_car_name(car: Dictionary) -> String:
@@ -340,10 +310,8 @@ func _build_car_loading_indicator() -> void:
 	_car_loading_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var bg := StyleBoxFlat.new()
 	bg.bg_color = BAR_TRACK_COLOR
-	bg.set_corner_radius_all(3)
 	var fg := StyleBoxFlat.new()
 	fg.bg_color = BAR_SPEED_RIGHT
-	fg.set_corner_radius_all(3)
 	_car_loading_bar.add_theme_stylebox_override("background", bg)
 	_car_loading_bar.add_theme_stylebox_override("fill", fg)
 	vb.add_child(_car_loading_bar)
@@ -358,244 +326,49 @@ func _set_car_loading_progress(ratio: float, text: String) -> void:
 	_car_loading_bar.value = clamped * 100.0
 
 
-func _toggle_settings_modal() -> void:
-	_set_settings_open(not _settings_open)
+func _toggle_settings() -> void:
+	if _settings_overlay != null:
+		_settings_overlay.toggle()
 
 
-func _set_settings_open(open: bool) -> void:
-	_settings_open = open
-	if open:
-		_refresh_settings_ui()
-		AudioManager.play_ui_click()
-	else:
-		AudioManager.play_ui_back()
-	if _settings_modal != null:
-		_settings_modal.visible = open
-
-
-func _build_settings_modal() -> void:
-	_settings_modal = Control.new()
-	_settings_modal.name = "LobbySettingsModal"
-	_settings_modal.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_settings_modal.visible = false
-	$UI.add_child(_settings_modal)
-
-	var dimmer := ColorRect.new()
-	dimmer.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dimmer.color = Color(0.05, 0.06, 0.08, 0.56)
-	dimmer.gui_input.connect(
-		func(ev: InputEvent) -> void:
-			if ev is InputEventMouseButton and (ev as InputEventMouseButton).pressed:
-				_set_settings_open(false)
+func _build_settings_overlay() -> void:
+	_settings_overlay = SettingsOverlay.new()
+	(
+		_settings_overlay
+		. set_shortcuts(
+			[
+				{"key": "Enter", "label": "赛事"},
+				{"key": "F", "label": "自由模式"},
+				{"key": "G", "label": "车库"},
+				{"key": "N", "label": "切换时段"},
+				{"key": "R", "label": "复位视角"},
+				{"key": "ESC", "label": "返回"},
+			]
+		)
 	)
-	_settings_modal.add_child(dimmer)
+	_settings_overlay.opened.connect(_fade_lobby_hud.bind(false))
+	_settings_overlay.closed.connect(_fade_lobby_hud.bind(true))
+	$UI.add_child(_settings_overlay)
 
-	var center := CenterContainer.new()
-	center.set_anchors_preset(Control.PRESET_FULL_RECT)
-	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_settings_modal.add_child(center)
 
-	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(400, 0)
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(1.0, 1.0, 1.0, 0.99)
-	sb.content_margin_left = 24.0
-	sb.content_margin_right = 24.0
-	sb.content_margin_top = 20.0
-	sb.content_margin_bottom = 20.0
-	card.add_theme_stylebox_override("panel", sb)
-	center.add_child(card)
-
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 14)
-	card.add_child(vb)
-
-	var header := HBoxContainer.new()
-	vb.add_child(header)
-
-	var title := Label.new()
-	title.text = "游戏设置"
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.add_theme_font_override("font", TITLE_FONT)
-	title.add_theme_font_size_override("font_size", 24)
-	title.add_theme_color_override("font_color", Color(0.067, 0.075, 0.094, 1.0))
-	header.add_child(title)
-
-	var close_btn := _make_modal_btn("关闭", false, 32)
-	close_btn.custom_minimum_size = Vector2(68, 32)
-	close_btn.pressed.connect(func() -> void: _set_settings_open(false))
-	header.add_child(close_btn)
-
-	# Control mode
-	var mode_lbl := Label.new()
-	mode_lbl.text = "移动端操控方式"
-	mode_lbl.add_theme_font_override("font", BODY_FONT)
-	mode_lbl.add_theme_font_size_override("font_size", 13)
-	mode_lbl.add_theme_color_override("font_color", Color(0.32, 0.36, 0.42, 1.0))
-	vb.add_child(mode_lbl)
-
-	var mode_row := HBoxContainer.new()
-	mode_row.add_theme_constant_override("separation", 10)
-	vb.add_child(mode_row)
-
-	_set_tilt_btn = _make_modal_btn("重力感应", false, 38)
-	_set_tilt_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_set_tilt_btn.pressed.connect(
-		func() -> void:
-			AudioManager.play_ui_click()
-			GameState.set_mobile_control_mode(GameState.CONTROL_MODE_TILT)
+func _fade_lobby_hud(show_hud: bool) -> void:
+	if _lobby_ui_tween != null and _lobby_ui_tween.is_valid():
+		_lobby_ui_tween.kill()
+	var target_a := 1.0 if show_hud else 0.0
+	var dur := 0.20 if show_hud else 0.14
+	var delay := 0.16 if show_hud else 0.0
+	_lobby_ui_tween = create_tween().set_parallel(true)
+	(
+		_lobby_ui_tween
+		. tween_property(_left_column, "modulate:a", target_a, dur)
+		. set_delay(delay)
+		. set_trans(Tween.TRANS_CUBIC)
+		. set_ease(Tween.EASE_OUT)
 	)
-	mode_row.add_child(_set_tilt_btn)
-
-	_set_keys_btn = _make_modal_btn("屏幕按键", false, 38)
-	_set_keys_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_set_keys_btn.pressed.connect(
-		func() -> void:
-			AudioManager.play_ui_click()
-			GameState.set_mobile_control_mode(GameState.CONTROL_MODE_BUTTONS)
+	(
+		_lobby_ui_tween
+		. tween_property(_top_right_row, "modulate:a", target_a, dur)
+		. set_delay(delay)
+		. set_trans(Tween.TRANS_CUBIC)
+		. set_ease(Tween.EASE_OUT)
 	)
-	mode_row.add_child(_set_keys_btn)
-
-	_set_sens_row = HBoxContainer.new()
-	_set_sens_row.add_theme_constant_override("separation", 10)
-	vb.add_child(_set_sens_row)
-
-	var sens_lbl := Label.new()
-	sens_lbl.text = "倾斜灵敏度"
-	sens_lbl.add_theme_font_override("font", BODY_FONT)
-	sens_lbl.add_theme_font_size_override("font_size", 13)
-	sens_lbl.add_theme_color_override("font_color", Color(0.20, 0.24, 0.30, 1.0))
-	_set_sens_row.add_child(sens_lbl)
-
-	_set_sens_slider = HSlider.new()
-	_set_sens_slider.min_value = 0.5
-	_set_sens_slider.max_value = 1.5
-	_set_sens_slider.step = 0.05
-	_set_sens_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_set_sens_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_set_sens_slider.value_changed.connect(
-		func(v: float) -> void: GameState.set_tilt_sensitivity(v)
-	)
-	_set_sens_row.add_child(_set_sens_slider)
-
-	_set_sens_val = Label.new()
-	_set_sens_val.custom_minimum_size = Vector2(44, 0)
-	_set_sens_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_set_sens_val.add_theme_font_override("font", BODY_FONT)
-	_set_sens_val.add_theme_font_size_override("font_size", 13)
-	_set_sens_val.add_theme_color_override("font_color", Color(0.14, 0.18, 0.24, 1.0))
-	_set_sens_row.add_child(_set_sens_val)
-
-	# Display & Audio toggles
-	var opt_lbl := Label.new()
-	opt_lbl.text = "画面与音频"
-	opt_lbl.add_theme_font_override("font", BODY_FONT)
-	opt_lbl.add_theme_font_size_override("font_size", 13)
-	opt_lbl.add_theme_color_override("font_color", Color(0.32, 0.36, 0.42, 1.0))
-	vb.add_child(opt_lbl)
-
-	var opt_row := HBoxContainer.new()
-	opt_row.add_theme_constant_override("separation", 8)
-	vb.add_child(opt_row)
-
-	_set_fps_btn = _make_modal_btn("帧率显示: 关", false, 36)
-	_set_fps_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_set_fps_btn.pressed.connect(
-		func() -> void:
-			AudioManager.play_ui_click()
-			GameState.set_fps_overlay_visible(not GameState.show_fps_overlay)
-	)
-	opt_row.add_child(_set_fps_btn)
-
-	_set_tod_btn = _make_modal_btn("动态昼夜", false, 36)
-	_set_tod_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_set_tod_btn.pressed.connect(
-		func() -> void:
-			AudioManager.play_ui_click()
-			GameState.cycle_time_of_day()
-	)
-	opt_row.add_child(_set_tod_btn)
-
-	_set_music_btn = _make_modal_btn("音乐: 开", false, 36)
-	_set_music_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_set_music_btn.pressed.connect(
-		func() -> void:
-			var idx := AudioServer.get_bus_index("Music")
-			if idx >= 0:
-				AudioServer.set_bus_mute(idx, not AudioServer.is_bus_mute(idx))
-			AudioManager.play_ui_click()
-			_refresh_settings_ui()
-	)
-	opt_row.add_child(_set_music_btn)
-
-	_set_audio_btn = _make_modal_btn("总音频: 开", false, 36)
-	_set_audio_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_set_audio_btn.pressed.connect(
-		func() -> void:
-			var idx := AudioServer.get_bus_index("Master")
-			if idx >= 0:
-				AudioServer.set_bus_mute(idx, not AudioServer.is_bus_mute(idx))
-			_refresh_settings_ui()
-	)
-	opt_row.add_child(_set_audio_btn)
-
-	var hint := Label.new()
-	hint.text = "快捷键：Enter 赛事 · F 自由模式 · G 车库 · N 切换时段(白天/日落/夜间/动态) · R 复位视角"
-	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hint.add_theme_font_override("font", BODY_FONT)
-	hint.add_theme_font_size_override("font_size", 11)
-	hint.add_theme_color_override("font_color", Color(0.45, 0.49, 0.56, 1.0))
-	vb.add_child(hint)
-
-
-func _refresh_settings_ui() -> void:
-	if _set_tilt_btn == null:
-		return
-	var is_tilt := GameState.mobile_control_mode == GameState.CONTROL_MODE_TILT
-	_style_modal_btn(_set_tilt_btn, is_tilt)
-	_style_modal_btn(_set_keys_btn, not is_tilt)
-	_set_sens_row.visible = is_tilt
-	_set_sens_slider.set_value_no_signal(GameState.tilt_sensitivity)
-	_set_sens_val.text = "%d%%" % int(roundf(GameState.tilt_sensitivity * 100.0))
-
-	_set_fps_btn.text = "帧率: 开" if GameState.show_fps_overlay else "帧率: 关"
-	_style_modal_btn(_set_fps_btn, GameState.show_fps_overlay)
-
-	_set_tod_btn.text = GameState.get_time_mode_label()
-	_style_modal_btn(_set_tod_btn, GameState.time_of_day != GameState.TIME_MODE_DAY)
-
-	var music_idx := AudioServer.get_bus_index("Music")
-	var music_on := music_idx < 0 or not AudioServer.is_bus_mute(music_idx)
-	_set_music_btn.text = "音乐: 开" if music_on else "音乐: 关"
-	_style_modal_btn(_set_music_btn, music_on)
-
-	var master_idx := AudioServer.get_bus_index("Master")
-	var master_on := master_idx < 0 or not AudioServer.is_bus_mute(master_idx)
-	_set_audio_btn.text = "音频: 开" if master_on else "音频: 关"
-	_style_modal_btn(_set_audio_btn, master_on)
-
-
-func _make_modal_btn(label: String, active: bool, min_h: int = 36) -> Button:
-	var b := Button.new()
-	b.text = label
-	b.custom_minimum_size = Vector2(0, min_h)
-	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	b.add_theme_font_override("font", BODY_FONT)
-	b.add_theme_font_size_override("font_size", 13)
-	_style_modal_btn(b, active)
-	return b
-
-
-func _style_modal_btn(b: Button, active: bool) -> void:
-	var sb := StyleBoxFlat.new()
-	sb.set_corner_radius_all(8)
-	sb.bg_color = BAR_SLATE_COLOR if active else Color(0.93, 0.94, 0.96, 1.0)
-	var hover := sb.duplicate() as StyleBoxFlat
-	hover.bg_color = sb.bg_color.lightened(0.08) if active else Color(0.87, 0.89, 0.92, 1.0)
-	b.add_theme_stylebox_override("normal", sb)
-	b.add_theme_stylebox_override("hover", hover)
-	b.add_theme_stylebox_override("pressed", hover)
-	var fg := Color.WHITE if active else Color(0.16, 0.19, 0.24, 1.0)
-	b.add_theme_color_override("font_color", fg)
-	b.add_theme_color_override("font_hover_color", fg)
-	b.add_theme_color_override("font_pressed_color", fg)

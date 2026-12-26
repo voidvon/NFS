@@ -52,10 +52,6 @@ border_width_top = 1
 border_width_right = 1
 border_width_bottom = 1
 border_color = Color(0.28, 0.34, 0.45, 0.45)
-corner_radius_top_left = 999
-corner_radius_top_right = 999
-corner_radius_bottom_right = 999
-corner_radius_bottom_left = 999
 
 [node name="ModelViewerCard" type="PanelContainer"]
 size_flags_horizontal = 3

@@ -4,17 +4,29 @@ extends CanvasLayer
 ## Displays immediately before heavy scene transitions or map/model builds,
 ## keeping the viewport responsive and showing real threaded progress.
 
-const THEME_RES: Theme = preload("res://resources/showcase_theme.tres")
-
 signal fade_finished
+
+const TITLE_FONT: Font = preload("res://resources/lobby_title_font.tres")
+const SUB_FONT: Font = preload("res://resources/hud_cjk_font.tres")
+const BODY_FONT: Font = preload("res://resources/racing_font.tres")
+
+const COLOR_BG := Color(0.032, 0.040, 0.058, 1.0)
+const COLOR_CARD_BG := Color(1.0, 1.0, 1.0, 0.985)
+const COLOR_INK_DARK := Color(0.067, 0.075, 0.094, 1.0)
+const COLOR_INK_SUB := Color(0.35, 0.39, 0.46, 1.0)
+const COLOR_SLATE_DARK := Color(0.110, 0.133, 0.173, 1.0)
+const COLOR_CYAN := Color(0.376, 0.875, 0.839, 1.0)
+const COLOR_CYAN_MID := Color(0.255, 0.510, 0.560, 1.0)
+const COLOR_CYAN_DARK := Color(0.184, 0.243, 0.298, 1.0)
+const COLOR_BAR_TRACK := Color(0.886, 0.882, 0.894, 1.0)
 
 var _root: Control
 var _title_label: Label
 var _status_label: Label
 var _percent_label: Label
+var _tip_card: PanelContainer
 var _tip_label: Label
-var _progress_bar: ProgressBar
-var _pulse_bar: ColorRect
+var _progress_bar: Control
 
 var _is_showing: bool = false
 var _target_progress: float = 0.0
@@ -38,18 +50,10 @@ func _process(delta: float) -> void:
 	_displayed_progress = lerpf(_displayed_progress, _target_progress, lerp_rate)
 	if absf(_target_progress - _displayed_progress) < 0.002:
 		_displayed_progress = _target_progress
-	_progress_bar.value = clampf(_displayed_progress * 100.0, 0.0, 100.0)
-	_percent_label.text = "%d%%" % int(round(_progress_bar.value))
-
-	# Subtle sweeping highlight so the user sees activity even during single-step scene work.
+	_percent_label.text = "%d%%" % int(roundf(clampf(_displayed_progress, 0.0, 1.0) * 100.0))
 	_pulse_time += delta
-	var bar_w := _progress_bar.size.x
-	if bar_w > 20.0:
-		var seg_w := maxf(bar_w * 0.16, 48.0)
-		var travel := bar_w + seg_w
-		var px := fmod(_pulse_time * 360.0, travel) - seg_w
-		_pulse_bar.position = Vector2(px, 0.0)
-		_pulse_bar.size = Vector2(seg_w, _progress_bar.size.y)
+	if _progress_bar != null:
+		_progress_bar.queue_redraw()
 
 
 func show_loading(
@@ -65,11 +69,12 @@ func show_loading(
 	_title_label.text = title
 	_status_label.text = status
 	_tip_label.text = tip
-	_tip_label.visible = not tip.is_empty()
+	_tip_card.visible = not tip.is_empty()
 	_target_progress = clampf(initial_progress, 0.0, 1.0)
 	_displayed_progress = _target_progress
-	_progress_bar.value = _displayed_progress * 100.0
-	_percent_label.text = "%d%%" % int(round(_progress_bar.value))
+	_percent_label.text = "%d%%" % int(roundf(_displayed_progress * 100.0))
+	if _progress_bar != null:
+		_progress_bar.queue_redraw()
 	_root.modulate.a = 1.0
 	_root.visible = true
 	_root.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -84,8 +89,9 @@ func set_progress(progress: float, status: String = "") -> void:
 func set_progress_immediate(progress: float, status: String = "") -> void:
 	_target_progress = clampf(progress, 0.0, 1.0)
 	_displayed_progress = _target_progress
-	_progress_bar.value = _displayed_progress * 100.0
-	_percent_label.text = "%d%%" % int(round(_progress_bar.value))
+	_percent_label.text = "%d%%" % int(roundf(_displayed_progress * 100.0))
+	if _progress_bar != null:
+		_progress_bar.queue_redraw()
 	if not status.is_empty():
 		_status_label.text = status
 
@@ -100,7 +106,12 @@ func finish_and_hide(hold_sec: float = 0.10) -> void:
 	_fade_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
 	if hold_sec > 0.0:
 		_fade_tween.tween_interval(hold_sec)
-	_fade_tween.tween_property(_root, "modulate:a", 0.0, 0.24).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	(
+		_fade_tween
+		. tween_property(_root, "modulate:a", 0.0, 0.24)
+		. set_trans(Tween.TRANS_CUBIC)
+		. set_ease(Tween.EASE_OUT)
+	)
 	_fade_tween.tween_callback(_finalize_hide)
 
 
@@ -132,172 +143,234 @@ func _finalize_hide() -> void:
 	fade_finished.emit()
 
 
+func _make_flat(
+	bg: Color, b_left: int = 0, b_other: int = 0, b_col: Color = Color.TRANSPARENT
+) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	if b_left > 0 or b_other > 0:
+		sb.border_width_left = b_left
+		sb.border_width_top = b_other
+		sb.border_width_right = b_other
+		sb.border_width_bottom = b_other
+		sb.border_color = b_col
+	return sb
+
+
+func _make_label(txt: String, font_res: Font, sz: int, col: Color) -> Label:
+	var lbl := Label.new()
+	lbl.text = txt
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lbl.add_theme_font_override("font", font_res)
+	lbl.add_theme_font_size_override("font_size", sz)
+	lbl.add_theme_color_override("font_color", col)
+	return lbl
+
+
 func _build_ui() -> void:
 	_root = Control.new()
 	_root.name = "LoadingRoot"
-	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_root.theme = THEME_RES
+	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_root)
 
-	# Fullscreen coastal-night gradient backdrop (opaque so previous scene never ghosts).
+	# Fullscreen deep obsidian canvas (opaque so previous scene never ghosts)
 	var bg := ColorRect.new()
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-	bg.color = Color(0.032, 0.044, 0.072, 1.0)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bg.color = COLOR_BG
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(bg)
 
+	# Subtle atmospheric horizontal gradient glow
 	var grad := Gradient.new()
 	grad.offsets = PackedFloat32Array([0.0, 0.55, 1.0])
-	grad.colors = PackedColorArray([
-		Color(0.08, 0.19, 0.34, 0.42),
-		Color(0.04, 0.09, 0.18, 0.16),
-		Color(0.032, 0.044, 0.072, 0.0),
-	])
+	grad.colors = PackedColorArray(
+		[
+			Color(0.075, 0.135, 0.185, 0.36),
+			Color(0.042, 0.068, 0.105, 0.14),
+			Color(0.032, 0.040, 0.058, 0.0),
+		]
+	)
 	var grad_tex := GradientTexture2D.new()
 	grad_tex.gradient = grad
 	grad_tex.fill = GradientTexture2D.FILL_LINEAR
-	grad_tex.fill_from = Vector2(0.5, 0.0)
-	grad_tex.fill_to = Vector2(0.5, 1.0)
-	grad_tex.width = 64
+	grad_tex.fill_from = Vector2(0.0, 0.0)
+	grad_tex.fill_to = Vector2(1.0, 1.0)
+	grad_tex.width = 128
 	grad_tex.height = 128
-	var top_glow := TextureRect.new()
-	top_glow.set_anchors_preset(Control.PRESET_FULL_RECT)
-	top_glow.texture = grad_tex
-	top_glow.stretch_mode = TextureRect.STRETCH_SCALE
-	top_glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_root.add_child(top_glow)
+	var glow := TextureRect.new()
+	glow.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	glow.texture = grad_tex
+	glow.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	glow.stretch_mode = TextureRect.STRETCH_SCALE
+	glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(glow)
 
-	var stripe_orange := ColorRect.new()
-	stripe_orange.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	stripe_orange.offset_bottom = 4.0
-	stripe_orange.color = Color(0.96, 0.45, 0.14, 0.95)
-	_root.add_child(stripe_orange)
-
-	# Decorative bottom racing stripe
-	var stripe_cyan := ColorRect.new()
-	stripe_cyan.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	stripe_cyan.offset_top = -3.0
-	stripe_cyan.color = Color(0.24, 0.78, 1.0, 0.72)
-	_root.add_child(stripe_cyan)
+	# Razor-sharp top cyan racing rule
+	var top_rule := ColorRect.new()
+	top_rule.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	top_rule.offset_bottom = 3.0
+	top_rule.color = COLOR_CYAN
+	top_rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(top_rule)
 
 	var margin := MarginContainer.new()
-	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
-	margin.add_theme_constant_override("margin_left", 56)
-	margin.add_theme_constant_override("margin_right", 56)
-	margin.add_theme_constant_override("margin_top", 44)
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	margin.add_theme_constant_override("margin_left", 71)
+	margin.add_theme_constant_override("margin_right", 71)
+	margin.add_theme_constant_override("margin_top", 48)
 	margin.add_theme_constant_override("margin_bottom", 44)
 	_root.add_child(margin)
 
 	var outer_vb := VBoxContainer.new()
-	outer_vb.set_anchors_preset(Control.PRESET_FULL_RECT)
+	outer_vb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	outer_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_child(outer_vb)
 
 	# Top-left brand header matching home.tscn
-	var brand_row := HBoxContainer.new()
-	brand_row.add_theme_constant_override("separation", 12)
-	outer_vb.add_child(brand_row)
+	var brand_vb := VBoxContainer.new()
+	brand_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	brand_vb.add_theme_constant_override("separation", 5)
+	outer_vb.add_child(brand_vb)
 
-	var pill := PanelContainer.new()
-	var pill_sb := StyleBoxFlat.new()
-	pill_sb.bg_color = Color(0.96, 0.45, 0.14, 0.94)
-	pill_sb.set_corner_radius_all(4)
-	pill_sb.content_margin_left = 14.0
-	pill_sb.content_margin_right = 18.0
-	pill_sb.content_margin_top = 4.0
-	pill_sb.content_margin_bottom = 4.0
-	pill.add_theme_stylebox_override("panel", pill_sb)
-	brand_row.add_child(pill)
+	var brand_rule := ColorRect.new()
+	brand_rule.custom_minimum_size = Vector2(36.0, 3.0)
+	brand_rule.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	brand_rule.color = COLOR_CYAN
+	brand_rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	brand_vb.add_child(brand_rule)
 
-	var logo_lbl := Label.new()
-	logo_lbl.text = "鹭岛飞车"
-	logo_lbl.add_theme_font_size_override("font_size", 18)
-	logo_lbl.add_theme_color_override("font_color", Color.WHITE)
-	pill.add_child(logo_lbl)
+	var logo_lbl := _make_label("鹭岛飞车", TITLE_FONT, 46, Color.WHITE)
+	logo_lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.44))
+	logo_lbl.add_theme_constant_override("shadow_offset_y", 3)
+	brand_vb.add_child(logo_lbl)
+	brand_vb.add_child(
+		_make_label("3D 街道竞速 · LUDAO RACING", SUB_FONT, 13, Color(0.84, 0.88, 0.94, 0.85))
+	)
 
-	var sub_lbl := Label.new()
-	sub_lbl.text = "3D 街道竞速"
-	sub_lbl.add_theme_font_size_override("font_size", 20)
-	sub_lbl.add_theme_color_override("font_color", Color(0.84, 0.89, 0.96, 0.92))
-	brand_row.add_child(sub_lbl)
+	var sp_top := Control.new()
+	sp_top.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sp_top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	outer_vb.add_child(sp_top)
 
-	# Spacer pushes card toward center-bottom for clean framing
-	var spacer_top := Control.new()
-	spacer_top.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	outer_vb.add_child(spacer_top)
-
-	# Centered loading card
+	# Pure-white 0px sharp centered loading card
 	var center := CenterContainer.new()
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	outer_vb.add_child(center)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(640, 0)
-	var card_sb := StyleBoxFlat.new()
-	card_sb.bg_color = Color(0.055, 0.075, 0.118, 0.92)
-	card_sb.border_color = Color(0.30, 0.44, 0.64, 0.60)
-	card_sb.set_border_width_all(1)
-	card_sb.set_corner_radius_all(14)
-	card_sb.content_margin_left = 30.0
-	card_sb.content_margin_right = 30.0
+	card.custom_minimum_size = Vector2(660.0, 0.0)
+	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var card_sb := _make_flat(COLOR_CARD_BG, 4, 0, COLOR_CYAN)
+	card_sb.content_margin_left = 28.0
+	card_sb.content_margin_right = 28.0
 	card_sb.content_margin_top = 24.0
 	card_sb.content_margin_bottom = 24.0
 	card.add_theme_stylebox_override("panel", card_sb)
 	center.add_child(card)
 
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 12)
+	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_theme_constant_override("separation", 14)
 	card.add_child(vb)
 
-	var title_row := HBoxContainer.new()
-	vb.add_child(title_row)
+	var head_row := HBoxContainer.new()
+	head_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	head_row.add_theme_constant_override("separation", 12)
+	vb.add_child(head_row)
 
-	_title_label = Label.new()
-	_title_label.text = "正在加载…"
-	_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_title_label.add_theme_font_size_override("font_size", 24)
-	_title_label.add_theme_color_override("font_color", Color(0.97, 0.98, 1.0, 1.0))
-	title_row.add_child(_title_label)
+	var left_head := VBoxContainer.new()
+	left_head.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	left_head.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	left_head.add_theme_constant_override("separation", 6)
+	head_row.add_child(left_head)
 
-	_percent_label = Label.new()
-	_percent_label.text = "0%"
-	_percent_label.add_theme_font_size_override("font_size", 22)
-	_percent_label.add_theme_color_override("font_color", Color(0.96, 0.56, 0.24, 1.0))
-	title_row.add_child(_percent_label)
+	var tag_panel := PanelContainer.new()
+	tag_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	tag_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var tag_sb := _make_flat(COLOR_SLATE_DARK, 3, 0, COLOR_CYAN)
+	tag_sb.content_margin_left = 8.0
+	tag_sb.content_margin_right = 8.0
+	tag_sb.content_margin_top = 3.0
+	tag_sb.content_margin_bottom = 3.0
+	tag_panel.add_theme_stylebox_override("panel", tag_sb)
+	left_head.add_child(tag_panel)
+	tag_panel.add_child(_make_label("LOADING · 资源加载中", BODY_FONT, 10, Color.WHITE))
 
-	# Progress bar track with clipped animated pulse sheen
-	_progress_bar = ProgressBar.new()
-	_progress_bar.custom_minimum_size = Vector2(0, 12)
-	_progress_bar.max_value = 100.0
-	_progress_bar.value = 0.0
-	_progress_bar.show_percentage = false
-	_progress_bar.clip_contents = true
-	var pbg := StyleBoxFlat.new()
-	pbg.bg_color = Color(1.0, 1.0, 1.0, 0.11)
-	pbg.set_corner_radius_all(6)
-	var pfg := StyleBoxFlat.new()
-	pfg.bg_color = Color(0.96, 0.48, 0.16, 1.0)
-	pfg.set_corner_radius_all(6)
-	_progress_bar.add_theme_stylebox_override("background", pbg)
-	_progress_bar.add_theme_stylebox_override("fill", pfg)
+	_title_label = _make_label("正在加载…", TITLE_FONT, 30, COLOR_INK_DARK)
+	left_head.add_child(_title_label)
+
+	_percent_label = _make_label("0%", TITLE_FONT, 34, COLOR_SLATE_DARK)
+	_percent_label.size_flags_vertical = Control.SIZE_SHRINK_END
+	_percent_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	head_row.add_child(_percent_label)
+
+	# Sharp 0px custom-drawn cyan gradient progress bar with sweeping highlight
+	_progress_bar = Control.new()
+	_progress_bar.custom_minimum_size = Vector2(0.0, 10.0)
+	_progress_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_progress_bar.draw.connect(_draw_progress_bar)
 	vb.add_child(_progress_bar)
 
-	_pulse_bar = ColorRect.new()
-	_pulse_bar.color = Color(1.0, 0.92, 0.78, 0.22)
-	_pulse_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_pulse_bar.size = Vector2(96.0, 12.0)
-	_progress_bar.add_child(_pulse_bar)
-
-	_status_label = Label.new()
-	_status_label.text = "准备加载资源…"
-	_status_label.add_theme_font_size_override("font_size", 13)
-	_status_label.add_theme_color_override("font_color", Color(0.70, 0.84, 0.96, 0.92))
+	_status_label = _make_label("准备加载资源…", BODY_FONT, 13, COLOR_INK_SUB)
 	vb.add_child(_status_label)
 
-	var spacer_bottom := Control.new()
-	spacer_bottom.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	outer_vb.add_child(spacer_bottom)
+	var sp_bot := Control.new()
+	sp_bot.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sp_bot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	outer_vb.add_child(sp_bot)
 
-	_tip_label = Label.new()
-	_tip_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_tip_label.add_theme_font_size_override("font_size", 12)
-	_tip_label.add_theme_color_override("font_color", Color(0.62, 0.70, 0.82, 0.80))
-	outer_vb.add_child(_tip_label)
+	# Bottom sharp dark-slate tip strip matching shortcuts bar
+	var tip_center := CenterContainer.new()
+	tip_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	outer_vb.add_child(tip_center)
+
+	_tip_card = PanelContainer.new()
+	_tip_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var tip_sb := _make_flat(Color(0.055, 0.070, 0.095, 0.88), 3, 0, COLOR_CYAN)
+	tip_sb.content_margin_left = 16.0
+	tip_sb.content_margin_right = 16.0
+	tip_sb.content_margin_top = 9.0
+	tip_sb.content_margin_bottom = 9.0
+	_tip_card.add_theme_stylebox_override("panel", tip_sb)
+	tip_center.add_child(_tip_card)
+
+	_tip_label = _make_label("", BODY_FONT, 12, Color(0.82, 0.87, 0.94, 0.92))
+	_tip_card.add_child(_tip_label)
+
+
+func _draw_progress_bar() -> void:
+	var sz := _progress_bar.size
+	if sz.x < 4.0 or sz.y < 2.0:
+		return
+	_progress_bar.draw_rect(Rect2(Vector2.ZERO, sz), COLOR_BAR_TRACK, true)
+
+	var frac := clampf(_displayed_progress, 0.0, 1.0)
+	var fill_w := sz.x * frac
+	if fill_w > 0.5:
+		var segs := 32
+		for i in range(segs):
+			var t0 := float(i) / float(segs)
+			var t1 := float(i + 1) / float(segs)
+			var tm := (t0 + t1) * 0.5
+			var c := (
+				COLOR_CYAN_DARK.lerp(COLOR_CYAN_MID, tm / 0.5)
+				if tm < 0.5
+				else COLOR_CYAN_MID.lerp(COLOR_CYAN, (tm - 0.5) / 0.5)
+			)
+			var x0 := t0 * fill_w
+			_progress_bar.draw_rect(
+				Rect2(x0, 0.0, minf(t1 * fill_w + 0.6, fill_w) - x0, sz.y), c, true
+			)
+
+	# Sweeping sharp sheen pulse
+	var seg_w := maxf(sz.x * 0.14, 52.0)
+	var travel := sz.x + seg_w
+	var px := fmod(_pulse_time * 360.0, travel) - seg_w
+	var clip_x0 := maxf(px, 0.0)
+	var clip_x1 := minf(px + seg_w, sz.x)
+	if clip_x1 > clip_x0:
+		_progress_bar.draw_rect(
+			Rect2(clip_x0, 0.0, clip_x1 - clip_x0, sz.y), Color(1.0, 1.0, 1.0, 0.24), true
+		)

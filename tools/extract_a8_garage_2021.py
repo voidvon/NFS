@@ -115,7 +115,7 @@ def filter_triangles(
     new_uv0 = uv0[used]
     new_uv1 = uv1[used] if uv1 is not None else None
     new_col = col[used] if col is not None else None
-    new_idx = inv.astype(np.uint32)
+    new_idx = inv.reshape(-1).astype(np.uint32)
     return new_pos, new_nrm, new_uv0, new_uv1, new_col, new_idx
 
 

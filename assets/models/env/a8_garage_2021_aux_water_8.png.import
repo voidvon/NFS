@@ -2,21 +2,21 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://b8uwf3fwyj5mc"
-path.s3tc="res://.godot/imported/AMG_GT_BLACK_SERIES_car_tiled_carbon_02_al.png-44a2c5de8505bbee10da8effa7a44138.s3tc.ctex"
-path.etc2="res://.godot/imported/AMG_GT_BLACK_SERIES_car_tiled_carbon_02_al.png-44a2c5de8505bbee10da8effa7a44138.etc2.ctex"
+uid="uid://b68uyxath4c41"
+path.s3tc="res://.godot/imported/a8_garage_2021_aux_water_8.png-b2efac91b8ec2c91e1c8c32588ebbcd1.s3tc.ctex"
+path.etc2="res://.godot/imported/a8_garage_2021_aux_water_8.png-b2efac91b8ec2c91e1c8c32588ebbcd1.etc2.ctex"
 metadata={
 "imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 generator_parameters={
-"md5": "438ddfdbb8b1cca60da0c707cbc4fc3c"
+"md5": "b56049862f8479aa6d88a5ba3d9c8fcb"
 }
 
 [deps]
 
-source_file="res://assets/models/AMG_GT_BLACK_SERIES_car_tiled_carbon_02_al.png"
-dest_files=["res://.godot/imported/AMG_GT_BLACK_SERIES_car_tiled_carbon_02_al.png-44a2c5de8505bbee10da8effa7a44138.s3tc.ctex", "res://.godot/imported/AMG_GT_BLACK_SERIES_car_tiled_carbon_02_al.png-44a2c5de8505bbee10da8effa7a44138.etc2.ctex"]
+source_file="res://assets/models/env/a8_garage_2021_aux_water_8.png"
+dest_files=["res://.godot/imported/a8_garage_2021_aux_water_8.png-b2efac91b8ec2c91e1c8c32588ebbcd1.s3tc.ctex", "res://.godot/imported/a8_garage_2021_aux_water_8.png-b2efac91b8ec2c91e1c8c32588ebbcd1.etc2.ctex"]
 
 [params]
 

@@ -1,24 +1,8 @@
-[gd_scene load_steps=5 format=3]
+[gd_scene load_steps=4 format=3]
 
 [ext_resource type="Script" path="res://scripts/race.gd" id="1_race"]
 [ext_resource type="Script" path="res://scripts/racing_hud.gd" id="2_hud"]
 [ext_resource type="Theme" path="res://resources/showcase_theme.tres" id="3_theme"]
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_finish"]
-content_margin_left = 32.0
-content_margin_top = 26.0
-content_margin_right = 32.0
-content_margin_bottom = 26.0
-bg_color = Color(0.06, 0.075, 0.115, 0.95)
-border_width_left = 2
-border_width_top = 2
-border_width_right = 2
-border_width_bottom = 2
-border_color = Color(0.96, 0.52, 0.16, 0.9)
-corner_radius_top_left = 16
-corner_radius_top_right = 16
-corner_radius_bottom_right = 16
-corner_radius_bottom_left = 16
 
 [node name="Race" type="Node3D"]
 script = ExtResource("1_race")
@@ -69,81 +53,3 @@ theme_override_colors/font_color = Color(1, 0.25, 0.22, 1)
 theme_override_font_sizes/font_size = 32
 text = "逆行警告！"
 horizontal_alignment = 1
-
-[node name="FinishOverlay" type="Control" parent="HUD"]
-visible = false
-layout_mode = 3
-anchors_preset = 15
-anchor_right = 1.0
-anchor_bottom = 1.0
-grow_horizontal = 2
-grow_vertical = 2
-theme = ExtResource("3_theme")
-
-[node name="Dimmer" type="ColorRect" parent="HUD/FinishOverlay"]
-layout_mode = 1
-anchors_preset = 15
-anchor_right = 1.0
-anchor_bottom = 1.0
-grow_horizontal = 2
-grow_vertical = 2
-color = Color(0.03, 0.04, 0.06, 0.72)
-
-[node name="Center" type="CenterContainer" parent="HUD/FinishOverlay"]
-layout_mode = 1
-anchors_preset = 15
-anchor_right = 1.0
-anchor_bottom = 1.0
-grow_horizontal = 2
-grow_vertical = 2
-
-[node name="Panel" type="PanelContainer" parent="HUD/FinishOverlay/Center"]
-custom_minimum_size = Vector2(440, 0)
-layout_mode = 2
-theme_override_styles/panel = SubResource("StyleBoxFlat_finish")
-
-[node name="VBox" type="VBoxContainer" parent="HUD/FinishOverlay/Center/Panel"]
-layout_mode = 2
-theme_override_constants/separation = 14
-
-[node name="Title" type="Label" parent="HUD/FinishOverlay/Center/Panel/VBox"]
-layout_mode = 2
-theme_override_colors/font_color = Color(0.98, 0.56, 0.18, 1)
-theme_override_font_sizes/font_size = 20
-text = "比赛结束"
-horizontal_alignment = 1
-
-[node name="RankResult" type="Label" parent="HUD/FinishOverlay/Center/Panel/VBox"]
-layout_mode = 2
-theme_override_font_sizes/font_size = 44
-text = "第 1 名 / 4"
-horizontal_alignment = 1
-
-[node name="TimeResult" type="Label" parent="HUD/FinishOverlay/Center/Panel/VBox"]
-layout_mode = 2
-theme_override_colors/font_color = Color(0.78, 0.84, 0.94, 0.95)
-theme_override_font_sizes/font_size = 15
-text = "总用时 00:00.0"
-horizontal_alignment = 1
-
-[node name="Buttons" type="HBoxContainer" parent="HUD/FinishOverlay/Center/Panel/VBox"]
-layout_mode = 2
-theme_override_constants/separation = 10
-
-[node name="RetryBtn" type="Button" parent="HUD/FinishOverlay/Center/Panel/VBox/Buttons"]
-custom_minimum_size = Vector2(0, 42)
-layout_mode = 2
-size_flags_horizontal = 3
-text = "再赛一局"
-
-[node name="RoamBtn" type="Button" parent="HUD/FinishOverlay/Center/Panel/VBox/Buttons"]
-custom_minimum_size = Vector2(0, 42)
-layout_mode = 2
-size_flags_horizontal = 3
-text = "自由模式"
-
-[node name="HomeBtn" type="Button" parent="HUD/FinishOverlay/Center/Panel/VBox/Buttons"]
-custom_minimum_size = Vector2(0, 42)
-layout_mode = 2
-size_flags_horizontal = 3
-text = "返回大厅"

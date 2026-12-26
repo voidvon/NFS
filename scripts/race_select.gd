@@ -3,7 +3,6 @@ extends Control
 const TITLE_FONT: Font = preload("res://resources/race_select_title_font.tres")
 const UI_FONT: Font = preload("res://resources/race_select_ui_font.tres")
 const UI_BOLD_FONT: Font = preload("res://resources/race_select_ui_bold_font.tres")
-const BODY_FONT: Font = preload("res://resources/racing_font.tres")
 
 const ICON_ARROW_LEFT: Texture2D = preload("res://assets/ui/race_select/icon_arrow_left.svg")
 const ICON_ARROW_RIGHT: Texture2D = preload("res://assets/ui/home/icon_arrow_right.svg")
@@ -12,7 +11,6 @@ const ICON_LOCK: Texture2D = preload("res://assets/ui/race_select/icon_lock.svg"
 const ICON_STAR_FILLED: Texture2D = preload("res://assets/ui/race_select/icon_star_filled.svg")
 const ICON_STAR_EMPTY: Texture2D = preload("res://assets/ui/race_select/icon_star_empty.svg")
 
-const BAR_SLATE_COLOR := Color(0.176, 0.204, 0.255, 1.0)
 const BASE_DARK_BG := Color(0.067, 0.090, 0.110, 1.0)
 
 const CARD_GAP := 19
@@ -60,18 +58,8 @@ var _sb_cta_unlocked_hover: StyleBoxFlat
 var _sb_cta_unlocked_pressed: StyleBoxFlat
 var _sb_cta_locked: StyleBoxFlat
 
-# Settings modal state (consistent with Home screen)
-var _settings_modal: Control
-var _settings_open: bool = false
-var _set_tilt_btn: Button
-var _set_keys_btn: Button
-var _set_sens_row: HBoxContainer
-var _set_sens_slider: HSlider
-var _set_sens_val: Label
-var _set_fps_btn: Button
-var _set_tod_btn: Button
-var _set_music_btn: Button
-var _set_audio_btn: Button
+# Full-screen animated settings overlay (shared with Home screen)
+var _settings_overlay: SettingsOverlay
 
 
 func _ready() -> void:
@@ -83,24 +71,16 @@ func _ready() -> void:
 	_build_top_right_controls()
 	_build_hero_block()
 	_build_stage_selector_strip()
-	_build_settings_modal()
-
-	if not GameState.mobile_controls_changed.is_connected(_refresh_settings_ui):
-		GameState.mobile_controls_changed.connect(_refresh_settings_ui)
+	_build_settings_overlay()
 
 	AudioManager.play_music_mode("frontend")
 	_apply_stage_selection(_selected_idx, false)
 
 
-func _exit_tree() -> void:
-	if GameState.mobile_controls_changed.is_connected(_refresh_settings_ui):
-		GameState.mobile_controls_changed.disconnect(_refresh_settings_ui)
-
-
 func _unhandled_input(event: InputEvent) -> void:
-	if _settings_open:
+	if _settings_overlay != null and _settings_overlay.is_open():
 		if event.is_action_pressed("game_pause"):
-			_set_settings_open(false)
+			_settings_overlay.close()
 			get_viewport().set_input_as_handled()
 		return
 	if event.is_action_pressed("game_pause"):
@@ -127,7 +107,6 @@ func _unhandled_input(event: InputEvent) -> void:
 func _init_styleboxes() -> void:
 	_sb_card_selected = StyleBoxFlat.new()
 	_sb_card_selected.bg_color = Color(0.955, 0.962, 0.972, 0.99)
-	_sb_card_selected.set_corner_radius_all(12)
 	_sb_card_selected.shadow_size = 18
 	_sb_card_selected.shadow_color = Color(0.0, 0.0, 0.0, 0.36)
 	_sb_card_selected.shadow_offset = Vector2(0.0, 6.0)
@@ -136,29 +115,24 @@ func _init_styleboxes() -> void:
 	_sb_card_unselected.bg_color = Color(0.21, 0.24, 0.27, 0.56)
 	_sb_card_unselected.set_border_width_all(1)
 	_sb_card_unselected.border_color = Color(1.0, 1.0, 1.0, 0.28)
-	_sb_card_unselected.set_corner_radius_all(12)
 
 	_sb_card_unselected_hover = StyleBoxFlat.new()
 	_sb_card_unselected_hover.bg_color = Color(0.27, 0.31, 0.35, 0.70)
 	_sb_card_unselected_hover.set_border_width_all(1)
 	_sb_card_unselected_hover.border_color = Color(1.0, 1.0, 1.0, 0.58)
-	_sb_card_unselected_hover.set_corner_radius_all(12)
 
 	_sb_preview_selected = StyleBoxFlat.new()
 	_sb_preview_selected.bg_color = Color(0.145, 0.175, 0.210, 1.0)
 	_sb_preview_selected.set_border_width_all(1)
 	_sb_preview_selected.border_color = Color(0.0, 0.0, 0.0, 0.08)
-	_sb_preview_selected.set_corner_radius_all(8)
 
 	_sb_preview_unselected = StyleBoxFlat.new()
 	_sb_preview_unselected.bg_color = Color(0.11, 0.135, 0.165, 0.34)
 	_sb_preview_unselected.set_border_width_all(1)
 	_sb_preview_unselected.border_color = Color(1.0, 1.0, 1.0, 0.16)
-	_sb_preview_unselected.set_corner_radius_all(7)
 
 	_sb_cta_unlocked = StyleBoxFlat.new()
 	_sb_cta_unlocked.bg_color = Color(1.0, 1.0, 1.0, 0.99)
-	_sb_cta_unlocked.set_corner_radius_all(12)
 	_sb_cta_unlocked.shadow_size = 16
 	_sb_cta_unlocked.shadow_color = Color(0.0, 0.0, 0.0, 0.30)
 	_sb_cta_unlocked.shadow_offset = Vector2(0.0, 4.0)
@@ -173,7 +147,6 @@ func _init_styleboxes() -> void:
 	_sb_cta_locked.bg_color = Color(1.0, 1.0, 1.0, 0.16)
 	_sb_cta_locked.set_border_width_all(1)
 	_sb_cta_locked.border_color = Color(1.0, 1.0, 1.0, 0.30)
-	_sb_cta_locked.set_corner_radius_all(12)
 
 
 func _build_background_layers() -> void:
@@ -188,11 +161,13 @@ func _build_background_layers() -> void:
 	# 2. Subtle empty-stage studio atmosphere (visible when stage bg_texture is empty)
 	var studio_grad := Gradient.new()
 	studio_grad.offsets = PackedFloat32Array([0.0, 0.55, 1.0])
-	studio_grad.colors = PackedColorArray([
-		Color(0.155, 0.192, 0.232, 0.95),
-		Color(0.095, 0.125, 0.155, 0.95),
-		Color(0.067, 0.090, 0.110, 1.0),
-	])
+	studio_grad.colors = PackedColorArray(
+		[
+			Color(0.155, 0.192, 0.232, 0.95),
+			Color(0.095, 0.125, 0.155, 0.95),
+			Color(0.067, 0.090, 0.110, 1.0),
+		]
+	)
 	var studio_tex := GradientTexture2D.new()
 	studio_tex.gradient = studio_grad
 	studio_tex.fill = GradientTexture2D.FILL_RADIAL
@@ -223,13 +198,15 @@ func _build_background_layers() -> void:
 	# 4. Left-to-right dark gradient scrim (matches exact dark-left vignette of reference)
 	var left_grad := Gradient.new()
 	left_grad.offsets = PackedFloat32Array([0.0, 0.15, 0.34, 0.56, 1.0])
-	left_grad.colors = PackedColorArray([
-		Color(0.063, 0.086, 0.106, 1.0),
-		Color(0.063, 0.086, 0.106, 0.97),
-		Color(0.063, 0.086, 0.106, 0.54),
-		Color(0.063, 0.086, 0.106, 0.0),
-		Color(0.063, 0.086, 0.106, 0.0),
-	])
+	left_grad.colors = PackedColorArray(
+		[
+			Color(0.063, 0.086, 0.106, 1.0),
+			Color(0.063, 0.086, 0.106, 0.97),
+			Color(0.063, 0.086, 0.106, 0.54),
+			Color(0.063, 0.086, 0.106, 0.0),
+			Color(0.063, 0.086, 0.106, 0.0),
+		]
+	)
 	var left_tex := GradientTexture2D.new()
 	left_tex.gradient = left_grad
 	left_tex.fill = GradientTexture2D.FILL_LINEAR
@@ -250,12 +227,14 @@ func _build_background_layers() -> void:
 	# 5. Bottom vignette scrim behind the 8-card carousel
 	var bot_grad := Gradient.new()
 	bot_grad.offsets = PackedFloat32Array([0.0, 0.62, 0.86, 1.0])
-	bot_grad.colors = PackedColorArray([
-		Color(0.055, 0.075, 0.095, 0.0),
-		Color(0.055, 0.075, 0.095, 0.0),
-		Color(0.055, 0.075, 0.095, 0.52),
-		Color(0.055, 0.075, 0.095, 0.76),
-	])
+	bot_grad.colors = PackedColorArray(
+		[
+			Color(0.055, 0.075, 0.095, 0.0),
+			Color(0.055, 0.075, 0.095, 0.0),
+			Color(0.055, 0.075, 0.095, 0.52),
+			Color(0.055, 0.075, 0.095, 0.76),
+		]
+	)
 	var bot_tex := GradientTexture2D.new()
 	bot_tex.gradient = bot_grad
 	bot_tex.fill = GradientTexture2D.FILL_LINEAR
@@ -291,7 +270,6 @@ func _build_top_right_controls() -> void:
 	nav_normal.bg_color = Color(0.945, 0.958, 0.968, 0.80)
 	nav_normal.set_border_width_all(1)
 	nav_normal.border_color = Color(1.0, 1.0, 1.0, 0.48)
-	nav_normal.set_corner_radius_all(8)
 	nav_normal.shadow_size = 8
 	nav_normal.shadow_color = Color(0.0, 0.0, 0.0, 0.14)
 	nav_normal.shadow_offset = Vector2(0.0, 2.0)
@@ -355,7 +333,7 @@ func _build_top_right_controls() -> void:
 	_settings_btn.add_theme_stylebox_override("normal", nav_normal)
 	_settings_btn.add_theme_stylebox_override("hover", nav_hover)
 	_settings_btn.add_theme_stylebox_override("pressed", nav_pressed)
-	_settings_btn.pressed.connect(_toggle_settings_modal)
+	_settings_btn.pressed.connect(_toggle_settings)
 	row.add_child(_settings_btn)
 
 	var gear_center := CenterContainer.new()
@@ -653,7 +631,9 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 	footer_vb.add_child(title_row)
 
 	var title_lbl := Label.new()
-	title_lbl.text = "%s · %s" % [str(stage.get("index_str", "01")), str(stage.get("card_title", ""))]
+	title_lbl.text = (
+		"%s · %s" % [str(stage.get("index_str", "01")), str(stage.get("card_title", ""))]
+	)
 	title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	title_lbl.add_theme_font_override("font", UI_FONT)
 	title_lbl.add_theme_font_size_override("font_size", 13)
@@ -708,7 +688,7 @@ func _draw_connector_dots() -> void:
 		var step := (gap_w - 6.0) / float(count - 1)
 		for k in range(count):
 			var x := gap_start + 3.0 + float(k) * step
-			_connector_canvas.draw_circle(Vector2(x, line_y), 1.1, dot_col)
+			_connector_canvas.draw_rect(Rect2(x - 1.0, line_y - 1.0, 2.0, 2.0), dot_col, true)
 
 
 func _apply_stage_selection(idx: int, animate: bool) -> void:
@@ -732,17 +712,23 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 		_empty_bg_backdrop.visible = true
 
 	# Update hero texts
-	_kicker_label.text = "%s / %02d · %s" % [
-		str(stage.get("index_str", "01")),
-		_stages.size(),
-		str(stage.get("series", "鹭岛环岛赛事")),
-	]
+	_kicker_label.text = (
+		"%s / %02d · %s"
+		% [
+			str(stage.get("index_str", "01")),
+			_stages.size(),
+			str(stage.get("series", "鹭岛环岛赛事")),
+		]
+	)
 	_hero_title_label.text = str(stage.get("hero_title", "环岛极速赛"))
 	_subtitle_en_label.text = str(stage.get("subtitle_en", "ISLAND CIRCUIT · STAGE 01"))
-	_meta_left_label.text = "%s · 全长 %.1f KM · 难度 " % [
-		str(stage.get("location", "海滨环岛路")),
-		float(stage.get("length_km", 4.2)),
-	]
+	_meta_left_label.text = (
+		"%s · 全长 %.1f KM · 难度 "
+		% [
+			str(stage.get("location", "海滨环岛路")),
+			float(stage.get("length_km", 4.2)),
+		]
+	)
 	_meta_right_label.text = " · 目标: 前 %d 名" % int(stage.get("target_rank", 3))
 
 	var diff := clampi(int(stage.get("difficulty", 2)), 0, 5)
@@ -852,243 +838,21 @@ func _on_enter_race_pressed() -> void:
 	GameState.go_race()
 
 
-func _toggle_settings_modal() -> void:
-	_set_settings_open(not _settings_open)
+func _toggle_settings() -> void:
+	if _settings_overlay != null:
+		_settings_overlay.toggle()
 
 
-func _set_settings_open(open: bool) -> void:
-	_settings_open = open
-	if open:
-		_refresh_settings_ui()
-		AudioManager.play_ui_click()
-	else:
-		AudioManager.play_ui_back()
-	if _settings_modal != null:
-		_settings_modal.visible = open
-
-
-func _build_settings_modal() -> void:
-	_settings_modal = Control.new()
-	_settings_modal.name = "RaceSelectSettingsModal"
-	_settings_modal.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_settings_modal.visible = false
-	add_child(_settings_modal)
-
-	var dimmer := ColorRect.new()
-	dimmer.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dimmer.color = Color(0.04, 0.05, 0.08, 0.58)
-	dimmer.gui_input.connect(
-		func(ev: InputEvent) -> void:
-			if ev is InputEventMouseButton and (ev as InputEventMouseButton).pressed:
-				_set_settings_open(false)
+func _build_settings_overlay() -> void:
+	_settings_overlay = SettingsOverlay.new()
+	(
+		_settings_overlay
+		. set_shortcuts(
+			[
+				{"key": "← / →", "label": "切换关卡"},
+				{"key": "Enter", "label": "进入比赛"},
+				{"key": "ESC", "label": "返回"},
+			]
+		)
 	)
-	_settings_modal.add_child(dimmer)
-
-	var center := CenterContainer.new()
-	center.set_anchors_preset(Control.PRESET_FULL_RECT)
-	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_settings_modal.add_child(center)
-
-	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(400.0, 0.0)
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(1.0, 1.0, 1.0, 0.99)
-	sb.set_corner_radius_all(12)
-	sb.content_margin_left = 24.0
-	sb.content_margin_right = 24.0
-	sb.content_margin_top = 20.0
-	sb.content_margin_bottom = 20.0
-	card.add_theme_stylebox_override("panel", sb)
-	center.add_child(card)
-
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 14)
-	card.add_child(vb)
-
-	var header := HBoxContainer.new()
-	vb.add_child(header)
-
-	var title := Label.new()
-	title.text = "游戏设置"
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.add_theme_font_override("font", TITLE_FONT)
-	title.add_theme_font_size_override("font_size", 24)
-	title.add_theme_color_override("font_color", Color(0.067, 0.075, 0.094, 1.0))
-	header.add_child(title)
-
-	var close_btn := _make_modal_btn("关闭", false, 32)
-	close_btn.custom_minimum_size = Vector2(68.0, 32.0)
-	close_btn.pressed.connect(func() -> void: _set_settings_open(false))
-	header.add_child(close_btn)
-
-	var mode_lbl := Label.new()
-	mode_lbl.text = "移动端操控方式"
-	mode_lbl.add_theme_font_override("font", UI_FONT)
-	mode_lbl.add_theme_font_size_override("font_size", 13)
-	mode_lbl.add_theme_color_override("font_color", Color(0.32, 0.36, 0.42, 1.0))
-	vb.add_child(mode_lbl)
-
-	var mode_row := HBoxContainer.new()
-	mode_row.add_theme_constant_override("separation", 10)
-	vb.add_child(mode_row)
-
-	_set_tilt_btn = _make_modal_btn("重力感应", false, 38)
-	_set_tilt_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_set_tilt_btn.pressed.connect(
-		func() -> void:
-			AudioManager.play_ui_click()
-			GameState.set_mobile_control_mode(GameState.CONTROL_MODE_TILT)
-	)
-	mode_row.add_child(_set_tilt_btn)
-
-	_set_keys_btn = _make_modal_btn("屏幕按键", false, 38)
-	_set_keys_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_set_keys_btn.pressed.connect(
-		func() -> void:
-			AudioManager.play_ui_click()
-			GameState.set_mobile_control_mode(GameState.CONTROL_MODE_BUTTONS)
-	)
-	mode_row.add_child(_set_keys_btn)
-
-	_set_sens_row = HBoxContainer.new()
-	_set_sens_row.add_theme_constant_override("separation", 10)
-	vb.add_child(_set_sens_row)
-
-	var sens_lbl := Label.new()
-	sens_lbl.text = "倾斜灵敏度"
-	sens_lbl.add_theme_font_override("font", UI_FONT)
-	sens_lbl.add_theme_font_size_override("font_size", 13)
-	sens_lbl.add_theme_color_override("font_color", Color(0.20, 0.24, 0.30, 1.0))
-	_set_sens_row.add_child(sens_lbl)
-
-	_set_sens_slider = HSlider.new()
-	_set_sens_slider.min_value = 0.5
-	_set_sens_slider.max_value = 1.5
-	_set_sens_slider.step = 0.05
-	_set_sens_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_set_sens_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_set_sens_slider.value_changed.connect(
-		func(v: float) -> void: GameState.set_tilt_sensitivity(v)
-	)
-	_set_sens_row.add_child(_set_sens_slider)
-
-	_set_sens_val = Label.new()
-	_set_sens_val.custom_minimum_size = Vector2(44.0, 0.0)
-	_set_sens_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_set_sens_val.add_theme_font_override("font", UI_FONT)
-	_set_sens_val.add_theme_font_size_override("font_size", 13)
-	_set_sens_val.add_theme_color_override("font_color", Color(0.14, 0.18, 0.24, 1.0))
-	_set_sens_row.add_child(_set_sens_val)
-
-	var opt_lbl := Label.new()
-	opt_lbl.text = "画面与音频"
-	opt_lbl.add_theme_font_override("font", UI_FONT)
-	opt_lbl.add_theme_font_size_override("font_size", 13)
-	opt_lbl.add_theme_color_override("font_color", Color(0.32, 0.36, 0.42, 1.0))
-	vb.add_child(opt_lbl)
-
-	var opt_row := HBoxContainer.new()
-	opt_row.add_theme_constant_override("separation", 8)
-	vb.add_child(opt_row)
-
-	_set_fps_btn = _make_modal_btn("帧率: 关", false, 36)
-	_set_fps_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_set_fps_btn.pressed.connect(
-		func() -> void:
-			AudioManager.play_ui_click()
-			GameState.set_fps_overlay_visible(not GameState.show_fps_overlay)
-	)
-	opt_row.add_child(_set_fps_btn)
-
-	_set_tod_btn = _make_modal_btn("动态昼夜", false, 36)
-	_set_tod_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_set_tod_btn.pressed.connect(
-		func() -> void:
-			AudioManager.play_ui_click()
-			GameState.cycle_time_of_day()
-	)
-	opt_row.add_child(_set_tod_btn)
-
-	_set_music_btn = _make_modal_btn("音乐: 开", false, 36)
-	_set_music_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_set_music_btn.pressed.connect(
-		func() -> void:
-			var idx := AudioServer.get_bus_index("Music")
-			if idx >= 0:
-				AudioServer.set_bus_mute(idx, not AudioServer.is_bus_mute(idx))
-			AudioManager.play_ui_click()
-			_refresh_settings_ui()
-	)
-	opt_row.add_child(_set_music_btn)
-
-	_set_audio_btn = _make_modal_btn("音频: 开", false, 36)
-	_set_audio_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_set_audio_btn.pressed.connect(
-		func() -> void:
-			var idx := AudioServer.get_bus_index("Master")
-			if idx >= 0:
-				AudioServer.set_bus_mute(idx, not AudioServer.is_bus_mute(idx))
-			_refresh_settings_ui()
-	)
-	opt_row.add_child(_set_audio_btn)
-
-	var hint := Label.new()
-	hint.text = "快捷键：←/→ 切换关卡 · Enter 进入比赛 · Esc 返回主页"
-	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hint.add_theme_font_override("font", BODY_FONT)
-	hint.add_theme_font_size_override("font_size", 11)
-	hint.add_theme_color_override("font_color", Color(0.45, 0.49, 0.56, 1.0))
-	vb.add_child(hint)
-
-
-func _refresh_settings_ui() -> void:
-	if _set_tilt_btn == null:
-		return
-	var is_tilt := GameState.mobile_control_mode == GameState.CONTROL_MODE_TILT
-	_style_modal_btn(_set_tilt_btn, is_tilt)
-	_style_modal_btn(_set_keys_btn, not is_tilt)
-	_set_sens_row.visible = is_tilt
-	_set_sens_slider.set_value_no_signal(GameState.tilt_sensitivity)
-	_set_sens_val.text = "%d%%" % int(roundf(GameState.tilt_sensitivity * 100.0))
-
-	_set_fps_btn.text = "帧率: 开" if GameState.show_fps_overlay else "帧率: 关"
-	_style_modal_btn(_set_fps_btn, GameState.show_fps_overlay)
-
-	_set_tod_btn.text = GameState.get_time_mode_label()
-	_style_modal_btn(_set_tod_btn, GameState.time_of_day != GameState.TIME_MODE_DAY)
-
-	var music_idx := AudioServer.get_bus_index("Music")
-	var music_on := music_idx < 0 or not AudioServer.is_bus_mute(music_idx)
-	_set_music_btn.text = "音乐: 开" if music_on else "音乐: 关"
-	_style_modal_btn(_set_music_btn, music_on)
-
-	var master_idx := AudioServer.get_bus_index("Master")
-	var master_on := master_idx < 0 or not AudioServer.is_bus_mute(master_idx)
-	_set_audio_btn.text = "音频: 开" if master_on else "音频: 关"
-	_style_modal_btn(_set_audio_btn, master_on)
-
-
-func _make_modal_btn(label: String, active: bool, min_h: int = 36) -> Button:
-	var b := Button.new()
-	b.text = label
-	b.custom_minimum_size = Vector2(0.0, float(min_h))
-	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	b.add_theme_font_override("font", UI_FONT)
-	b.add_theme_font_size_override("font_size", 13)
-	_style_modal_btn(b, active)
-	return b
-
-
-func _style_modal_btn(b: Button, active: bool) -> void:
-	var sb := StyleBoxFlat.new()
-	sb.set_corner_radius_all(8)
-	sb.bg_color = BAR_SLATE_COLOR if active else Color(0.93, 0.94, 0.96, 1.0)
-	var hover := sb.duplicate() as StyleBoxFlat
-	hover.bg_color = sb.bg_color.lightened(0.08) if active else Color(0.87, 0.89, 0.92, 1.0)
-	b.add_theme_stylebox_override("normal", sb)
-	b.add_theme_stylebox_override("hover", hover)
-	b.add_theme_stylebox_override("pressed", hover)
-	var fg := Color.WHITE if active else Color(0.16, 0.19, 0.24, 1.0)
-	b.add_theme_color_override("font_color", fg)
-	b.add_theme_color_override("font_hover_color", fg)
-	b.add_theme_color_override("font_pressed_color", fg)
+	add_child(_settings_overlay)

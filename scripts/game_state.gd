@@ -35,112 +35,136 @@ const RACE_STAGES: Array[Dictionary] = [
 	{
 		"id": "stage_01",
 		"index_str": "01",
-		"series": "鹭岛环岛赛事",
-		"card_title": "环岛初试",
-		"hero_title": "环岛极速赛",
-		"subtitle_en": "ISLAND CIRCUIT · STAGE 01",
-		"location": "海滨环岛路",
-		"length_km": 4.2,
+		"series": "鹭岛山海赛事",
+		"card_title": "鹭江初试",
+		"hero_title": "鹭江老城初试",
+		"subtitle_en": "LUJIANG HARBOR · STAGE 01",
+		"location": "双子塔 → 鹭江道 → 思明老城",
+		"length_km": 3.7,
 		"difficulty": 2,
 		"target_rank": 3,
+		"time_mode": "fixed",
+		"time_hours": 10.5,
+		"is_circuit": false,
 		"bg_texture": "",
 		"thumb_texture": "",
 	},
 	{
 		"id": "stage_02",
 		"index_str": "02",
-		"series": "鹭岛环岛赛事",
-		"card_title": "渔港弯道",
-		"hero_title": "渔港弯道赛",
-		"subtitle_en": "HARBOR BENDS · STAGE 02",
-		"location": "沙坡尾渔港路",
-		"length_km": 4.8,
+		"series": "鹭岛山海赛事",
+		"card_title": "筼筜狐尾",
+		"hero_title": "筼筜狐尾盘山",
+		"subtitle_en": "YUNDANG & HUWEI · STAGE 02",
+		"location": "沙坡尾 → 白鹭洲 → 狐尾山顶",
+		"length_km": 4.0,
 		"difficulty": 2,
 		"target_rank": 3,
+		"time_mode": "fixed",
+		"time_hours": 14.5,
+		"is_circuit": false,
 		"bg_texture": "",
 		"thumb_texture": "",
 	},
 	{
 		"id": "stage_03",
 		"index_str": "03",
-		"series": "鹭岛环岛赛事",
-		"card_title": "跨海大桥",
-		"hero_title": "跨海极速冲刺",
-		"subtitle_en": "YANWU BRIDGE · STAGE 03",
-		"location": "演武跨海大桥",
-		"length_km": 5.4,
+		"series": "鹭岛山海赛事",
+		"card_title": "上李怪坡",
+		"hero_title": "上李水库怪坡",
+		"subtitle_en": "SHANGLI RESERVOIR · STAGE 03",
+		"location": "演武大桥 → 上李水库 → 怪坡",
+		"length_km": 3.9,
 		"difficulty": 3,
 		"target_rank": 3,
+		"time_mode": "fixed",
+		"time_hours": 15.5,
+		"is_circuit": false,
 		"bg_texture": "",
 		"thumb_texture": "",
 	},
 	{
 		"id": "stage_04",
 		"index_str": "04",
-		"series": "鹭岛环岛赛事",
-		"card_title": "日落岬角",
-		"hero_title": "日落岬角赛",
-		"subtitle_en": "SUNSET CAPE · STAGE 04",
-		"location": "白城日落湾道",
-		"length_km": 5.9,
+		"series": "鹭岛山海赛事",
+		"card_title": "日落山城",
+		"hero_title": "日落山城速降",
+		"subtitle_en": "SUNSET DOWNHILL · STAGE 04",
+		"location": "怪坡逆降 → 演武日落 → 鹭江",
+		"length_km": 5.3,
 		"difficulty": 3,
 		"target_rank": 2,
+		"time_mode": "fixed",
+		"time_hours": 17.80,
+		"is_circuit": false,
 		"bg_texture": "",
 		"thumb_texture": "",
 	},
 	{
 		"id": "stage_05",
 		"index_str": "05",
-		"series": "鹭岛环岛赛事",
-		"card_title": "峭壁盲弯",
-		"hero_title": "峭壁盲弯挑战",
-		"subtitle_en": "CLIFF BLIND TURNS · STAGE 05",
-		"location": "环岛山海弯道",
-		"length_km": 6.3,
+		"series": "鹭岛山海赛事",
+		"card_title": "梅海盘山",
+		"hero_title": "梅海岭盘山战",
+		"subtitle_en": "MEIHAILING TOUGE · STAGE 05",
+		"location": "文屏 → 梅海岭登顶 → 东山水库",
+		"length_km": 4.1,
 		"difficulty": 4,
 		"target_rank": 2,
+		"time_mode": "fixed",
+		"time_hours": 18.25,
+		"is_circuit": false,
 		"bg_texture": "",
 		"thumb_texture": "",
 	},
 	{
 		"id": "stage_06",
 		"index_str": "06",
-		"series": "鹭岛环岛赛事",
-		"card_title": "滨海夜巡",
-		"hero_title": "滨海午夜巡航",
-		"subtitle_en": "MIDNIGHT COAST · STAGE 06",
-		"location": "椰风寨滨海道",
-		"length_km": 6.8,
+		"series": "鹭岛山海赛事",
+		"card_title": "狐尾夜巡",
+		"hero_title": "狐尾午夜巡航",
+		"subtitle_en": "MIDNIGHT HARBOR · STAGE 06",
+		"location": "狐尾山夜降 → 筼筜老城 → 双子塔",
+		"length_km": 5.5,
 		"difficulty": 4,
 		"target_rank": 2,
+		"time_mode": "fixed",
+		"time_hours": 22.5,
+		"is_circuit": false,
 		"bg_texture": "",
 		"thumb_texture": "",
 	},
 	{
 		"id": "stage_07",
 		"index_str": "07",
-		"series": "鹭岛环岛赛事",
-		"card_title": "峰顶竞逐",
-		"hero_title": "峰顶隧道竞逐",
-		"subtitle_en": "SUMMIT TUNNELS · STAGE 07",
-		"location": "磨心山隧道群",
-		"length_km": 7.5,
+		"series": "鹭岛山海赛事",
+		"card_title": "云顶竞逐",
+		"hero_title": "云顶峰发卡冲顶",
+		"subtitle_en": "YUNDING SUMMIT · STAGE 07",
+		"location": "上李水库 → 龙虎19发卡 → 云顶307m",
+		"length_km": 5.4,
 		"difficulty": 5,
 		"target_rank": 1,
+		"time_mode": "fixed",
+		"time_hours": 0.5,
+		"is_circuit": false,
 		"bg_texture": "",
 		"thumb_texture": "",
 	},
 	{
 		"id": "stage_08",
 		"index_str": "08",
-		"series": "鹭岛环岛赛事",
-		"card_title": "终极对决",
-		"hero_title": "鹭岛终极对决",
-		"subtitle_en": "LUDAO FINALE · STAGE 08",
-		"location": "环岛干道全线",
-		"length_km": 8.6,
+		"series": "鹭岛山海赛事",
+		"card_title": "鹭岛绝巅",
+		"hero_title": "鹭岛山海绝巅",
+		"subtitle_en": "LUDAO GRAND LOOP · STAGE 08",
+		"location": "老城 → 东坪山 → 19发卡速降 → 双子塔",
+		"length_km": 10.1,
 		"difficulty": 5,
 		"target_rank": 1,
+		"time_mode": "dynamic",
+		"time_hours": 17.55,
+		"is_circuit": true,
 		"bg_texture": "",
 		"thumb_texture": "",
 	},
@@ -245,7 +269,7 @@ const CAR_META: Dictionary = {
 var selected_car_id: String = DEFAULT_CAR_ID
 var current_race_mode: String = RACE_MODE_SPRINT
 var selected_race_stage_index: int = 0
-var unlocked_race_stage_count: int = 1
+var unlocked_race_stage_count: int = 8  # All 8 stages unlocked for immediate highway testing
 var time_of_day: String = TIME_MODE_DYNAMIC
 var dynamic_time_hours: float = 16.0  # Starts in golden afternoon -> flows smoothly into sunset & night
 var mobile_control_mode: String = CONTROL_MODE_BUTTONS
@@ -346,7 +370,6 @@ func _build_fps_overlay() -> void:
 	sb.bg_color = Color(0.03, 0.045, 0.08, 0.76)
 	sb.border_color = Color(0.45, 0.65, 0.88, 0.55)
 	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(10)
 	sb.content_margin_left = 10.0
 	sb.content_margin_right = 10.0
 	sb.content_margin_top = 6.0
@@ -791,6 +814,7 @@ func instantiate_car_visual(car_id: String) -> Node3D:
 		outer.set_meta("bounds_size", Vector3(2.0, 1.3, 4.5))
 	inner.add_child(instance)
 	orient.add_child(inner)
+	CarPaintEnhancer.enhance_car(outer, car_id, false)
 	return outer
 
 
@@ -955,9 +979,15 @@ func go_race_select() -> void:
 
 func go_race() -> void:
 	current_race_mode = RACE_MODE_SPRINT
+	var st := get_selected_race_stage()
+	var title := (
+		"%s · %s" % [str(st.get("index_str", "01")), str(st.get("hero_title", "鹭岛山海赛"))]
+		if not st.is_empty()
+		else "厦门山海冲刺赛"
+	)
 	_navigate_async(
 		SCENE_RACE,
-		"厦门环岛冲刺赛",
+		title,
 		"提示：仅漂移可充氮气 · 按 Shift 释放氮气 · 按 R 复位赛道",
 		true
 	)

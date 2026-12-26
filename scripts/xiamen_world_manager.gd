@@ -51,6 +51,8 @@ var _track_builder: HuandaoTrackBuilder
 var _scatter: XiamenScatterManager
 var _sky_atmo: XiamenSkyAtmosphere
 var _underpass_ramps: Array[Dictionary] = []  # {a: Vector2, b: Vector2}
+var _stage_grid: Dictionary = {}  # Vector2i(cell 40m) -> Array[Vector3(x, y, z)]
+var _stage_clear_hw: float = 0.0
 var _skipped_buildings_count: int = 0
 
 # Real-world 1:2 DEM heightmap (bilinear lookup for grounding buildings, roads, trees, landmarks)
@@ -72,6 +74,7 @@ var _lake_polys_cache: Array[PackedVector2Array] = []
 func set_track_builder(track: HuandaoTrackBuilder) -> void:
 	_track_builder = track
 	_cache_underpass_ramps()
+	_cache_stage_corridor_grid()
 
 
 func get_scatter_manager() -> XiamenScatterManager:
@@ -108,6 +111,7 @@ func build_world() -> void:
 	_load_heightmap()
 	_load_metadata()
 	_cache_underpass_ramps()
+	_cache_stage_corridor_grid()
 
 	_chunk_root = Node3D.new()
 	_chunk_root.name = "Chunks"
@@ -1109,7 +1113,7 @@ func _add_merged_flat_polys(
 		var tris := Geometry2D.triangulate_polygon(pts)
 		if tris.is_empty():
 			continue
-		var py := y_off + float(poly_idx) * y_step
+		var py := float(item.get("water_y", y_off)) + float(poly_idx) * y_step
 		for t in range(0, tris.size(), 3):
 			var p0 := pts[tris[t]]
 			var p1 := pts[tris[t + 1]]
@@ -1164,6 +1168,51 @@ func _cache_underpass_ramps() -> void:
 				)
 
 
+func _cache_stage_corridor_grid() -> void:
+	_stage_grid.clear()
+	_stage_clear_hw = 0.0
+	if _track_builder == null or not _track_builder.is_stage_track or _track_builder.samples.is_empty():
+		return
+	_stage_clear_hw = _track_builder.road_half_width
+	for s_var in _track_builder.samples:
+		var s: Dictionary = s_var
+		var px := float(s["x"])
+		var py := float(s["y"]) + HuandaoTrackBuilder.TRACK_Y_OFFSET
+		var pz := float(s["z"])
+		var ck := Vector2i(int(floor(px / 40.0)), int(floor(pz / 40.0)))
+		if not _stage_grid.has(ck):
+			_stage_grid[ck] = [] as Array[Vector3]
+		(_stage_grid[ck] as Array[Vector3]).append(Vector3(px, py, pz))
+
+
+func _nearest_stage_sample(px: float, pz: float, max_r: float) -> Vector4:
+	# Returns Vector4(min_dist, track_y, 0, 0); x >= 9999.0 if outside max_r
+	if _stage_grid.is_empty():
+		return Vector4(99999.0, 0.0, 0.0, 0.0)
+	var cx := int(floor(px / 40.0))
+	var cz := int(floor(pz / 40.0))
+	var best_d2 := max_r * max_r
+	var best_y := 0.0
+	var found := false
+	for dz in range(-1, 2):
+		for dx in range(-1, 2):
+			var k := Vector2i(cx + dx, cz + dz)
+			if not _stage_grid.has(k):
+				continue
+			var bucket: Array[Vector3] = _stage_grid[k]
+			for sp in bucket:
+				var ddx := px - sp.x
+				var ddz := pz - sp.z
+				var d2 := ddx * ddx + ddz * ddz
+				if d2 < best_d2:
+					best_d2 = d2
+					best_y = sp.y
+					found = true
+	if not found:
+		return Vector4(99999.0, 0.0, 0.0, 0.0)
+	return Vector4(sqrt(best_d2), best_y, 0.0, 0.0)
+
+
 func _should_skip_building(
 	pts: PackedVector2Array, cx: float, cz: float, height: float, style: String, district: String
 ) -> bool:
@@ -1195,6 +1244,17 @@ func _should_skip_building(
 			var mid := (pts[i] + pts[(i + 1) % pts.size()]) * 0.5
 			for seg in _underpass_ramps:
 				if _dist_sq_pt_seg(mid, seg["a"], seg["b"]) < hw2:
+					return true
+	# 4. Belt-and-suspenders guard: skip any building overlapping the active stage highway corridor.
+	if not _stage_grid.is_empty():
+		var clear_r := _stage_clear_hw + 3.0
+		if _nearest_stage_sample(cx, cz, clear_r + 24.0).x < clear_r + 24.0:
+			for bp in pts:
+				if _nearest_stage_sample(bp.x, bp.y, clear_r).x < clear_r:
+					return true
+			for i in range(pts.size()):
+				var mid := (pts[i] + pts[(i + 1) % pts.size()]) * 0.5
+				if _nearest_stage_sample(mid.x, mid.y, clear_r).x < clear_r:
 					return true
 	return false
 
@@ -1643,6 +1703,21 @@ func _instantiate_chunk(key: Vector2i) -> void:
 			continue
 		var ys_raw: Array = r.get("ys", [])
 		var ys := _to_float_array(ys_raw, pts, y_base)
+		if not _stage_grid.is_empty():
+			# Prevent Free Roam chunk road ribbons/colliders from poking above or Z-fighting
+			# with the active stage highway deck; sink overlapping vertices cleanly below deck.
+			var clamp_r := _stage_clear_hw + width * 0.5 + 3.5
+			var overlap_cnt := 0
+			for vi in range(pts.size()):
+				var hit := _nearest_stage_sample(pts[vi].x, pts[vi].y, clamp_r)
+				if hit.x < clamp_r:
+					overlap_cnt += 1
+					var cap_y := hit.y - y_base - 0.52
+					if ys[vi] > cap_y:
+						ys[vi] = cap_y
+			# If a synthetic Free Roam stage-network road is fully covered by the active stage, skip duplicating it
+			if bool(r.get("stage_network", false)) and overlap_cnt >= maxi(2, pts.size() - 1):
+				continue
 		if not road_sts.has(mat_key):
 			var st := SurfaceTool.new()
 			st.begin(Mesh.PRIMITIVE_TRIANGLES)

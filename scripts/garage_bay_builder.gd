@@ -14,28 +14,14 @@ static func build_into(parent: Node3D) -> Node3D:
 	_build_car_contact_shadow(root)
 	_build_overhead_light_gantry(root, mats)
 	_build_shutter_door(
-		root,
-		mats,
-		"MainShutterDoor",
-		Vector3(12.46, 0.0, 6.95),
-		-90.0,
-		4.3,
-		3.7,
-		true
+		root, mats, "MainShutterDoor", Vector3(12.46, 0.0, 6.95), -90.0, 4.3, 3.7, true
 	)
 	_build_shutter_door(
-		root,
-		mats,
-		"RearShutterDoor",
-		Vector3(0.0, 0.0, -13.18),
-		0.0,
-		5.4,
-		3.8,
-		false
+		root, mats, "RearShutterDoor", Vector3(0.0, 0.0, -13.18), 0.0, 5.4, 3.8, false
 	)
 	_build_mechanic_workbench(root, mats, Vector3(10.05, 0.0, 9.38), 180.0)
-	_build_tire_rack(root, mats, Vector3(11.45, 0.0, 3.35), -90.0, 4)
-	_build_shop_barrels_and_tank(root, mats, Vector3(11.85, 0.0, 1.55))
+	_build_tire_rack(root, mats, Vector3(11.65, 0.0, 3.72), -90.0, 4)
+	_build_shop_barrels_and_tank(root, mats, Vector3(8.05, 0.0, 9.20))
 	_build_opposite_wall_bay(root, mats)
 	return root
 
@@ -60,6 +46,12 @@ static func _create_materials() -> Dictionary:
 	brushed_steel.metallic = 0.88
 	brushed_steel.roughness = 0.26
 	m["brushed_steel"] = brushed_steel
+
+	var grate_steel := StandardMaterial3D.new()
+	grate_steel.albedo_color = Color(0.28, 0.31, 0.36, 1.0)
+	grate_steel.metallic = 0.76
+	grate_steel.roughness = 0.36
+	m["grate_steel"] = grate_steel
 
 	var drain_trough := StandardMaterial3D.new()
 	drain_trough.albedo_color = Color(0.025, 0.03, 0.038, 1.0)
@@ -99,18 +91,18 @@ static func _create_materials() -> Dictionary:
 
 	var bay_paint_white := StandardMaterial3D.new()
 	bay_paint_white.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	bay_paint_white.albedo_color = Color(0.76, 0.80, 0.86, 0.56)
-	bay_paint_white.roughness = 0.52
-	bay_paint_white.metallic = 0.05
+	bay_paint_white.albedo_color = Color(0.72, 0.76, 0.82, 0.42)
+	bay_paint_white.roughness = 0.58
+	bay_paint_white.metallic = 0.04
 	m["bay_paint_white"] = bay_paint_white
 
 	var bay_paint_amber := StandardMaterial3D.new()
 	bay_paint_amber.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	bay_paint_amber.albedo_color = Color(0.96, 0.66, 0.20, 0.72)
+	bay_paint_amber.albedo_color = Color(0.94, 0.64, 0.20, 0.62)
 	bay_paint_amber.emission_enabled = true
-	bay_paint_amber.emission = Color(0.92, 0.56, 0.12, 1.0)
-	bay_paint_amber.emission_energy_multiplier = 0.18
-	bay_paint_amber.roughness = 0.44
+	bay_paint_amber.emission = Color(0.88, 0.52, 0.12, 1.0)
+	bay_paint_amber.emission_energy_multiplier = 0.12
+	bay_paint_amber.roughness = 0.50
 	m["bay_paint_amber"] = bay_paint_amber
 
 	var led_cool := StandardMaterial3D.new()
@@ -129,11 +121,14 @@ static func _create_materials() -> Dictionary:
 	m["led_status"] = led_status
 
 	var monitor_screen := StandardMaterial3D.new()
-	monitor_screen.albedo_color = Color(0.06, 0.14, 0.20, 1.0)
+	var tele_tex := _create_telemetry_screen_tex()
+	monitor_screen.albedo_texture = tele_tex
+	monitor_screen.albedo_color = Color(0.85, 0.92, 0.96, 1.0)
 	monitor_screen.emission_enabled = true
-	monitor_screen.emission = Color(0.18, 0.56, 0.72, 1.0)
-	monitor_screen.emission_energy_multiplier = 0.75
-	monitor_screen.roughness = 0.14
+	monitor_screen.emission_texture = tele_tex
+	monitor_screen.emission = Color(0.72, 0.92, 1.0, 1.0)
+	monitor_screen.emission_energy_multiplier = 0.92
+	monitor_screen.roughness = 0.16
 	m["monitor_screen"] = monitor_screen
 
 	var barrel_blue := StandardMaterial3D.new()
@@ -244,14 +239,16 @@ static func _build_flat_service_bay_floor(root: Node3D, mats: Dictionary) -> voi
 
 	# Dual flush stainless-steel floor drainage trenches along both sides of the bay
 	var trough_mat: Material = mats["drain_trough"]
-	var steel_mat: Material = mats["brushed_steel"]
-	for sx in [-1.0, 1.0]:
-		var dx := sx * 2.52
+	var steel_mat: Material = mats["grate_steel"]
+	for sx: float in [-1.0, 1.0]:
+		var dx: float = sx * 2.52
 		_add_floor_strip(bay, Vector3(dx, 0.003, 0.0), Vector2(0.24, 6.40), trough_mat)
-		_add_floor_strip(bay, Vector3(dx - 0.125, 0.005, 0.0), Vector2(0.024, 6.42), steel_mat)
-		_add_floor_strip(bay, Vector3(dx + 0.125, 0.005, 0.0), Vector2(0.024, 6.42), steel_mat)
-		for i in range(-15, 16):
-			_add_floor_strip(bay, Vector3(dx, 0.005, float(i) * 0.20), Vector2(0.22, 0.042), steel_mat)
+		_add_floor_strip(bay, Vector3(dx - 0.125, 0.005, 0.0), Vector2(0.022, 6.42), steel_mat)
+		_add_floor_strip(bay, Vector3(dx + 0.125, 0.005, 0.0), Vector2(0.022, 6.42), steel_mat)
+		for i in range(-18, 19):
+			_add_floor_strip(
+				bay, Vector3(dx, 0.005, float(i) * 0.17), Vector2(0.22, 0.032), steel_mat
+			)
 
 
 static func _build_car_contact_shadow(root: Node3D) -> void:
@@ -285,6 +282,7 @@ static func _build_car_contact_shadow(root: Node3D) -> void:
 	mi.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
 	mi.material_override = mat
 	mi.layers = LAYER_GARAGE
+	mi.visible = false
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(mi)
 
@@ -358,15 +356,22 @@ static func _build_shutter_door(
 	for i in range(slat_count):
 		var sy := 0.10 + (float(i) + 0.5) * slat_step
 		_add_box(
-			door,
-			Vector3(door_w - 0.24, slat_step * 0.72, 0.055),
-			Vector3(0.0, sy, 0.022),
-			slat_mat
+			door, Vector3(door_w - 0.24, slat_step * 0.72, 0.055), Vector3(0.0, sy, 0.022), slat_mat
 		)
 
 	# Heavy steel side tracks & top shutter roll housing box
-	_add_box(door, Vector3(0.18, door_h + 0.45, 0.24), Vector3(-door_w * 0.5 - 0.06, (door_h + 0.45) * 0.5, 0.06), frame_mat)
-	_add_box(door, Vector3(0.18, door_h + 0.45, 0.24), Vector3(door_w * 0.5 + 0.06, (door_h + 0.45) * 0.5, 0.06), frame_mat)
+	_add_box(
+		door,
+		Vector3(0.18, door_h + 0.45, 0.24),
+		Vector3(-door_w * 0.5 - 0.06, (door_h + 0.45) * 0.5, 0.06),
+		frame_mat
+	)
+	_add_box(
+		door,
+		Vector3(0.18, door_h + 0.45, 0.24),
+		Vector3(door_w * 0.5 + 0.06, (door_h + 0.45) * 0.5, 0.06),
+		frame_mat
+	)
 	_add_box(door, Vector3(door_w + 0.34, 0.46, 0.38), Vector3(0.0, door_h + 0.22, 0.12), frame_mat)
 
 	# Sleek overhead industrial LED wall-pack bar above the shutter door
@@ -375,12 +380,14 @@ static func _build_shutter_door(
 
 	# Compact electronic bay-status control box on the left door jamb
 	_add_box(door, Vector3(0.20, 0.32, 0.08), Vector3(-door_w * 0.5 - 0.26, 1.55, 0.06), frame_mat)
-	_add_box(door, Vector3(0.12, 0.045, 0.02), Vector3(-door_w * 0.5 - 0.26, 1.63, 0.11), status_mat)
+	_add_box(
+		door, Vector3(0.12, 0.045, 0.02), Vector3(-door_w * 0.5 - 0.26, 1.63, 0.11), status_mat
+	)
 
 	# Safety steel bollards guarding both door jambs
 	if with_bollards:
-		for sx in [-1.0, 1.0]:
-			var bx := sx * (door_w * 0.5 + 0.24)
+		for sx: float in [-1.0, 1.0]:
+			var bx: float = sx * (door_w * 0.5 + 0.24)
 			_add_cyl(door, 0.085, 0.92, Vector3(bx, 0.46, 0.42), frame_mat, Vector3.ZERO, 12)
 			_add_cyl(door, 0.089, 0.14, Vector3(bx, 0.76, 0.42), amber_mat, Vector3.ZERO, 12)
 
@@ -409,13 +416,25 @@ static func _build_mechanic_workbench(
 
 	# Left & center crimson-red rolling mechanic tool drawers
 	for cx in [-1.02, 0.0]:
-		_add_box(bench, Vector3(0.96, bh - 0.10, bd - 0.06), Vector3(cx, (bh - 0.10) * 0.5 + 0.06, -0.02), red_mat)
+		_add_box(
+			bench,
+			Vector3(0.96, bh - 0.10, bd - 0.06),
+			Vector3(cx, (bh - 0.10) * 0.5 + 0.06, -0.02),
+			red_mat
+		)
 		for dy in [0.22, 0.40, 0.58, 0.75]:
 			_add_box(bench, Vector3(0.84, 0.022, 0.03), Vector3(cx, dy, bd * 0.5 - 0.03), steel_mat)
-			_add_box(bench, Vector3(0.90, 0.13, 0.015), Vector3(cx, dy - 0.02, bd * 0.5 - 0.045), red_mat)
+			_add_box(
+				bench, Vector3(0.90, 0.13, 0.015), Vector3(cx, dy - 0.02, bd * 0.5 - 0.045), red_mat
+			)
 
 	# Right charcoal heavy storage cabinet with double doors
-	_add_box(bench, Vector3(0.98, bh - 0.10, bd - 0.06), Vector3(1.04, (bh - 0.10) * 0.5 + 0.06, -0.02), cab_mat)
+	_add_box(
+		bench,
+		Vector3(0.98, bh - 0.10, bd - 0.06),
+		Vector3(1.04, (bh - 0.10) * 0.5 + 0.06, -0.02),
+		cab_mat
+	)
 	_add_box(bench, Vector3(0.022, 0.34, 0.03), Vector3(0.96, 0.52, bd * 0.5 - 0.03), steel_mat)
 	_add_box(bench, Vector3(0.022, 0.34, 0.03), Vector3(1.12, 0.52, bd * 0.5 - 0.03), steel_mat)
 
@@ -423,13 +442,72 @@ static func _build_mechanic_workbench(
 	_add_box(bench, Vector3(bw, 1.32, 0.06), Vector3(0.0, bh + 0.66, -bd * 0.5 + 0.03), frame_mat)
 	_add_box(bench, Vector3(bw, 0.58, 0.42), Vector3(0.0, bh + 1.48, -bd * 0.5 + 0.21), cab_mat)
 	# Crisp crimson accent stripe & warm under-cabinet LED task light bar
-	_add_box(bench, Vector3(bw - 0.08, 0.04, 0.02), Vector3(0.0, bh + 1.24, -bd * 0.5 + 0.42), red_mat)
-	_add_box(bench, Vector3(bw - 0.30, 0.028, 0.05), Vector3(0.0, bh + 1.18, -bd * 0.5 + 0.28), led_warm)
+	_add_box(
+		bench, Vector3(bw - 0.08, 0.04, 0.02), Vector3(0.0, bh + 1.24, -bd * 0.5 + 0.42), red_mat
+	)
+	_add_box(
+		bench, Vector3(bw - 0.30, 0.028, 0.05), Vector3(0.0, bh + 1.18, -bd * 0.5 + 0.28), led_warm
+	)
 
-	# Telemetry / ECU diagnostic dual-monitor station on right worktop
+	# Organized metallic mechanic wrenches & sockets mounted on the left/center pegboard
+	for wi in range(7):
+		var wx := -1.32 + float(wi) * 0.16
+		var wh := 0.34 - float(wi % 4) * 0.045
+		_add_box(
+			bench, Vector3(0.026, wh, 0.018), Vector3(wx, bh + 0.68, -bd * 0.5 + 0.07), steel_mat
+		)
+	_add_box(
+		bench, Vector3(1.18, 0.024, 0.04), Vector3(-0.84, bh + 0.90, -bd * 0.5 + 0.08), red_mat
+	)
+
+	# Telemetry / ECU diagnostic monitor station on right worktop
 	_add_box(bench, Vector3(0.08, 0.24, 0.06), Vector3(0.86, bh + 0.15, -0.08), frame_mat)
-	_add_box(bench, Vector3(0.74, 0.44, 0.04), Vector3(0.86, bh + 0.44, -0.05), frame_mat)
-	_add_box(bench, Vector3(0.68, 0.38, 0.015), Vector3(0.86, bh + 0.44, -0.025), screen_mat)
+	_add_box(bench, Vector3(0.78, 0.46, 0.04), Vector3(0.86, bh + 0.45, -0.05), frame_mat)
+	_add_box(bench, Vector3(0.72, 0.40, 0.015), Vector3(0.86, bh + 0.45, -0.025), screen_mat)
+
+
+static func _create_telemetry_screen_tex() -> ImageTexture:
+	# Crisp dark-mode ECU dyno & telemetry chart texture (zero external image files)
+	var w := 128
+	var h := 72
+	var img := Image.create(w, h, false, Image.FORMAT_RGB8)
+	var bg := Color(0.04, 0.075, 0.11, 1.0)
+	var grid := Color(0.09, 0.16, 0.22, 1.0)
+	var cyan := Color(0.24, 0.86, 0.84, 1.0)
+	var amber := Color(0.95, 0.62, 0.18, 1.0)
+	var header := Color(0.12, 0.26, 0.34, 1.0)
+
+	for y in range(h):
+		for x in range(w):
+			var c := bg
+			if y < 10:
+				c = header
+			elif x % 16 == 0 or y % 12 == 0:
+				c = grid
+			img.set_pixel(x, y, c)
+
+	# Dyno torque/power curves across left 76 px
+	for x in range(8, 78):
+		var t := float(x - 8) / 70.0
+		var y_pwr := int(round(56.0 - sin(t * 2.35) * 34.0 - t * 6.0))
+		var y_trq := int(round(54.0 - sin(t * 2.85 + 0.35) * 26.0))
+		for dy in [-1, 0]:
+			if y_pwr + dy >= 12 and y_pwr + dy < h - 4:
+				img.set_pixel(x, y_pwr + dy, cyan)
+			if y_trq + dy >= 12 and y_trq + dy < h - 4:
+				img.set_pixel(x, y_trq + dy, amber)
+
+	# Right-side 4 compact diagnostic bar meters
+	var bars := [0.84, 0.68, 0.92, 0.55]
+	for bi in range(4):
+		var by := 18 + bi * 12
+		var fill_w := int(round(float(bars[bi]) * 34.0))
+		for x in range(86, 120):
+			for dy in range(5):
+				var bc := (cyan if bi != 2 else amber) if (x - 86) < fill_w else grid
+				img.set_pixel(x, by + dy, bc)
+
+	return ImageTexture.create_from_image(img)
 
 
 static func _build_tire_rack(
@@ -510,24 +588,32 @@ static func _build_shop_barrels_and_tank(root: Node3D, mats: Dictionary, pos: Ve
 	grp.position = pos
 	root.add_child(grp)
 
-	# 2 steel racing-fuel / motor-oil drums with embossed ribs
-	var drum_positions := [Vector3(0.0, 0.0, 0.0), Vector3(-0.18, 0.0, -0.74)]
+	# 2 steel racing-fuel / motor-oil drums with embossed ribs tucked beside workbench
+	var drum_positions := [Vector3(0.0, 0.0, 0.0), Vector3(-0.68, 0.0, 0.10)]
 	var drum_mats: Array[Material] = [mats["barrel_blue"], mats["cabinet_charcoal"]]
 	for i in range(2):
 		var dp: Vector3 = drum_positions[i]
-		_add_cyl(grp, 0.29, 0.88, dp + Vector3(0.0, 0.44, 0.0), drum_mats[i], Vector3.ZERO, 18)
-		for ry in [0.28, 0.60, 0.87]:
-			_add_cyl(grp, 0.302, 0.025, dp + Vector3(0.0, ry, 0.0), mats["brushed_steel"], Vector3.ZERO, 18)
+		_add_cyl(grp, 0.28, 0.86, dp + Vector3(0.0, 0.43, 0.0), drum_mats[i], Vector3.ZERO, 18)
+		for ry in [0.28, 0.58, 0.85]:
+			_add_cyl(
+				grp,
+				0.292,
+				0.025,
+				dp + Vector3(0.0, ry, 0.0),
+				mats["brushed_steel"],
+				Vector3.ZERO,
+				18
+			)
 
-	# Tall nitrogen tire-inflation cylinder tucked next to the drums
-	_add_cyl(grp, 0.13, 1.48, Vector3(0.14, 0.74, -1.32), mats["dark_steel"], Vector3.ZERO, 14)
-	_add_cyl(grp, 0.045, 0.16, Vector3(0.14, 1.54, -1.32), mats["safety_amber"], Vector3.ZERO, 10)
+	# Tall nitrogen tire-inflation cylinder tucked beside the drums
+	_add_cyl(grp, 0.125, 1.46, Vector3(-1.18, 0.73, 0.08), mats["dark_steel"], Vector3.ZERO, 14)
+	_add_cyl(grp, 0.045, 0.16, Vector3(-1.18, 1.52, 0.08), mats["safety_amber"], Vector3.ZERO, 10)
 
 
 static func _build_opposite_wall_bay(root: Node3D, mats: Dictionary) -> void:
 	# Furnish the -X concrete wall (X = -8.1) so 360-degree Garage orbit feels equally authentic
 	_build_tire_rack(root, mats, Vector3(-7.82, 0.0, 2.35), 90.0, 4)
-	_build_mechanic_workbench(root, mats, Vector3(-7.78, 0.0, -1.45), 90.0)
+	_build_mechanic_workbench(root, mats, Vector3(-7.78, 0.0, -2.35), 90.0)
 
 	# Vertical illuminated bay tube on the -X concrete wall edge
 	_add_box(root, Vector3(0.08, 3.10, 0.12), Vector3(-8.22, 1.95, 4.32), mats["dark_steel"])

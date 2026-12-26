@@ -929,7 +929,7 @@ func _scatter_mountain_and_park_regions() -> void:
 
 
 func _build_trackside_props() -> void:
-	if _track == null or _track.samples.is_empty():
+	if _track == null or _track.samples.is_empty() or _track.is_stage_track:
 		return
 	var samples := _track.samples
 	var hw := _track.road_half_width
@@ -1223,7 +1223,7 @@ func _build_boats() -> void:
 			speed_xf.append(Transform3D(b, Vector3(x, y_base, z)))
 		return true
 
-	if _track != null and _track.samples.size() > 220:
+	if _track != null and not _track.is_stage_track and _track.samples.size() > 1170:
 		var samples := _track.samples
 		# 1. Yanwu Bridge offshore sea (+r = 115..320m) — immediately visible from start!
 		for i_var in [18, 42, 68, 92, 110, 128, 146, 166, 184, 202, 214, 155]:
@@ -1249,6 +1249,12 @@ func _build_boats() -> void:
 				var is_fish := (rng.randf() < 0.45)
 				if try_place_boat.call(bx, bz, yaw, is_fish, rng.randf_range(0.9, 1.25)):
 					break
+	else:
+		# Coordinate-based harbor boats along Yanwu Bridge / Gulangyu channel for all 8 stages
+		for _b in range(18):
+			var bx := rng.randf_range(-2980.0, -1480.0)
+			var bz := rng.randf_range(2150.0, 3420.0)
+			try_place_boat.call(bx, bz, rng.randf() * TAU, rng.randf() < 0.65, rng.randf_range(0.88, 1.20))
 
 	# 3. Wuyuan Bay yacht / speedboat cluster
 	for _k in range(10):

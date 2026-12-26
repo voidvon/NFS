@@ -11,7 +11,7 @@ subpixel_positioning = 1
 [sub_resource type="FontVariation" id="FontVariation_title_slanted"]
 base_font = SubResource("SystemFont_title_base")
 variation_embolden = 0.22
-variation_transform = Transform2D(1, 0, -0.22, 0.88, 0, 0)
+variation_transform = Transform2D(1, 0, 0.22, 0.82, 0, 0)
 
 [resource]
 base_font = ExtResource("1_cn")

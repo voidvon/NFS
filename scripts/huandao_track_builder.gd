@@ -2,6 +2,7 @@ class_name HuandaoTrackBuilder
 extends Node3D
 
 const TRACK_JSON_PATH: String = "res://resources/xiamen/huandao_main_track.json"
+const STAGE_NETWORK_JSON_PATH: String = "res://resources/xiamen/xiamen_track_network.json"
 const ENV_TEX_DIR: String = "res://assets/textures/env"
 const ENV_MODEL_DIR: String = "res://assets/models/env"
 const TRACK_PROP_IDS: Array[String] = [
@@ -25,6 +26,14 @@ var excluded_way_ids: Dictionary = {}  # int -> true
 var total_length_m: float = 0.0
 var road_half_width: float = 11.0
 var route_polyline_2d: PackedVector2Array = PackedVector2Array()
+var route_bounds_2d: Rect2 = Rect2(-3200.0, -3900.0, 7000.0, 7800.0)
+var start_sample_idx: int = START_SAMPLE_IDX
+var finish_sample_idx: int = 0
+var start_gantry_title: String = "起点 · 演武大桥（双子塔）"
+var finish_gantry_title: String = "终点 · 软件园二期"
+var stage_meta: Dictionary = {}
+var is_stage_track: bool = false
+var _stage_chevrons: Array = []
 
 var _mats: Dictionary = {}
 var _prop_protos: Dictionary = {}  # id -> Array[Dictionary{mesh, xform, mat}]
@@ -36,6 +45,7 @@ var _night_pool_mat: StandardMaterial3D
 var _tunnel_flare_mat: StandardMaterial3D
 var _tunnel_pool_mat: StandardMaterial3D
 var _tunnel_guide_mat: StandardMaterial3D
+var _chevron_glow_mats: Array[StandardMaterial3D] = []
 var _tunnel_light_positions: PackedVector3Array = PackedVector3Array()
 var _tunnel_omni_pool: Array[OmniLight3D] = []
 var _is_night_mode: bool = false
@@ -163,10 +173,17 @@ func _emit_prop_multimesh(
 
 
 func build_track() -> void:
+	is_stage_track = false
+	stage_meta = {}
+	_stage_chevrons.clear()
+	start_sample_idx = START_SAMPLE_IDX
+	start_gantry_title = "起点 · 演武大桥（双子塔）"
+	finish_gantry_title = "终点 · 软件园二期"
 	_load_data()
 	if samples.size() < 4:
 		push_warning("HuandaoTrackBuilder: insufficient samples")
 		return
+	finish_sample_idx = clampi(samples.size() - FINISH_SAMPLE_IDX_OFFSET, 0, samples.size() - 1)
 	_init_materials()
 	_ensure_track_props_loaded()
 	_build_road_curbs_and_colliders()
@@ -175,6 +192,37 @@ func build_track() -> void:
 	_build_streetlamps()
 	_build_race_furniture()
 	_build_start_and_finish_gantries()
+
+
+func build_stage_track(stage_id: String, road_only: bool = false) -> bool:
+	is_stage_track = true
+	tunnels.clear()
+	waypoints.clear()
+	excluded_way_ids.clear()
+	_stage_chevrons.clear()
+	if not _load_stage_data(stage_id):
+		push_warning("HuandaoTrackBuilder: failed to load stage %s, falling back" % stage_id)
+		build_track()
+		return false
+	if samples.size() < 4:
+		push_warning("HuandaoTrackBuilder: insufficient stage samples for %s" % stage_id)
+		return false
+	_init_materials()
+	_ensure_track_props_loaded()
+	_build_road_curbs_and_colliders()
+	_build_bridge_piers()
+	_build_curve_chevrons()
+	_build_streetlamps()
+	_build_start_and_finish_gantries()
+	if not road_only:
+		_build_stage_start_finish_furniture()
+	return true
+
+
+func get_start_sample_index() -> int:
+	if samples.is_empty():
+		return 0
+	return clampi(start_sample_idx, 0, samples.size() - 1)
 
 
 func get_waypoint_transform(wp_idx: int) -> Transform3D:
@@ -187,20 +235,31 @@ func get_waypoint_transform(wp_idx: int) -> Transform3D:
 
 
 func get_start_transform() -> Transform3D:
-	return get_sample_transform(START_SAMPLE_IDX)
+	return get_sample_transform(get_start_sample_index())
 
 
 func get_sample_transform(idx: int) -> Transform3D:
-	var c := clampi(idx, 0, samples.size() - 1)
+	var n := samples.size()
+	if n == 0:
+		return Transform3D.IDENTITY
+	var c := clampi(idx, 0, n - 1)
 	var s: Dictionary = samples[c]
 	var pos := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET + 0.14, float(s["z"]))
 	var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
+	if is_stage_track and n >= 3:
+		var p_prev := get_sample_pos(maxi(0, c - 1))
+		var p_next := get_sample_pos(mini(n - 1, c + 1))
+		var tan3 := p_next - p_prev
+		if tan3.length_squared() > 0.01:
+			fwd = tan3.normalized()
 	return Transform3D(Basis.looking_at(fwd, Vector3.UP), pos)
 
 
 func get_finish_sample_index() -> int:
 	if samples.is_empty():
 		return 0
+	if is_stage_track:
+		return clampi(finish_sample_idx, 0, samples.size() - 1)
 	return clampi(samples.size() - FINISH_SAMPLE_IDX_OFFSET, 0, samples.size() - 1)
 
 
@@ -235,9 +294,9 @@ func get_sample_distance(idx: int) -> float:
 func get_race_spawn_transform(back_offset_m: float, lateral_offset: float) -> Transform3D:
 	if samples.size() < 2:
 		return Transform3D.IDENTITY
-	var start_idx := clampi(START_SAMPLE_IDX, 1, samples.size() - 1)
-	var target_s := maxf(float(samples[start_idx]["s"]) - back_offset_m, 6.0)
-	var hi := start_idx
+	var s_idx := clampi(get_start_sample_index(), 1, samples.size() - 1)
+	var target_s := maxf(float(samples[s_idx]["s"]) - back_offset_m, 6.0)
+	var hi := s_idx
 	while hi > 1 and float(samples[hi - 1]["s"]) > target_s:
 		hi -= 1
 	var lo := hi - 1
@@ -248,8 +307,12 @@ func get_race_spawn_transform(back_offset_m: float, lateral_offset: float) -> Tr
 	var p1 := get_sample_pos(hi)
 	var pos := p0.lerp(p1, t)
 	var fwd := get_sample_fwd(lo).lerp(get_sample_fwd(hi), t).normalized()
+	if is_stage_track:
+		var seg3 := p1 - p0
+		if seg3.length_squared() > 0.01:
+			fwd = seg3.normalized()
 	var right := get_sample_right(lo).lerp(get_sample_right(hi), t).normalized()
-	pos += right * lateral_offset + Vector3(0.0, 0.14, 0.0)
+	pos += right * lateral_offset + Vector3(0.0, 0.16, 0.0)
 	return Transform3D(Basis.looking_at(fwd, Vector3.UP), pos)
 
 
@@ -259,6 +322,7 @@ func get_closest_sample_index(world_pos: Vector3, hint_idx: int = -1, window: in
 		return 0
 	var best_idx := 0
 	var best_d2 := INF
+	var y_weight := 4.0 if is_stage_track else 0.0
 	if hint_idx >= 0 and hint_idx < n:
 		var lo := maxi(0, hint_idx - 12)
 		var hi := mini(n - 1, hint_idx + window)
@@ -266,7 +330,8 @@ func get_closest_sample_index(world_pos: Vector3, hint_idx: int = -1, window: in
 			var s: Dictionary = samples[i]
 			var dx := world_pos.x - float(s["x"])
 			var dz := world_pos.z - float(s["z"])
-			var d2 := dx * dx + dz * dz
+			var dy := world_pos.y - (float(s["y"]) + TRACK_Y_OFFSET)
+			var d2 := dx * dx + dz * dz + dy * dy * y_weight
 			if d2 < best_d2:
 				best_d2 = d2
 				best_idx = i
@@ -276,7 +341,8 @@ func get_closest_sample_index(world_pos: Vector3, hint_idx: int = -1, window: in
 		var s: Dictionary = samples[i]
 		var dx := world_pos.x - float(s["x"])
 		var dz := world_pos.z - float(s["z"])
-		var d2 := dx * dx + dz * dz
+		var dy := world_pos.y - (float(s["y"]) + TRACK_Y_OFFSET)
+		var d2 := dx * dx + dz * dz + dy * dy * y_weight
 		if d2 < best_d2:
 			best_d2 = d2
 			best_idx = i
@@ -286,7 +352,8 @@ func get_closest_sample_index(world_pos: Vector3, hint_idx: int = -1, window: in
 		var s: Dictionary = samples[i]
 		var dx := world_pos.x - float(s["x"])
 		var dz := world_pos.z - float(s["z"])
-		var d2 := dx * dx + dz * dz
+		var dy := world_pos.y - (float(s["y"]) + TRACK_Y_OFFSET)
+		var d2 := dx * dx + dz * dz + dy * dy * y_weight
 		if d2 < best_d2:
 			best_d2 = d2
 			best_idx = i
@@ -335,6 +402,122 @@ func _load_data() -> void:
 	if not samples.is_empty():
 		var last: Dictionary = samples[samples.size() - 1]
 		route_polyline_2d.append(Vector2(float(last["x"]), float(last["z"])))
+
+
+func _load_stage_data(stage_id: String) -> bool:
+	if not FileAccess.file_exists(STAGE_NETWORK_JSON_PATH):
+		push_warning("Missing stage track network: %s" % STAGE_NETWORK_JSON_PATH)
+		return false
+	var parsed = JSON.parse_string(FileAccess.get_file_as_string(STAGE_NETWORK_JSON_PATH))
+	if not (parsed is Dictionary):
+		return false
+	var stages_arr: Array = (parsed as Dictionary).get("stages", [])
+	if stages_arr.is_empty():
+		return false
+
+	var chosen: Dictionary = stages_arr[0] as Dictionary
+	for st_var in stages_arr:
+		var st: Dictionary = st_var as Dictionary
+		if str(st.get("id", "")) == stage_id:
+			chosen = st
+			break
+
+	stage_meta = chosen
+	road_half_width = float(chosen.get("width_m", 13.0)) * 0.5
+	start_sample_idx = int(chosen.get("start_idx", 12))
+	finish_sample_idx = int(chosen.get("finish_idx", 0))
+	start_gantry_title = str(chosen.get("start_title", "起点"))
+	finish_gantry_title = str(chosen.get("finish_title", "终点"))
+	_stage_chevrons = chosen.get("chevrons", [])
+	for wid in chosen.get("excluded_way_ids", []):
+		excluded_way_ids[int(wid)] = true
+
+	var raw_pts: Array = chosen.get("pts", [])
+	var n := raw_pts.size()
+	if n < 4:
+		return false
+
+	var label_spans: Array = chosen.get("label_spans", [])
+	var pos_arr := PackedVector3Array()
+	pos_arr.resize(n)
+	var is_bridge_arr := PackedByteArray()
+	is_bridge_arr.resize(n)
+	var surf_y_arr := PackedFloat32Array()
+	surf_y_arr.resize(n)
+	for i in range(n):
+		var p: Array = raw_pts[i]
+		pos_arr[i] = Vector3(float(p[0]), float(p[1]), float(p[2]))
+		is_bridge_arr[i] = 1 if (p.size() >= 4 and int(p[3]) != 0) else 0
+		surf_y_arr[i] = float(p[4]) if p.size() >= 5 else float(p[1])
+
+	samples.clear()
+	samples.resize(n)
+	var cum_s := 0.0
+	var min_x := INF
+	var max_x := -INF
+	var min_z := INF
+	var max_z := -INF
+
+	for i in range(n):
+		var cur := pos_arr[i]
+		if i > 0:
+			var prev := pos_arr[i - 1]
+			cum_s += Vector2(cur.x - prev.x, cur.z - prev.z).length()
+		var p_prev := pos_arr[maxi(0, i - 1)]
+		var p_next := pos_arr[mini(n - 1, i + 1)]
+		var dir2 := Vector2(p_next.x - p_prev.x, p_next.z - p_prev.z)
+		if dir2.length_squared() < 1e-6:
+			dir2 = Vector2(0.0, -1.0)
+		else:
+			dir2 = dir2.normalized()
+		# Right vector in Godot XZ plane (+Y up): forward (fx, 0, fz) -> right (-fz, 0, fx)
+		var rx := -dir2.y
+		var rz := dir2.x
+		var lbl := str(chosen.get("card_title", "鹭岛赛道"))
+		for sp_var in label_spans:
+			var sp: Array = sp_var
+			if sp.size() >= 3 and i >= int(sp[0]) and i <= int(sp[1]):
+				lbl = str(sp[2])
+				break
+		samples[i] = {
+			"s": cum_s,
+			"x": cur.x,
+			"y": cur.y,
+			"surface_y": surf_y_arr[i],
+			"z": cur.z,
+			"fx": dir2.x,
+			"fz": dir2.y,
+			"rx": rx,
+			"rz": rz,
+			"kind": "bridge" if is_bridge_arr[i] == 1 else "open",
+			"label": lbl,
+		}
+		if cur.x < min_x:
+			min_x = cur.x
+		if cur.x > max_x:
+			max_x = cur.x
+		if cur.z < min_z:
+			min_z = cur.z
+		if cur.z > max_z:
+			max_z = cur.z
+
+	total_length_m = cum_s
+	start_sample_idx = clampi(start_sample_idx, 1, n - 2)
+	finish_sample_idx = clampi(finish_sample_idx, start_sample_idx + 1, n - 1)
+	var pad := 320.0
+	route_bounds_2d = Rect2(
+		min_x - pad,
+		min_z - pad,
+		maxf(max_x - min_x + pad * 2.0, 640.0),
+		maxf(max_z - min_z + pad * 2.0, 640.0)
+	)
+
+	route_polyline_2d.clear()
+	for i in range(0, n, 2):
+		var cur := pos_arr[i]
+		route_polyline_2d.append(Vector2(cur.x, cur.z))
+	route_polyline_2d.append(Vector2(pos_arr[n - 1].x, pos_arr[n - 1].z))
+	return true
 
 
 func _load_tex(fname: String) -> Texture2D:
@@ -483,6 +666,7 @@ func _build_road_curbs_and_colliders() -> void:
 	var curb_w := 1.4
 	var wall_offset := road_half_width + curb_w
 
+	var wall_col_h := 2.4 if is_stage_track else 1.4
 	for i in range(samples.size() - 1):
 		var a: Dictionary = samples[i]
 		var b: Dictionary = samples[i + 1]
@@ -495,7 +679,7 @@ func _build_road_curbs_and_colliders() -> void:
 		var u0 := sa * 0.045
 		var u1 := sb * 0.045
 
-		# Main 22m asphalt deck (UV swapped so lane dashes run straight down the center)
+		# Main asphalt deck (UV swapped so lane dashes run straight down the center)
 		var r0 := pa - ra * road_half_width
 		var r1 := pa + ra * road_half_width
 		var r2 := pb + rb * road_half_width
@@ -514,10 +698,29 @@ func _build_road_curbs_and_colliders() -> void:
 		_push_up_quad_uv(
 			col_st, r0, r1, r2, r3, Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN
 		)
+		if is_stage_track:
+			# Solid underside concrete slab so elevated mountain hairpins look solid from below
+			var u_off := Vector3(0.0, -1.1, 0.0)
+			var b0 := pa - ra * wall_offset + u_off
+			var b1 := pa + ra * wall_offset + u_off
+			var b2 := pb + rb * wall_offset + u_off
+			var b3 := pb - rb * wall_offset + u_off
+			_push_inward_wall_quad_uv(
+				deck_skirt_st,
+				b0,
+				b1,
+				b2,
+				b3,
+				Vector3.DOWN,
+				Vector2(sa * 0.08, 0.0),
+				Vector2(sa * 0.08, 1.0),
+				Vector2(sb * 0.08, 1.0),
+				Vector2(sb * 0.08, 0.0),
+			)
 
 		# Left and right shoulders/curbs + sleek low guardrail wall
 		var is_bridge := str(a.get("kind", "")) == "bridge"
-		var rail_h := 0.92 if is_bridge else 0.78  # Low enough on Yanwu Bridge to frame the ocean!
+		var rail_h := 0.92 if (is_bridge or is_stage_track) else 0.78  # Clear side guardrail framing
 		for side_v in [-1.0, 1.0]:
 			var side: float = float(side_v)
 			var c_in_a: Vector3 = pa + ra * (side * road_half_width)
@@ -586,8 +789,8 @@ func _build_road_curbs_and_colliders() -> void:
 				wall_col_st,
 				w0,
 				w1,
-				c_out_b + Vector3(0.0, 1.4, 0.0),
-				c_out_a + Vector3(0.0, 1.4, 0.0),
+				c_out_b + Vector3(0.0, wall_col_h, 0.0),
+				c_out_a + Vector3(0.0, wall_col_h, 0.0),
 				inward_n,
 				Vector2.ZERO,
 				Vector2.ONE,
@@ -686,7 +889,8 @@ func _build_bridge_piers() -> void:
 		var p := Vector3(float(s["x"]), 0.0, float(s["z"]))
 		var r := Vector3(float(s["rx"]), 0.0, float(s["rz"]))
 		var cy := bottom_y + pier_h * 0.5
-		for side_v in [-7.2, 7.2]:
+		var pier_off := clampf(road_half_width * 0.62, 3.6, 7.2)
+		for side_v in [-pier_off, pier_off]:
 			var side: float = float(side_v)
 			var pos: Vector3 = p + r * side + Vector3(0.0, cy, 0.0)
 			pier_xforms.append(Transform3D(Basis.from_scale(Vector3(1.0, pier_h, 1.0)), pos))
@@ -1398,7 +1602,8 @@ func _build_streetlamps() -> void:
 				bulb_xforms.append(Transform3D(b_fwd, bpos))
 				flare_xforms.append(Transform3D(Basis.IDENTITY, bpos))
 			# Warm golden ground light pool painted on the asphalt under each streetlamp
-			var pool_pos := p + r * (side * (road_half_width - 2.4)) + Vector3(0.0, 0.065, 0.0)
+			var pool_inward := minf(road_half_width * 0.48, maxf(road_half_width - 2.4, 1.8))
+			var pool_pos := p + r * (side * pool_inward) + Vector3(0.0, 0.065, 0.0)
 			var pool_basis := b_fwd * Basis(Vector3.RIGHT, -PI * 0.5)
 			pool_xforms.append(Transform3D(pool_basis, pool_pos))
 
@@ -1466,8 +1671,9 @@ func _build_night_streetlamp_fx(
 		pool_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		_night_pool_mat = pool_mat
 
+		var pool_sz := clampf(road_half_width * 1.15, 7.2, 15.5)
 		var pm := QuadMesh.new()
-		pm.size = Vector2(15.5, 15.5)
+		pm.size = Vector2(pool_sz, pool_sz)
 		pm.material = pool_mat
 		var pmm := MultiMesh.new()
 		pmm.transform_format = MultiMesh.TRANSFORM_3D
@@ -1558,6 +1764,121 @@ func apply_time_of_day(state: Dictionary) -> void:
 
 	if _tunnel_guide_mat != null:
 		_tunnel_guide_mat.emission_energy_multiplier = lerpf(1.4, 2.8, lf)
+
+	for cmat in _chevron_glow_mats:
+		if cmat != null:
+			cmat.emission_energy_multiplier = lerpf(0.65, 2.5, lf)
+
+
+func _make_chevron_tex(turn_right: bool) -> ImageTexture:
+	var w := 64
+	var h := 32
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	var bg := Color(0.08, 0.09, 0.11, 1.0)
+	var fg := Color(1.0, 0.78, 0.10, 1.0)
+	var half_h := float(h - 1) * 0.5
+	for y in range(h):
+		var dy := absf(float(y) - half_h)
+		for x in range(w):
+			var ux := float(x) if turn_right else float(w - 1 - x)
+			var phase := fposmod(ux + dy * 1.05, 22.0)
+			img.set_pixel(x, y, fg if phase < 10.5 else bg)
+	return ImageTexture.create_from_image(img)
+
+
+func _build_curve_chevrons() -> void:
+	_chevron_glow_mats.clear()
+	if _stage_chevrons.is_empty() or samples.is_empty():
+		return
+	var post_xforms: Array[Transform3D] = []
+	var board_xforms: Array[Transform3D] = []
+	var right_turn_xforms: Array[Transform3D] = []
+	var left_turn_xforms: Array[Transform3D] = []
+
+	for cv_var in _stage_chevrons:
+		var cv: Array = cv_var
+		if cv.size() < 2:
+			continue
+		var idx := clampi(int(cv[0]), 0, samples.size() - 1)
+		var side := float(cv[1])  # -1 left outer (turn right), +1 right outer (turn left)
+		var s: Dictionary = samples[idx]
+		var p := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET, float(s["z"]))
+		var r := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
+		var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
+		var base_pos := p + r * (side * (road_half_width + 1.56))
+		# Face oncoming traffic (-fwd) angled slightly inward toward road center for crystal-clear reading
+		var face_dir := (-fwd - r * (side * 0.24)).normalized()
+		var b := Basis.looking_at(face_dir, Vector3.UP)
+		post_xforms.append(Transform3D(b, base_pos + Vector3(0.0, 1.15, 0.0)))
+		board_xforms.append(Transform3D(b, base_pos + Vector3(0.0, 1.78, 0.0)))
+		var plate_xf := Transform3D(b, base_pos + face_dir * 0.075 + Vector3(0.0, 1.78, 0.0))
+		if side < 0.0:
+			right_turn_xforms.append(plate_xf)
+		else:
+			left_turn_xforms.append(plate_xf)
+
+	if post_xforms.is_empty():
+		return
+
+	var post_m := BoxMesh.new()
+	post_m.size = Vector3(0.14, 2.3, 0.14)
+	post_m.material = _mats["steel"]
+	_add_multimesh("CurveChevronPosts", post_m, post_xforms, false)
+
+	var board_mat := StandardMaterial3D.new()
+	board_mat.albedo_color = Color(0.10, 0.12, 0.15, 1.0)
+	board_mat.roughness = 0.55
+	board_mat.metallic = 0.22
+	var board_m := BoxMesh.new()
+	board_m.size = Vector3(1.92, 1.06, 0.12)
+	board_m.material = board_mat
+	_add_multimesh("CurveChevronBoards", board_m, board_xforms, false)
+
+	for pair in [
+		["CurveChevronRight", right_turn_xforms, true],
+		["CurveChevronLeft", left_turn_xforms, false],
+	]:
+		var xfs: Array[Transform3D] = pair[1]
+		if xfs.is_empty():
+			continue
+		var tex := _make_chevron_tex(bool(pair[2]))
+		var glow_mat := StandardMaterial3D.new()
+		glow_mat.albedo_texture = tex
+		glow_mat.emission_enabled = true
+		glow_mat.emission_texture = tex
+		glow_mat.emission_energy_multiplier = 0.75
+		glow_mat.roughness = 0.35
+		glow_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+		_chevron_glow_mats.append(glow_mat)
+		var qm := QuadMesh.new()
+		qm.size = Vector2(1.74, 0.88)
+		qm.material = glow_mat
+		# QuadMesh faces +Z by default, while Basis.looking_at(face_dir) points -Z along face_dir; rotate 180° around Y.
+		var rot_y := Basis(Vector3.UP, PI)
+		var oriented: Array[Transform3D] = []
+		oriented.resize(xfs.size())
+		for i in range(xfs.size()):
+			oriented[i] = Transform3D(xfs[i].basis * rot_y, xfs[i].origin)
+		_add_multimesh(str(pair[0]), qm, oriented, false)
+
+
+func _build_stage_start_finish_furniture() -> void:
+	# Clean start/finish vertical race banners aligned dynamically to each stage's actual gantries.
+	var banner_xforms: Array[Transform3D] = []
+	var s_idx := get_start_sample_index()
+	var f_idx := get_finish_sample_index()
+	for b_idx_var in [s_idx - 3, s_idx + 3, f_idx - 3, f_idx + 3]:
+		var bi := clampi(int(b_idx_var), 0, samples.size() - 1)
+		var s: Dictionary = samples[bi]
+		var p := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET, float(s["z"]))
+		var r := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
+		var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
+		var b_mat := Basis.looking_at(fwd, Vector3.UP).scaled(Vector3.ONE * 0.44)
+		for sv in [-1.0, 1.0]:
+			var sd: float = float(sv)
+			var pos := p + r * (sd * (road_half_width + 2.35))
+			banner_xforms.append(Transform3D(b_mat, pos))
+	_emit_prop_multimesh("StageRaceBanners", "race_banner_chn", banner_xforms, false)
 
 
 func _build_race_furniture() -> void:
@@ -1654,8 +1975,8 @@ func _build_race_furniture() -> void:
 
 
 func _build_start_and_finish_gantries() -> void:
-	_add_gantry(START_SAMPLE_IDX, "起点 · 演武大桥（双子塔）", _mats["start_banner"])
-	_add_gantry(get_finish_sample_index(), "终点 · 软件园二期", _mats["finish_banner"])
+	_add_gantry(get_start_sample_index(), start_gantry_title, _mats["start_banner"])
+	_add_gantry(get_finish_sample_index(), finish_gantry_title, _mats["finish_banner"])
 
 
 func _add_gantry(idx: int, title: String, banner_mat: Material) -> void:

@@ -743,27 +743,8 @@ func _draw_pause_icon(w: float, s: float) -> void:
 	for idx in range(2):
 		var rx := x0 + float(idx) * (bar_w + gap) + (bar_w - bw) * 0.5
 		var ry := y0 + dy
-		_draw_rounded_bar(Rect2(rx, ry + 1.8 * s, bw, bh), 1.8 * s, Color(0.0, 0.0, 0.0, 0.42))
-		_draw_rounded_bar(Rect2(rx, ry, bw, bh), 1.8 * s, Color(0.92, 0.95, 0.98, alpha))
-
-
-func _draw_rounded_bar(rect: Rect2, r: float, col: Color) -> void:
-	var rad := minf(r, minf(rect.size.x, rect.size.y) * 0.5)
-	var pts := PackedVector2Array()
-	var corners: Array[Vector2] = [
-		Vector2(rect.end.x - rad, rect.position.y + rad),
-		Vector2(rect.end.x - rad, rect.end.y - rad),
-		Vector2(rect.position.x + rad, rect.end.y - rad),
-		Vector2(rect.position.x + rad, rect.position.y + rad),
-	]
-	var starts: Array[float] = [-PI * 0.5, 0.0, PI * 0.5, PI]
-	for c_i in range(4):
-		var cc: Vector2 = corners[c_i]
-		var a0: float = starts[c_i]
-		for k in range(4):
-			var a := a0 + (PI * 0.5) * float(k) / 3.0
-			pts.append(cc + Vector2(cos(a), sin(a)) * rad)
-	draw_colored_polygon(pts, col)
+		draw_rect(Rect2(rx, ry + 1.8 * s, bw, bh), Color(0.0, 0.0, 0.0, 0.42), true)
+		draw_rect(Rect2(rx, ry, bw, bh), Color(0.92, 0.95, 0.98, alpha), true)
 
 
 # ==============================================================================

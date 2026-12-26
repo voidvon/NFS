@@ -181,6 +181,20 @@ func load_xiamen_overview(overview: Dictionary) -> void:
 	_invalidate_map_cache()
 
 
+func load_track_only_route(polyline: PackedVector2Array, bounds: Rect2) -> void:
+	xiamen_mode = true
+	island_polygon = PackedVector2Array()
+	islets.clear()
+	lakes.clear()
+	parks.clear()
+	beaches.clear()
+	major_roads.clear()
+	landmarks.clear()
+	world_bounds = bounds
+	main_track_polyline = polyline
+	_invalidate_map_cache()
+
+
 func _invalidate_map_cache() -> void:
 	_bake_dirty = true
 	if is_inside_tree():
@@ -579,7 +593,7 @@ func _draw_xiamen_full() -> void:
 		else:
 			draw_circle(mp, float(m.get("size", 4.5)), mcol)
 
-	draw_rect(Rect2(Vector2.ZERO, size), Color(0.86, 0.94, 1.0, 0.75), false, 2.0)
+	draw_rect(Rect2(Vector2.ZERO, size), Color(0.110, 0.133, 0.173, 0.28), false, 1.5)
 
 
 func _draw_xiamen_layers_on(
