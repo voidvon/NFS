@@ -694,7 +694,7 @@ func _instantiate_chunk(key: Vector2i) -> void:
 	for r_var in roads:
 		var r: Dictionary = r_var
 		var rid := int(r.get("id", -1))
-		if excluded_way_ids.has(rid) or excluded_way_ids.has(int(rid / 10)):
+		if excluded_way_ids.has(rid) or excluded_way_ids.has(int(rid / 10)) or excluded_way_ids.has(int(rid / 100)):
 			continue
 		var rclass := str(r.get("class", "secondary"))
 		var mat_key := _road_mat_key(rclass)

@@ -392,11 +392,13 @@ def build_grid_surface(
 
         in_core = (min_d_arr < core_margin) & land
         in_shoulder = (min_d_arr >= core_margin) & (min_d_arr < max_margin) & land
-        yy = np.where(in_core, np.minimum(yy, ref_y_arr - 0.90), yy)
+        core_drop = 0.90 if is_fine else 1.65
+        sh_drop = 0.65 if is_fine else 1.15
+        yy = np.where(in_core, np.minimum(yy, ref_y_arr - core_drop), yy)
         if np.any(in_shoulder):
             w = 1.0 - (min_d_arr[in_shoulder] - core_margin) / sh_width
             w = np.clip(w, 0.0, 1.0)
-            target = np.minimum(yy[in_shoulder], ref_y_arr[in_shoulder] - 0.65)
+            target = np.minimum(yy[in_shoulder], ref_y_arr[in_shoulder] - sh_drop)
             yy[in_shoulder] = yy[in_shoulder] * (1.0 - w) + target * w
 
     # Snap intermediate border vertices of fine 12m patches linearly to their enclosing 36m coarse corners
@@ -537,23 +539,28 @@ def build_grid_surface(
             if best_pg is None or best_d > 68.0:
                 return
             deck_y = best_pg["deck_y"]
-            # Check each endpoint's along/lateral offset relative to the nearest portal plane
-            def drop_y(vx: float, vy: float, vz: float) -> float:
-                rx = vx - best_pg["px"]
-                rz = vz - best_pg["pz"]
-                along = rx * best_pg["ifx"] + rz * best_pg["ifz"]
-                lat = abs(-rx * best_pg["ifz"] + rz * best_pg["ifx"])
-                # Never hang a skirt across open roadway/canyon air in front of the portal when |lat| < 13.5m!
-                if lat < 13.5:
-                    if along < -1.0:
+            # Check both endpoints and the 2D edge's closest lateral offset to the portal centerline
+            # so no skirt triangle edge can ever slice diagonally into the tunnel interior (|lat| < 14.5m).
+            rax, raz = ax - best_pg["px"], az - best_pg["pz"]
+            rbx, rbz = bx - best_pg["px"], bz - best_pg["pz"]
+            along_a = rax * best_pg["ifx"] + raz * best_pg["ifz"]
+            along_b = rbx * best_pg["ifx"] + rbz * best_pg["ifz"]
+            lat_a = -rax * best_pg["ifz"] + raz * best_pg["ifx"]
+            lat_b = -rbx * best_pg["ifz"] + rbz * best_pg["ifx"]
+            edge_min_lat = 0.0 if (lat_a * lat_b <= 0.0) else min(abs(lat_a), abs(lat_b))
+            edge_touches_bore = edge_min_lat < 14.5
+
+            def drop_y(vy: float, along: float, lat: float) -> float:
+                if edge_touches_bore or abs(lat) < 14.5:
+                    if along < -1.0 and max(along_a, along_b) < -1.0:
                         return vy
                     # Behind/atop portal concrete headwall: stop safely inside concrete lintel (11.8m > 7.4m clear)
                     return min(vy, deck_y + 11.8)
-                # Outside wing walls (|lat| >= 13.5m): drop cleanly below road deck to seal side flanks & canyon walls
+                # Outside wing walls (entire edge |lat| >= 14.5m): drop cleanly below road deck to seal side flanks
                 return min(vy, deck_y - 2.6)
 
-            ay_b = drop_y(ax, ay, az)
-            by_b = drop_y(bx, by, bz)
+            ay_b = drop_y(ay, along_a, lat_a)
+            by_b = drop_y(by, along_b, lat_b)
             if ay - ay_b < 0.25 and by - by_b < 0.25:
                 return
             # Double-sided quad (front + back) with outward horizontal rock-cliff normal

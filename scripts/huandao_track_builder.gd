@@ -343,32 +343,35 @@ func _build_road_curbs_and_colliders() -> void:
 			var c_out_a: Vector3 = pa + ra * (side * wall_offset)
 			var c_in_b: Vector3 = pb + rb * (side * road_half_width)
 			var c_out_b: Vector3 = pb + rb * (side * wall_offset)
-			var lift := Vector3(0.0, 0.14, 0.0)
+			var lift_in := Vector3.ZERO
+			var lift_out := Vector3(0.0, 0.06, 0.0)
 			_push_up_quad_uv(
 				curb_st,
-				c_in_a + lift,
-				c_out_a + lift,
-				c_out_b + lift,
-				c_in_b + lift,
+				c_in_a + lift_in,
+				c_out_a + lift_out,
+				c_out_b + lift_out,
+				c_in_b + lift_in,
 				Vector2(0.0, sa * 0.12),
 				Vector2(1.0, sa * 0.12),
 				Vector2(1.0, sb * 0.12),
 				Vector2(0.0, sb * 0.12),
 			)
-			_push_up_quad_uv(curb_col_st, c_in_a + lift, c_out_a + lift, c_out_b + lift, c_in_b + lift, Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN)
+			_push_up_quad_uv(curb_col_st, c_in_a + lift_in, c_out_a + lift_out, c_out_b + lift_out, c_in_b + lift_in, Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN)
 
-			# Outer low barrier visual + invisible tall-enough collision wall (1.35m)
+			# Outer low barrier visual + single-sided inward-facing collision wall (1.4m)
 			var w0 := c_out_a
 			var w1 := c_out_b
 			var w2 := c_out_b + Vector3(0.0, rail_h, 0.0)
 			var w3 := c_out_a + Vector3(0.0, rail_h, 0.0)
+			var inward_n := -(ra + rb).normalized() * side
 			_push_double_quad_uv(rail_st, w0, w1, w2, w3, Vector2(sa * 0.15, 1.0), Vector2(sb * 0.15, 1.0), Vector2(sb * 0.15, 0.0), Vector2(sa * 0.15, 0.0))
-			_push_double_quad_uv(
+			_push_inward_wall_quad_uv(
 				wall_col_st,
 				w0,
 				w1,
 				c_out_b + Vector3(0.0, 1.4, 0.0),
 				c_out_a + Vector3(0.0, 1.4, 0.0),
+				inward_n,
 				Vector2.ZERO, Vector2.ONE, Vector2.ONE, Vector2.ZERO,
 			)
 
@@ -871,6 +874,36 @@ func _push_up_tri_uv(
 ) -> void:
 	var n := (c - a).cross(b - a)
 	if n.y >= 0.0:
+		st.set_uv(ua); st.add_vertex(a)
+		st.set_uv(ub); st.add_vertex(b)
+		st.set_uv(uc); st.add_vertex(c)
+	else:
+		st.set_uv(ua); st.add_vertex(a)
+		st.set_uv(uc); st.add_vertex(c)
+		st.set_uv(ub); st.add_vertex(b)
+
+
+func _push_inward_wall_quad_uv(
+	st: SurfaceTool,
+	p0: Vector3,
+	p1: Vector3,
+	p2: Vector3,
+	p3: Vector3,
+	inward_n: Vector3,
+	u0: Vector2,
+	u1: Vector2,
+	u2: Vector2,
+	u3: Vector2,
+) -> void:
+	_push_oriented_tri_uv(st, p0, p1, p2, inward_n, u0, u1, u2)
+	_push_oriented_tri_uv(st, p0, p2, p3, inward_n, u0, u2, u3)
+
+
+func _push_oriented_tri_uv(
+	st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, target_n: Vector3, ua: Vector2, ub: Vector2, uc: Vector2
+) -> void:
+	var n := (c - a).cross(b - a)
+	if n.dot(target_n) >= 0.0:
 		st.set_uv(ua); st.add_vertex(a)
 		st.set_uv(ub); st.add_vertex(b)
 		st.set_uv(uc); st.add_vertex(c)
