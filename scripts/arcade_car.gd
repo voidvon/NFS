@@ -3,10 +3,11 @@ extends CharacterBody3D
 
 # NFS:MW (2005) aligned handling:
 # - True SI drivetrain (torque curve, 6/7-speed gearbox, aero drag, weight transfer, downforce)
-# - 4-substep 2-axle slip-angle bicycle tire model driven by GLOBAL/attributes.bin values
-# - Separate Footbrake (S/Down, shifts weight forward for turn-in) vs Handbrake (Space, kicks rear)
+# - Sub-stepped 2-axle peak-and-drop slip curve + load sensitivity + friction ellipse + TORQUE_SPLIT
+# - Physical yaw inertia with bounded Black Box YAW_CONTROL (allows real drift carry AND spinout!)
+# - Drift-only Nitrous recharge (zero passive straight-line regen)
 const WORLD_SPEED_DIVISOR: float = 1.60
-const TIRE_SUBSTEPS: int = 4
+const TIRE_SUBSTEPS: int = 6
 const AIR_DENSITY: float = 1.225
 const FRONTAL_AREA: float = 2.12
 const DRIVETRAIN_EFF: float = 0.90
@@ -15,9 +16,39 @@ const CG_HEIGHT: float = 0.48
 const GRAVITY: float = 28.0
 const SI_GRAVITY: float = 9.81
 const REVERSE_SPEED_SI: float = 14.0
-const DRIFT_MIN_HOLD_SEC: float = 0.18
-const DRIFT_MIN_EXIT_KMH: float = 30.0
-const DRIFT_EXIT_SLIP_DEG: float = 5.5
+const PEAK_SLIP_FRONT_DEG: float = 8.0
+const PEAK_SLIP_REAR_DEG: float = 10.0
+const LOAD_SENSITIVITY: float = 0.14
+const NOS_CAPACITY_SEC: float = 3.2
+const NOS_TORQUE_BOOST: float = 0.58
+const DRIFT_NITRO_SLIP_MIN_DEG: float = 9.0
+const DRIFT_NITRO_SLIP_MAX_DEG: float = 68.0
+const DRIFT_NITRO_MIN_LONG_SI: float = 8.5
+const DRIFT_NITRO_RATE: float = 0.135
+const DRIFT_EXIT_SLIP_DEG: float = 6.0
+const DRIFT_ENTER_SLIP_DEG: float = 10.5
+const EBRAKE_RELEASE_DECAY_SEC: float = 0.14
+const EBRAKE_CARRY_LAG_SEC: float = 0.25
+const EBRAKE_STRAIGHT_ARM_SEC: float = 0.45
+const EBRAKE_ARM_HOLD_SEC: float = 0.20
+
+# Surface physics aligned with NFS:MW simsurface + A8 arcade feel
+const SURFACE_PARAMS: Dictionary = {
+	"track_asphalt": {"c_rr": 0.014, "extra_drag": 0.00, "grip": 1.00, "nitro": 1.00},
+	"bridge_concrete": {"c_rr": 0.015, "extra_drag": 0.00, "grip": 0.98, "nitro": 1.00},
+	"runway_concrete": {"c_rr": 0.014, "extra_drag": 0.00, "grip": 1.02, "nitro": 1.00},
+	"city_asphalt": {"c_rr": 0.016, "extra_drag": 0.00, "grip": 0.97, "nitro": 1.00},
+	"curb": {"c_rr": 0.022, "extra_drag": 0.04, "grip": 0.93, "nitro": 0.95},
+	"park_grass": {"c_rr": 0.070, "extra_drag": 0.55, "grip": 0.80, "nitro": 0.35},
+	"coastal_grass": {"c_rr": 0.084, "extra_drag": 0.75, "grip": 0.78, "nitro": 0.30},
+	"hill_grass": {"c_rr": 0.105, "extra_drag": 0.95, "grip": 0.72, "nitro": 0.25},
+	"hill_rock": {"c_rr": 0.105, "extra_drag": 0.95, "grip": 0.72, "nitro": 0.25},
+	"sand": {"c_rr": 0.165, "extra_drag": 1.90, "grip": 0.60, "nitro": 0.15},
+	"shallow_water": {"c_rr": 0.240, "extra_drag": 3.20, "grip": 0.52, "nitro": 0.00},
+}
+
+signal impact_occurred(intensity: float)
+signal shifted_gear(new_gear: int)
 
 @export var car_id: String = "AMG_GT_BLACK_SERIES"
 @export var is_player: bool = true
@@ -33,10 +64,13 @@ var current_rpm: float = 850.0
 var redline_rpm: float = 7500.0
 var rpm_ratio: float = 0.0
 var is_shifting: bool = false
-var nitro_amount: float = 0.45
+var nitro_amount: float = 0.0
 var is_boosting: bool = false
 var is_drifting: bool = false
 var is_braking: bool = false
+var current_surface_type: String = "track_asphalt"
+var current_throttle: float = 0.0
+var last_steer_rad: float = 0.0
 
 # SI vehicle specs loaded from res://resources/nfsmw_handling.json
 var _mass_kg: float = 1450.0
@@ -59,6 +93,10 @@ var _mu_rear_static: float = 1.48
 var _mu_front_dyn: float = 1.22
 var _mu_rear_dyn: float = 1.26
 var _steering_ratio: float = 1.0
+var _yaw_control: Array[float] = [0.20, 0.50, 0.80, 1.00]
+var _yaw_speed: float = 0.35
+var _torque_split: float = 0.0  # 0.0 = RWD, 0.5 = AWD (from attributes.bin tr+0x70)
+var _brake_front_ratio: float = 0.64
 var _brake_decel_si: float = 14.0
 var _ebrake_decel_si: float = 9.5
 
@@ -71,10 +109,20 @@ var _prev_a_long: float = 0.0  # For dynamic weight transfer
 var _steer_input: float = 0.0  # Smoothed -1..+1 (left positive)
 var _drift_dir: float = 0.0
 var _slide_carry: bool = false
-var _slide_timer: float = 0.0
+var _ebrake_lock_amount: float = 0.0
+var _ebrake_carry_timer: float = 0.0
+var _ebrake_arm_timer: float = 0.0
+var _ebrake_hold_timer: float = 0.0
 var _shift_timer: float = 0.0
 var _visual_roll: float = 0.0
 var _visual_pitch: float = 0.0
+var _slope_pitch: float = 0.0
+var _slope_roll: float = 0.0
+var _surf_c_rr: float = ROLLING_RESIST
+var _surf_extra_drag: float = 0.0
+var _surf_grip_mult: float = 1.0
+var _surf_nitro_mult: float = 1.0
+var _surf_query_tick: int = 0
 
 var _ext_throttle: float = 0.0
 var _ext_brake: float = 0.0
@@ -86,7 +134,12 @@ var _visual_pivot: Node3D
 var _car_visual: Node3D
 var _car_half_len: float = 2.25
 var _car_half_width: float = 0.98
-var _brake_meshes: Array[MeshInstance3D] = []
+static var _brakelight_em_cache: Dictionary = {}
+
+var _brake_lights: Array[Dictionary] = []
+var _brake_active_state: bool = false
+var _brake_state_initialized: bool = false
+var _wheel_rigs: Array[Dictionary] = []
 var _nitro_flames: Array[MeshInstance3D] = []
 var _headlights: Array[SpotLight3D] = []
 var _skid_marks: SkidMarkTrail
@@ -96,7 +149,7 @@ var _accent_color: Color = Color(0.96, 0.45, 0.14, 1.0)
 func _ready() -> void:
 	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
 	floor_max_angle = deg_to_rad(45.0)
-	floor_snap_length = 0.4
+	floor_snap_length = 0.65
 	wall_min_slide_angle = 0.0
 	_setup_car()
 
@@ -124,10 +177,15 @@ func get_drift_dir() -> float:
 	return _drift_dir
 
 
+func get_yaw_rate() -> float:
+	return _yaw_rate
+
+
+## True 360-deg chassis slip angle (-180..+180 deg) so spinouts past 90 deg are never masked.
 func get_slip_angle_deg() -> float:
-	if absf(_v_long) < 2.0:
+	if sqrt(_v_long * _v_long + _v_lat * _v_lat) < 2.0:
 		return 0.0
-	return rad_to_deg(atan2(_v_lat, absf(_v_long)))
+	return rad_to_deg(atan2(_v_lat, _v_long))
 
 
 func get_gear_label() -> String:
@@ -154,7 +212,10 @@ func reset_to_transform(xf: Transform3D) -> void:
 	_steer_input = 0.0
 	_drift_dir = 0.0
 	_slide_carry = false
-	_slide_timer = 0.0
+	_ebrake_lock_amount = 0.0
+	_ebrake_carry_timer = 0.0
+	_ebrake_arm_timer = 0.0
+	_ebrake_hold_timer = 0.0
 	_shift_timer = 0.0
 	current_gear = 1
 	current_rpm = _idle_rpm
@@ -162,13 +223,25 @@ func reset_to_transform(xf: Transform3D) -> void:
 	is_shifting = false
 	current_speed_mps = 0.0
 	displayed_kmh = 0.0
+	current_throttle = 0.0
+	last_steer_rad = 0.0
+	current_surface_type = "track_asphalt"
+	_surf_c_rr = ROLLING_RESIST
+	_surf_extra_drag = 0.0
+	_surf_grip_mult = 1.0
+	_surf_nitro_mult = 1.0
 	velocity = Vector3.ZERO
 	_visual_pitch = 0.0
 	_visual_roll = 0.0
+	_slope_pitch = 0.0
+	_slope_roll = 0.0
 	is_boosting = false
 	is_drifting = false
 	if _visual_pivot != null:
 		_visual_pivot.rotation = Vector3.ZERO
+	for wr in _wheel_rigs:
+		(wr["steer_pivot"] as Node3D).rotation = Vector3.ZERO
+		(wr["spin_pivot"] as Node3D).rotation = Vector3.ZERO
 	if _skid_marks != null:
 		_skid_marks.clear_marks()
 
@@ -184,7 +257,9 @@ func get_right_dir() -> Vector3:
 func _setup_car() -> void:
 	for child in get_children():
 		child.queue_free()
-	_brake_meshes.clear()
+	_brake_lights.clear()
+	_brake_state_initialized = false
+	_wheel_rigs.clear()
 	_nitro_flames.clear()
 	_headlights.clear()
 
@@ -198,6 +273,7 @@ func _setup_car() -> void:
 
 	_car_visual = GameState.instantiate_car_visual(car_id)
 	_visual_pivot.add_child(_car_visual)
+	_rig_car_wheels(_car_visual)
 
 	var bsize: Vector3 = _car_visual.get_meta("bounds_size", Vector3(2.0, 1.3, 4.5))
 	_car_half_width = maxf(bsize.x * 0.46, 0.82)
@@ -255,21 +331,40 @@ func _load_handling_spec(id: String) -> void:
 	var boost := float(spec.get("turbo_boost", 0.0))
 	_turbo_mult = 1.0 if src == "estimated_real_spec" else (1.0 + boost * 0.45)
 
-	# NFS:MW arcade-enhanced tire grip (~2.2-2.9 g envelope for responsive cornering).
+	# Load NFS:MW (2005) attributes.bin v2 handling traits (RWD/AWD split, YAW_CONTROL, brake bias).
+	_torque_split = clampf(float(spec.get("torque_split", 0.0)), 0.0, 1.0)
+	_yaw_speed = clampf(float(spec.get("yaw_speed", 0.35)), 0.10, 1.20)
+	var yc_raw: Array = spec.get("yaw_control", [])
+	if yc_raw.size() >= 4:
+		_yaw_control = [
+			float(yc_raw[0]),
+			float(yc_raw[1]),
+			float(yc_raw[2]),
+			float(yc_raw[3]),
+		]
+	else:
+		_yaw_control = [0.20, 0.50, 0.80, 1.00]
+
+	var bf := maxf(float(spec.get("brake_front", 450.0)), 1.0)
+	var br := maxf(float(spec.get("brake_rear", 450.0)), 1.0)
+	var block := clampf(float(spec.get("brake_lock", 3.2)), 1.5, 5.0)
+	_brake_front_ratio = clampf((bf / (bf + br)) + (block - 3.0) * 0.04, 0.54, 0.72)
+
+	# Calibrated peak-and-drop street/track tire grip so rear can genuinely break loose & spin out.
 	var sf := float(spec.get("static_grip_front", 2.0))
 	var sr := float(spec.get("static_grip_rear", 2.1))
 	var df := float(spec.get("dynamic_grip_front", 1.8))
 	var dr := float(spec.get("dynamic_grip_rear", 1.85))
 	var gsf := float(spec.get("grip_scale_front", 1.0))
 	var gsr := float(spec.get("grip_scale_rear", 1.0))
-	_mu_front_static = clampf(sf * lerpf(1.12, 1.24, gsf - 1.0), 1.85, 2.85)
-	_mu_rear_static = clampf(sr * lerpf(1.10, 1.22, gsr - 1.0), 1.80, 2.75)
-	_mu_front_dyn = clampf(df * 1.02, 1.55, 2.40)
-	_mu_rear_dyn = clampf(dr * 1.00, 1.50, 2.35)
+	_mu_front_static = clampf(sf * lerpf(1.00, 1.12, gsf - 1.0), 1.45, 2.25)
+	_mu_rear_static = clampf(sr * lerpf(1.00, 1.12, gsr - 1.0), 1.48, 2.32)
+	_mu_front_dyn = clampf(df * 0.88, 1.15, 1.75)
+	_mu_rear_dyn = clampf(dr * 0.90, 1.16, 1.82)
 
-	var brake_sum := float(spec.get("brake_front", 450.0)) + float(spec.get("brake_rear", 450.0))
+	var brake_sum := bf + br
 	_brake_decel_si = clampf(lerpf(12.5, 17.5, (brake_sum - 600.0) / 600.0), 11.5, 18.5)
-	_ebrake_decel_si = clampf(float(spec.get("ebrake", 700.0)) / 145.0, 4.4, 6.8)
+	_ebrake_decel_si = clampf(float(spec.get("ebrake", 700.0)) / 92.0, 6.8, 10.5)
 
 	current_rpm = _idle_rpm
 	current_gear = 1
@@ -306,21 +401,8 @@ func _add_lights_and_fx(bsize: Vector3) -> void:
 			_visual_pivot.add_child(spot)
 			_headlights.append(spot)
 
-	for sx in [-1.0, 1.0]:
-		var tail := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		bm.size = Vector3(0.24, 0.055, 0.03)
-		tail.mesh = bm
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = Color(1.0, 0.16, 0.12, 1.0)
-		mat.emission_enabled = true
-		mat.emission = Color(1.0, 0.14, 0.10, 1.0)
-		mat.emission_energy_multiplier = 3.2
-		tail.material_override = mat
-		tail.position = Vector3(sx * half_w, 0.72, rear_z)
-		tail.visible = false
-		_visual_pivot.add_child(tail)
-		_brake_meshes.append(tail)
+	_collect_brake_lights(_car_visual)
+	_apply_brake_lights(false)
 
 	# Sleek compact twin exhaust nitro jets (won't stretch off the bottom edge on close cam).
 	var flame_mat := StandardMaterial3D.new()
@@ -344,19 +426,6 @@ func _add_lights_and_fx(bsize: Vector3) -> void:
 		flame.visible = false
 		_visual_pivot.add_child(flame)
 		_nitro_flames.append(flame)
-
-	var sh := MeshInstance3D.new()
-	var quad := QuadMesh.new()
-	quad.size = Vector2(bsize.x * 1.15, bsize.z * 1.12)
-	sh.mesh = quad
-	var sh_mat := StandardMaterial3D.new()
-	sh_mat.albedo_color = Color(0.02, 0.025, 0.035, 0.42)
-	sh_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	sh_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	sh.material_override = sh_mat
-	sh.rotation.x = -PI * 0.5
-	sh.position.y = 0.02
-	add_child(sh)
 
 
 func _physics_process(delta: float) -> void:
@@ -384,74 +453,116 @@ func _physics_process(delta: float) -> void:
 			if auto_accelerate and raw_brake < 0.05:
 				raw_throttle = maxf(raw_throttle, 1.0)
 
-	# Crisp, instant NFS:MW keyboard steering response with fast return-to-center.
-	var steer_resp := (12.0 if absf(raw_steer) > 0.05 else 16.0) / _steering_ratio
+	# NFS:MW (2005) keyboard steering curve:
+	# - Progressive speed-sensitive ramp-in prevents tiny A/D taps snapping to full lock
+	# - Crisp return-to-center makes straightening out effortless
+	var speed_si_total := sqrt(_v_long * _v_long + _v_lat * _v_lat)
+	var abs_kmh := speed_si_total * 3.6
+	var is_counter_cmd := (_v_lat * raw_steer < -0.5) and _v_long > 4.0
+	var ramp_in := lerpf(6.2, 3.6, clampf(abs_kmh / 240.0, 0.0, 1.0))
+	if is_counter_cmd:
+		ramp_in *= 1.65  # Snappy counter-steer response when catching a slide!
+	var steer_resp := (ramp_in if absf(raw_steer) > 0.05 else 11.5) * clampf(_steering_ratio, 0.85, 1.15)
 	_steer_input = move_toward(_steer_input, raw_steer, steer_resp * delta)
 
-	is_boosting = raw_nitro and nitro_amount > 0.02 and _v_long > 4.0
+	is_boosting = (not controls_locked) and raw_nitro and nitro_amount > 0.005 and _v_long > 4.0
 	if is_boosting:
-		nitro_amount = maxf(0.0, nitro_amount - delta * 0.26)
-	else:
-		var slip_abs := absf(get_slip_angle_deg())
-		var regen := 0.025 if absf(_v_long) > 18.0 else 0.01
-		if slip_abs > 10.0 and absf(_v_long) > 12.0:
-			regen += 0.16
-		nitro_amount = minf(1.0, nitro_amount + delta * regen)
+		nitro_amount = maxf(0.0, nitro_amount - delta / NOS_CAPACITY_SEC)
+	elif not controls_locked and is_on_floor():
+		# STRICT drift-only nitro recharge (zero passive regen while cruising, braking, parked, or spinning >68 deg).
+		var slip_abs_now := absf(get_slip_angle_deg())
+		var speed_si_now := sqrt(_v_long * _v_long + _v_lat * _v_lat)
+		if (
+			_v_long > DRIFT_NITRO_MIN_LONG_SI
+			and slip_abs_now >= DRIFT_NITRO_SLIP_MIN_DEG
+			and slip_abs_now <= DRIFT_NITRO_SLIP_MAX_DEG
+		):
+			var slip_factor := clampf((slip_abs_now - DRIFT_NITRO_SLIP_MIN_DEG) / 24.0, 0.20, 1.15)
+			var speed_factor := clampf(speed_si_now / 36.0, 0.35, 1.25)
+			nitro_amount = minf(1.0, nitro_amount + delta * DRIFT_NITRO_RATE * slip_factor * speed_factor * _surf_nitro_mult)
 
 	# Compute longitudinal drive force from real NFS:MW engine & gearbox.
+	current_throttle = raw_throttle
+	var prev_gear := current_gear
 	var f_drive := _step_drivetrain_si(delta, raw_throttle, raw_brake)
-	is_braking = raw_brake > 0.08 and _v_long > 2.5
+	if current_gear != prev_gear and current_gear > 0:
+		shifted_gear.emit(current_gear)
+	is_braking = (raw_brake > 0.08 and _v_long > 2.5) or (raw_throttle > 0.08 and _v_long < -0.5)
 
-	# Speed-sensitive steering lock (agile in city streets, steady on highways).
-	var abs_kmh := absf(_v_long) * 3.6
-	var max_steer_deg := 34.0
-	if abs_kmh <= 60.0:
-		max_steer_deg = lerpf(36.0, 29.0, abs_kmh / 60.0)
-	elif abs_kmh <= 150.0:
-		max_steer_deg = lerpf(29.0, 18.0, (abs_kmh - 60.0) / 90.0)
-	else:
-		max_steer_deg = lerpf(18.0, 10.5, clampf((abs_kmh - 150.0) / 150.0, 0.0, 1.0))
+	# Update continuous handbrake lock buffer (0..1) + straight-tap arming window so pre-tapping or holding
+	# Space before steering cleanly unlocks the rear without dragging sustained slides into violent spinouts.
+	var eff_ebrake := raw_ebrake or _ebrake_hold_timer > 0.0
 	if raw_ebrake:
-		max_steer_deg *= 1.20
-	var steer_rad := _steer_input * deg_to_rad(max_steer_deg)
+		_ebrake_lock_amount = 1.0
+		_ebrake_carry_timer = EBRAKE_CARRY_LAG_SEC
+		if not _slide_carry and absf(_steer_input) < 0.12 and speed_si_total > 8.0:
+			_ebrake_arm_timer = EBRAKE_STRAIGHT_ARM_SEC
+	else:
+		if _ebrake_arm_timer > 0.0 and absf(_steer_input) > 0.10 and not _slide_carry and speed_si_total > 8.0:
+			_ebrake_hold_timer = EBRAKE_ARM_HOLD_SEC
+			_ebrake_lock_amount = 1.0
+			_ebrake_carry_timer = maxf(_ebrake_carry_timer, EBRAKE_CARRY_LAG_SEC)
+			_ebrake_arm_timer = 0.0
+			eff_ebrake = true
+		elif _ebrake_hold_timer > 0.0:
+			_ebrake_hold_timer = maxf(0.0, _ebrake_hold_timer - delta)
+			_ebrake_lock_amount = 1.0
+			_ebrake_carry_timer = maxf(_ebrake_carry_timer, EBRAKE_CARRY_LAG_SEC)
+		else:
+			_ebrake_lock_amount = move_toward(_ebrake_lock_amount, 0.0, delta / EBRAKE_RELEASE_DECAY_SEC)
+			_ebrake_carry_timer = maxf(0.0, _ebrake_carry_timer - delta)
+			_ebrake_arm_timer = maxf(0.0, _ebrake_arm_timer - delta)
 
-	# NFS:MW handbrake drift hold & exit rules:
-	# - Pull Space while steering above ~32 km/h -> enter drift (_slide_carry = true).
-	# - Releasing Space does NOT cancel immediately (0.18s grace + smooth carry while sliding).
-	# - Exit only when speed < 30 km/h, OR slip angle naturally recovers < 5.5 deg,
-	#   OR straight Nitro launch cancels the remaining slide.
+	# Speed-sensitive steering lock (matches NFS:MW DoHumanSteering):
+	# - Calm, grip-planted lock across 30..220 km/h so ordinary A/D taps & S-curves never trigger unintended drift
+	# - Only open drift_lock during active handbrake slide carry, slip buildup inside a slide, or counter-steer!
+	var grip_lock := 12.6
+	if abs_kmh <= 60.0:
+		grip_lock = lerpf(17.5, 12.6, abs_kmh / 60.0)
+	elif abs_kmh <= 150.0:
+		grip_lock = lerpf(12.6, 6.2, (abs_kmh - 60.0) / 90.0)
+	else:
+		grip_lock = lerpf(6.2, 2.7, clampf((abs_kmh - 150.0) / 150.0, 0.0, 1.0))
 	var slip_deg_now := absf(get_slip_angle_deg())
-	var kmh_now := absf(_v_long) * 3.6
-	if raw_ebrake and absf(_steer_input) > 0.12 and kmh_now > 32.0:
-		if not _slide_carry:
-			_slide_timer = 0.0
-		_slide_carry = true
-		if _drift_dir == 0.0:
-			_drift_dir = signf(_steer_input)
-	elif _slide_carry:
-		_slide_timer += delta
-		var past_grace := _slide_timer >= DRIFT_MIN_HOLD_SEC
-		var too_slow := kmh_now < DRIFT_MIN_EXIT_KMH
-		var slip_recovered := not raw_ebrake and past_grace and slip_deg_now < DRIFT_EXIT_SLIP_DEG
-		var nitro_exit := is_boosting and past_grace and absf(raw_steer) < 0.25
-		if too_slow or slip_recovered or nitro_exit:
-			_slide_carry = false
-			_slide_timer = 0.0
-			_drift_dir = 0.0
+	var drift_lock := lerpf(32.0, 24.0, clampf(abs_kmh / 260.0, 0.0, 1.0))
+	var slide_open := 0.0
+	if _slide_carry or _ebrake_lock_amount > 0.25:
+		slide_open = clampf((slip_deg_now - 7.0) / 12.0, 0.0, 1.0)
+	if is_counter_cmd and (_slide_carry or slip_deg_now > 8.0):
+		slide_open = maxf(slide_open, 0.85)
+	var max_steer_deg := lerpf(grip_lock, drift_lock, slide_open)
+	if _ebrake_lock_amount > 0.15 and not is_counter_cmd and slip_deg_now < 12.0:
+		var init_lock := clampf(grip_lock * 1.25, 11.5, 18.5)
+		max_steer_deg = maxf(max_steer_deg, lerpf(grip_lock, init_lock, _ebrake_lock_amount))
+	var steer_rad := _steer_input * deg_to_rad(max_steer_deg)
+	last_steer_rad = steer_rad
 
-	# Sub-stepped 2-axle slip-angle bicycle model for crisp, jitter-free tire physics.
+	# Pure physics slide state tracking with handbrake release lag (NEVER clamps _v_lat or _yaw_rate!).
+	if _ebrake_lock_amount > 0.20 and absf(_steer_input) > 0.10 and speed_si_total > 9.0:
+		_slide_carry = true
+	elif _slide_carry:
+		var hold_init := _ebrake_carry_timer > 0.0 and _yaw_rate * _steer_input > 0.05
+		if speed_si_total < 6.0 or (not eff_ebrake and not hold_init and slip_deg_now < DRIFT_EXIT_SLIP_DEG) or slip_deg_now > 88.0:
+			_slide_carry = false
+
+	# Update ground surface resistance / grip once per physics tick (smoothed for seamless curb/off-road transitions).
+	_update_ground_surface(delta)
+
+	# Sub-stepped 2-axle peak-and-drop tire physics (360 Hz at 60 Hz physics tick).
 	var sub_dt := delta / float(TIRE_SUBSTEPS)
 	for _s in range(TIRE_SUBSTEPS):
 		_step_bicycle_substep(sub_dt, f_drive, raw_throttle, raw_brake, raw_ebrake, steer_rad)
 
 	var slip_deg := absf(get_slip_angle_deg())
-	is_drifting = (_slide_carry or slip_deg > 10.5) and absf(_v_long) > 8.5
-	if is_drifting and absf(_v_lat) > 0.6:
-		# Left turn throws tail RIGHT (+_v_lat); positive _drift_dir tells ChaseCamera to swing
-		# outward (+cam_right) and tilt LEFT into the apex!
-		_drift_dir = signf(_v_lat)
-	elif not _slide_carry:
-		_drift_dir = 0.0
+	var speed_si_post := sqrt(_v_long * _v_long + _v_lat * _v_lat)
+	# Require real chassis slip (>4.5 deg) before flagging visual/camera drift so ChaseCamera doesn't
+	# prematurely flatten yaw follow at slip = -0.26 deg during handbrake turn-in.
+	is_drifting = is_on_floor() and ((_slide_carry and slip_deg > 4.5) or (slip_deg > DRIFT_ENTER_SLIP_DEG and _v_long > 6.0)) and speed_si_post > 6.0
+	if is_drifting:
+		# Smooth continuous factor (-1..+1) so tank-slappers never snap ChaseCamera instantaneously.
+		_drift_dir = clampf(_v_lat / 8.0, -1.0, 1.0)
+	else:
+		_drift_dir = move_toward(_drift_dir, 0.0, delta * 4.5)
 
 	var fwd := get_forward_dir()
 	var right := get_right_dir()
@@ -467,13 +578,16 @@ func _physics_process(delta: float) -> void:
 
 	move_and_slide()
 
-	# Clean wall scrape forgiveness along barrier tangent.
+	# Clean wall scrape forgiveness along barrier tangent + impact signal for audio.
 	if get_slide_collision_count() > 0:
 		var col := get_slide_collision(0)
 		var wall_n := col.get_normal()
 		if absf(wall_n.y) < 0.35:
 			wall_n.y = 0.0
 			wall_n = wall_n.normalized()
+			var hit_speed := absf((fwd * _v_long + right * _v_lat).dot(wall_n))
+			if hit_speed > 2.8:
+				impact_occurred.emit(clampf(hit_speed / 24.0, 0.12, 1.0))
 			var wall_tan := Vector3(-wall_n.z, 0.0, wall_n.x)
 			if wall_tan.dot(fwd) < 0.0:
 				wall_tan = -wall_tan
@@ -488,17 +602,18 @@ func _physics_process(delta: float) -> void:
 			_yaw_rate *= 0.35
 
 	rotation.y = _heading_rad
-	current_speed_mps = sqrt(_v_long * _v_long + _v_lat * _v_lat) / WORLD_SPEED_DIVISOR
-	displayed_kmh = absf(_v_long) * 3.6
+	var speed_si_end := sqrt(_v_long * _v_long + _v_lat * _v_lat)
+	current_speed_mps = speed_si_end / WORLD_SPEED_DIVISOR
+	displayed_kmh = speed_si_end * 3.6
 
-	# Emit rear-tire rubber skid marks strictly during active drift or locked handbrake.
+	# Emit rear-tire rubber skid marks strictly while grounded during active drift or locked handbrake.
 	if _skid_marks != null:
-		var locked_straight := raw_ebrake and absf(_v_long) > 4.0
-		if is_drifting or locked_straight:
+		var locked_straight := raw_ebrake and speed_si_end > 4.0
+		if is_on_floor() and (is_drifting or locked_straight):
 			var rear_center := global_position - fwd * (_car_half_len * 0.62)
 			var rear_l := rear_center - right * (_car_half_width * 0.78)
 			var rear_r := rear_center + right * (_car_half_width * 0.78)
-			var mark_strength := 0.85 if locked_straight else clampf(slip_deg / 18.0, 0.55, 1.0)
+			var mark_strength := 0.85 if locked_straight else clampf((slip_deg - 8.0) / 20.0, 0.18, 1.0)
 			_skid_marks.emit_wheels(rear_l, rear_r, right, mark_strength)
 		else:
 			_skid_marks.break_trail()
@@ -516,7 +631,8 @@ func _step_drivetrain_si(delta: float, raw_throttle: float, raw_brake: float) ->
 		)
 		rpm_ratio = clampf((current_rpm - _idle_rpm) / maxf(redline_rpm - _idle_rpm, 1.0), 0.0, 1.0)
 		is_shifting = false
-		return -raw_brake * _mass_kg * 7.5 if _v_long > -REVERSE_SPEED_SI else 0.0
+		var rev_factor := clampf((REVERSE_SPEED_SI + _v_long) / 2.5, 0.0, 1.0)
+		return -raw_brake * _mass_kg * 6.5 * rev_factor
 
 	if current_gear < 1:
 		current_gear = 1
@@ -554,17 +670,28 @@ func _step_drivetrain_si(delta: float, raw_throttle: float, raw_brake: float) ->
 	if not is_shifting and raw_throttle > 0.01:
 		var tq := _sample_torque_nm(minf(current_rpm, shift_rpm))
 		f_drive = tq * gr * _final_drive * DRIVETRAIN_EFF * raw_throttle / _wheel_radius
-		if is_drifting and not _slide_carry:
-			f_drive *= 0.90
-		elif _slide_carry:
-			# Sustain power-slide momentum smoothly without stalling the rear.
-			f_drive *= 0.82
-		f_drive = minf(f_drive, _mass_kg * SI_GRAVITY * 1.18)
+		if is_boosting:
+			f_drive *= (1.0 + NOS_TORQUE_BOOST)
+		f_drive = minf(f_drive, _mass_kg * SI_GRAVITY * (1.65 if is_boosting else 1.32))
 		if current_gear == _gears.size() and raw_rpm > shift_rpm * 1.02:
 			f_drive = 0.0
-	if is_boosting:
-		f_drive += _mass_kg * SI_GRAVITY * 0.34
+	elif is_boosting:
+		f_drive = _mass_kg * SI_GRAVITY * 0.42
 	return f_drive
+
+
+func _tire_mu_curve(abs_alpha: float, mu_static: float, mu_dyn: float, peak_rad: float, deep_floor: float = 0.66, decay_scale: float = 1.05) -> float:
+	var u := abs_alpha / maxf(peak_rad, 0.01)
+	if u <= 1.0:
+		return mu_static * sin(u * PI * 0.5)
+	# Post-peak falloff drops cleanly below dynamic grip deep in slide -> enables exhilarating drift carry & real spinouts!
+	var drop := exp(-(u - 1.0) / decay_scale)
+	return lerpf(mu_dyn * deep_floor, mu_static, drop)
+
+
+func _load_factor(fz: float) -> float:
+	var fz_ref := 0.5 * _mass_kg * SI_GRAVITY
+	return clampf(1.0 - LOAD_SENSITIVITY * (fz / maxf(fz_ref, 1.0) - 1.0), 0.78, 1.14)
 
 
 func _step_bicycle_substep(
@@ -575,130 +702,180 @@ func _step_bicycle_substep(
 	raw_ebrake: bool,
 	steer_rad: float,
 ) -> void:
-	var f_aero := 0.5 * AIR_DENSITY * _drag_coeff * FRONTAL_AREA * _v_long * absf(_v_long)
-	var f_down := 0.5 * AIR_DENSITY * _aero_coeff * FRONTAL_AREA * _v_long * _v_long
-	var f_roll := ROLLING_RESIST * _mass_kg * SI_GRAVITY * signf(_v_long)
-	var f_brake := (
-		_mass_kg * _brake_decel_si * raw_brake * signf(_v_long)
-		if (raw_brake > 0.01 and _v_long > 0.3)
-		else 0.0
-	)
-	var f_ebrake := (
-		(
-			_mass_kg
-			* (_ebrake_decel_si if absf(_steer_input) > 0.12 else _ebrake_decel_si * 1.85)
-			* signf(_v_long)
-		)
-		if (raw_ebrake and absf(_v_long) > 0.4)
+	var v_total := sqrt(_v_long * _v_long + _v_lat * _v_lat)
+	var f_aero := 0.5 * AIR_DENSITY * (_drag_coeff + _surf_extra_drag) * FRONTAL_AREA * _v_long * absf(_v_long)
+	var f_down := 0.5 * AIR_DENSITY * _aero_coeff * FRONTAL_AREA * v_total * v_total
+	if is_boosting:
+		f_down *= 1.15
+	var f_roll := _surf_c_rr * _mass_kg * SI_GRAVITY * signf(_v_long)
+	var rev_to_fwd_brake := raw_throttle > 0.05 and _v_long < -0.3
+	var eff_f_drive := 0.0 if rev_to_fwd_brake else f_drive
+	var f_brake_mag := 0.0
+	if rev_to_fwd_brake:
+		f_brake_mag = -_mass_kg * _brake_decel_si * raw_throttle
+	elif current_gear > 0 and raw_brake > 0.01 and absf(_v_long) > 0.3:
+		f_brake_mag = _mass_kg * _brake_decel_si * raw_brake * signf(_v_long)
+	# Smooth handbrake drag curve eliminates the 4.1x cliff at |steer|=0.12 (no +0.87g front-load shock!).
+	var eb_steer_t := smoothstep(0.0, 0.28, absf(_steer_input))
+	var eb_drag_mult := lerpf(0.58, 0.26, eb_steer_t)
+	var f_ebrake_mag := (
+		_mass_kg * (_ebrake_decel_si * eb_drag_mult) * signf(_v_long)
+		if (raw_ebrake and absf(_v_long) > 0.35)
 		else 0.0
 	)
 	var f_eng_brk := (
-		_mass_kg * 1.8 * signf(_v_long)
+		_mass_kg * (0.75 if _slide_carry else 1.45) * signf(_v_long)
 		if (raw_throttle < 0.01 and raw_brake < 0.01 and not raw_ebrake and absf(_v_long) > 0.5)
 		else 0.0
 	)
 
-	# Dynamic weight transfer (braking shifts load forward -> sharper front bite & tail rotation!).
+	# Dynamic weight transfer (braking / lift-off loads front and lightens rear -> sharper turn-in & tail rotation!).
+	# Soften coasting lift-off pitch shift during normal grip driving so releasing W while tapping A/D never snap-spins.
 	var wt := _mass_kg * _prev_a_long * (CG_HEIGHT / _wheel_base)
+	if not _slide_carry and _ebrake_lock_amount < 0.05 and raw_throttle < 0.05:
+		wt *= 0.35
 	var fz_front := clampf(
 		_mass_kg * SI_GRAVITY * (_cg_to_rear / _wheel_base) - wt + 0.45 * f_down,
-		0.22 * _mass_kg * SI_GRAVITY,
+		0.20 * _mass_kg * SI_GRAVITY,
 		0.95 * _mass_kg * SI_GRAVITY
 	)
 	var fz_rear := clampf(
 		_mass_kg * SI_GRAVITY * (_cg_to_front / _wheel_base) + wt + 0.55 * f_down,
-		0.22 * _mass_kg * SI_GRAVITY,
+		0.20 * _mass_kg * SI_GRAVITY,
 		0.95 * _mass_kg * SI_GRAVITY
 	)
 
-	# Low-speed kinematic steering avoids slip-angle singularities while parking/reversing.
+	var lf_front := _load_factor(fz_front)
+	var lf_rear := _load_factor(fz_rear)
 	var f_lat_front := 0.0
 	var f_lat_rear := 0.0
-	if absf(_v_long) < 4.5:
+
+	# Low-speed kinematic fallback checks TOTAL ground speed (never stops sideways spinouts!).
+	if v_total < 4.0:
 		var kin_yaw := (_v_long / _wheel_base) * tan(steer_rad)
-		_yaw_rate = lerpf(_yaw_rate, kin_yaw, clampf(16.0 * dt, 0.0, 1.0))
-		_v_lat = move_toward(_v_lat, 0.0, 22.0 * dt)
+		_yaw_rate = lerpf(_yaw_rate, kin_yaw, clampf(14.0 * dt, 0.0, 1.0))
+		_v_lat = move_toward(_v_lat, 0.0, 16.0 * dt)
 	else:
-		var v_ref := maxf(absf(_v_long), 5.0)
+		var v_ref := maxf(absf(_v_long), 4.5)
 		var v_dir := 1.0 if _v_long >= 0.0 else -1.0
-		# Axle lateral velocities (left steer +yaw_rate moves front LEFT/-right, rear RIGHT/+right)
 		var v_lat_f := _v_lat - _cg_to_front * _yaw_rate
 		var v_lat_r := _v_lat + _cg_to_rear * _yaw_rate
 		var alpha_f := atan2(v_lat_f, v_ref) + steer_rad * v_dir
 		var alpha_r := atan2(v_lat_r, v_ref)
 
-		# Blend static -> dynamic grip with slip angle.
-		var sf_blend := clampf(absf(alpha_f) / deg_to_rad(14.0), 0.0, 1.0)
-		var sr_blend := clampf(absf(alpha_r) / deg_to_rad(14.0), 0.0, 1.0)
-		var mu_f := lerpf(_mu_front_static, _mu_front_dyn, sf_blend * 0.65)
-		var mu_r := lerpf(_mu_rear_static, _mu_rear_dyn, sr_blend * 0.65)
-		var sliding_now := raw_ebrake or _slide_carry
-		if raw_ebrake and absf(_steer_input) > 0.12:
-			# Initiation: cut rear lateral grip sharply so tail steps out cleanly.
-			mu_r *= 0.42
-			mu_f *= 0.96
-		elif _slide_carry:
-			# Sustain carry: keep rear in controllable sliding plateau after releasing Space.
-			mu_r *= 0.60
-			mu_f *= 0.98
+		# True peak-and-drop slip curves: front stays biting while rear drops steeply past peak
+		# -> crisp handbrake kick-out, thrilling drift carry, and REAL uncorrected spinout!
+		var beta_now := atan2(_v_lat, maxf(absf(_v_long), 5.0))
+		var abs_beta_now := absf(beta_now)
+		var is_eb_init := (
+			_ebrake_lock_amount > 0.15
+			and _v_long > 6.0
+			and abs_beta_now < deg_to_rad(12.0)
+			and (_steer_input * beta_now >= -0.02)
+		)
+		var is_drift_tire := _slide_carry or _ebrake_lock_amount > 0.05
+		var mu_f_peak := _mu_front_static * _surf_grip_mult * (1.06 if is_boosting else 1.0)
+		var mu_r_peak := _mu_rear_static * _surf_grip_mult
+		var f_deep_floor := lerpf(0.94, 1.02, _ebrake_lock_amount) if is_eb_init else 0.94
+		var r_deep_floor := 0.56 if is_drift_tire else 1.02
+		var r_decay_scale := 1.48 if is_drift_tire else 1.25
+		var mu_f := _tire_mu_curve(absf(alpha_f), mu_f_peak, _mu_front_dyn * _surf_grip_mult, deg_to_rad(PEAK_SLIP_FRONT_DEG), f_deep_floor, 1.05)
+		var mu_r := _tire_mu_curve(absf(alpha_r), mu_r_peak, _mu_rear_dyn * _surf_grip_mult, deg_to_rad(PEAK_SLIP_REAR_DEG), r_deep_floor, r_decay_scale)
 
-		# Smooth Pacejka-lite lateral force curve (sharp bite, progressive plateau).
-		var k_stiff := 8.5
-		f_lat_front = -mu_f * fz_front * tanh(k_stiff * alpha_f)
-		f_lat_rear = -mu_r * fz_rear * tanh(k_stiff * alpha_r)
+		# Smooth handbrake rear grip release driven by _ebrake_lock_amount buffer (prevents tap-release snap-back).
+		if _ebrake_lock_amount > 0.001:
+			mu_r *= lerpf(1.0, 0.22, _ebrake_lock_amount)
 
-		# Yaw moment from front/rear axles + light damping.
-		var tau := -f_lat_front * _cg_to_front * cos(steer_rad) + f_lat_rear * _cg_to_rear
-		var damp := _yaw_rate * _yaw_inertia * (0.58 if sliding_now else 0.72)
-		var yaw_acc := (tau - damp) / _yaw_inertia
+		# Combined traction/friction ellipse driven by real TORQUE_SPLIT (RWD vs AWD)!
+		# Sum magnitudes on rear so holding W + Space never cancels out tire slip demand.
+		var f_drive_f := eff_f_drive * _torque_split
+		var f_drive_r := eff_f_drive * (1.0 - _torque_split)
+		var f_brake_f := f_brake_mag * _brake_front_ratio
+		var f_brake_r := f_brake_mag * (1.0 - _brake_front_ratio)
+		var f_long_f_dem := absf(f_drive_f) + absf(f_brake_f)
+		var f_long_r_dem := absf(f_drive_r) + absf(f_brake_r) + absf(f_ebrake_mag)
+
+		var cap_f := maxf(mu_f_peak * lf_front * fz_front, 1.0)
+		var cap_r := maxf(mu_r_peak * lf_rear * fz_rear, 1.0)
+		var u_f := minf(f_long_f_dem / cap_f, 0.96)
+		var u_r := minf(f_long_r_dem / cap_r, 0.96)
+		var lat_budget_f := sqrt(maxf(1.0 - u_f * u_f, 0.22))
+		var lat_budget_r := sqrt(maxf(1.0 - u_r * u_r, 0.08))
+
+		f_lat_front = -signf(alpha_f) * mu_f * lf_front * fz_front * lat_budget_f
+		f_lat_rear = -signf(alpha_r) * mu_r * lf_rear * fz_rear * lat_budget_r
+
+		# Pure physical yaw moment from front/rear axles.
+		var tau_tires := -f_lat_front * _cg_to_front * cos(steer_rad) + f_lat_rear * _cg_to_rear
+
+		# Bounded Black Box YAW_CONTROL stabilizer:
+		# - Keeps high-speed straight/grip driving calm & self-centering (esp. with neutral steering)
+		# - Smoothly fades out across 20..40 deg so holding steer-in + throttle with NO counter-steer STILL spins out!
+		var beta := beta_now
+		var abs_beta := abs_beta_now
+		var tau_yc := 0.0
+		var tau_cs := 0.0
+		var tau_eb_init := 0.0
+		if _v_long > 0.5:
+			var yc_rear := lerpf(_yaw_control[2], _yaw_control[3], clampf(abs_beta / deg_to_rad(20.0), 0.0, 1.0))
+			var spin_fade := clampf(1.0 - (abs_beta - deg_to_rad(20.0)) / deg_to_rad(20.0), 0.0, 1.0)
+			var stab_mult := 1.0
+			if not _slide_carry and _ebrake_lock_amount < 0.05:
+				# Strong chassis stability during normal non-handbrake grip driving (steer held or releasing)
+				# so ordinary A/D taps, S-curves, and lift-off releases never slip into unintended drift.
+				stab_mult = 5.8
+			elif _ebrake_lock_amount < 0.05:
+				# Smooth progressive stability for neutral release, gentle steer, AND light counter-steer
+				# so players can effortlessly hold 15..30 deg shallow drifts while full lock (|steer|->1) still spins out!
+				var is_cs_dir := _steer_input * beta < -0.02
+				var steer_calm := 0.45 if is_cs_dir else (1.0 - smoothstep(0.18, 0.85, absf(_steer_input)))
+				if steer_calm > 0.001:
+					stab_mult = lerpf(1.0, 6.8, steer_calm)
+					spin_fade = clampf(1.0 - (abs_beta - deg_to_rad(30.0)) / deg_to_rad(20.0), 0.0, 1.0)
+			if _ebrake_lock_amount > 0.001:
+				spin_fade *= lerpf(1.0, 0.12, _ebrake_lock_amount)
+			tau_yc = -signf(beta) * yc_rear * 0.11 * stab_mult * minf(abs_beta, 0.60) * spin_fade * _mass_kg * SI_GRAVITY * _cg_to_rear
+
+			# Crisp yaw-rate-bounded handbrake turn-in kick: fires only while starting from low slip/yaw
+			# so initial Space-then-steer snaps smoothly without over-rotating sustained drifts or AWD cars!
+			if (
+				_ebrake_lock_amount > 0.20
+				and absf(_steer_input) > 0.12
+				and _v_long > 8.0
+				and abs_beta < deg_to_rad(8.5)
+				and _steer_input * beta >= -0.02
+			):
+				var eb_beta_fade := clampf(1.0 - abs_beta / deg_to_rad(8.5), 0.0, 1.0)
+				var eb_yr_fade := clampf(1.0 - absf(_yaw_rate) / deg_to_rad(118.0), 0.0, 1.0)
+				var rwd_kick_bias := lerpf(1.0, 0.18, _torque_split)
+				tau_eb_init = _steer_input * 2.00 * rwd_kick_bias * eb_beta_fade * eb_yr_fade * _ebrake_lock_amount * _mass_kg * SI_GRAVITY * _cg_to_front
+
+			# Counter-steer assist (ONLY when steering opposite to tail swing: _steer_input * beta < 0).
+			if _steer_input * beta < -0.02 and abs_beta < deg_to_rad(82.0):
+				tau_cs = _steer_input * (0.62 + 0.35 * _yaw_speed) * minf(abs_beta, 0.85) * _mass_kg * SI_GRAVITY * _cg_to_front
+
+		var c_damp := 0.90
+		if _slide_carry or _ebrake_lock_amount > 0.05:
+			var slide_blend := maxf(_ebrake_lock_amount, clampf((abs_beta - deg_to_rad(8.0)) / deg_to_rad(4.0), 0.0, 1.0))
+			c_damp = lerpf(0.90, 0.30, slide_blend)
+			if _ebrake_lock_amount < 0.05 and abs_beta < deg_to_rad(40.0):
+				var is_cs_d := _steer_input * beta < -0.02
+				var d_calm := 0.45 if is_cs_d else (1.0 - smoothstep(0.18, 0.85, absf(_steer_input)))
+				c_damp += 1.85 * d_calm  # Progressive neutral / gentle / counter-steer damping for easy light drifts
+		elif absf(_steer_input) < 0.15 and abs_beta < deg_to_rad(22.0):
+			c_damp += 0.42  # Authentic front caster self-centering when player lets go of A/D
+		var damp := _yaw_rate * _yaw_inertia * c_damp
+		var yaw_acc := (tau_tires + tau_yc + tau_eb_init + tau_cs - damp) / _yaw_inertia
 		_yaw_rate += yaw_acc * dt
 
-		# Black Box-style arcade turn-in assist & drift angle control.
-		var abs_kmh_s := absf(_v_long) * 3.6
-		var agility_scale := clampf((_mu_front_static / 2.25) * (2.65 / _wheel_base), 0.78, 1.22)
-		var target_dps := lerpf(98.0, 38.0, clampf((abs_kmh_s - 50.0) / 240.0, 0.0, 1.0))
-		if raw_ebrake and absf(_steer_input) > 0.12:
-			# Crisp hairpin initiation without spinning like a top!
-			target_dps *= 1.18
-		elif _slide_carry:
-			target_dps *= 1.08
-		var assist_yaw := _steer_input * deg_to_rad(target_dps) * agility_scale * v_dir
-		if _slide_carry and not raw_ebrake:
-			# During slide carry, steer modulates drift angle smoothly; counter-steer unwinds cleanly.
-			var carry_yaw := _drift_dir * deg_to_rad(18.0) + assist_yaw * 0.85
-			_yaw_rate = lerpf(_yaw_rate, carry_yaw, clampf(6.5 * dt, 0.0, 1.0))
-		else:
-			var assist_rate := 8.5 if absf(_steer_input) > 0.05 else 11.0
-			_yaw_rate = lerpf(_yaw_rate, assist_yaw, clampf(assist_rate * dt, 0.0, 1.0))
-
-		# Grip vs carry lateral slip shaping:
-		# - Normal grip keeps car firmly planted.
-		# - Handbrake/carry builds & holds an authentic ~20-30 deg power-slide angle (no 45+ spin).
-		if not sliding_now:
-			_v_lat = lerpf(_v_lat, 0.0, clampf(6.8 * dt, 0.0, 1.0))
-		elif raw_ebrake and absf(_steer_input) > 0.12:
-			var kick_lat := _steer_input * absf(_v_long) * 0.44 * v_dir
-			_v_lat = lerpf(_v_lat, kick_lat, clampf(3.8 * dt, 0.0, 1.0))
-		elif _slide_carry:
-			var max_lat := absf(_v_long) * 0.44  # ~24-28 deg controllable NFS:MW power-slide angle
-			if absf(_v_lat) > max_lat:
-				_v_lat = lerpf(_v_lat, signf(_v_lat) * max_lat, clampf(8.5 * dt, 0.0, 1.0))
-			if absf(_steer_input) < 0.08:
-				# Releasing steering smoothly unwinds the drift back to straight grip.
-				_v_lat = lerpf(_v_lat, 0.0, clampf(5.5 * dt, 0.0, 1.0))
-			elif _steer_input * _drift_dir < -0.2:
-				# Counter-steering catches and straightens the tail immediately.
-				_v_lat = lerpf(_v_lat, 0.0, clampf(6.8 * dt, 0.0, 1.0))
-		elif absf(alpha_r) > deg_to_rad(30.0):
-			_yaw_rate *= 1.0 - clampf(4.0 * dt, 0.0, 0.5)
-
+	# Soften steering scrub drag slightly during forward power-slides (keeps NFS drift speed & flow exhilarating!)
+	var scrub_mult := 0.34 if ((_slide_carry or absf(_v_lat) > 3.5) and _v_long > 5.0 and not raw_brake > 0.05) else 0.85
 	var a_long_ext := (
-		(f_drive - f_aero - f_roll - f_brake - f_ebrake - f_eng_brk - f_lat_front * sin(steer_rad))
+		(eff_f_drive - f_aero - f_roll - f_brake_mag - f_ebrake_mag - f_eng_brk + f_lat_front * sin(steer_rad) * scrub_mult)
 		/ _mass_kg
 	)
 	var a_lat_ext := (f_lat_front * cos(steer_rad) + f_lat_rear) / _mass_kg
 
-	# Rotating-frame Coriolis terms (+v_long*yaw throws car outward cleanly in corners).
 	var dv_long := a_long_ext - _v_lat * _yaw_rate
 	var dv_lat := a_lat_ext + _v_long * _yaw_rate
 
@@ -707,10 +884,10 @@ func _step_bicycle_substep(
 	_v_lat += dv_lat * dt
 	_heading_rad += _yaw_rate * dt
 
-	if raw_throttle < 0.01 and raw_brake < 0.01 and not raw_ebrake and absf(_v_long) < 0.22:
+	if raw_throttle < 0.01 and raw_brake < 0.01 and not raw_ebrake and sqrt(_v_long * _v_long + _v_lat * _v_lat) < 0.28:
 		_v_long = 0.0
-	if raw_brake > 0.01 and current_gear >= 1 and _v_long < 0.0:
-		_v_long = 0.0
+		_v_lat = 0.0
+		_yaw_rate = 0.0
 
 
 func _update_visuals(delta: float, _throttle: float, steer: float, braking: bool) -> void:
@@ -725,13 +902,300 @@ func _update_visuals(delta: float, _throttle: float, steer: float, braking: bool
 	var w := 1.0 - exp(-11.0 * delta)
 	_visual_pitch = lerpf(_visual_pitch, target_pitch, w)
 	_visual_roll = lerpf(_visual_roll, target_roll, w)
-	_visual_pivot.rotation = Vector3(_visual_pitch, 0.0, _visual_roll)
 
-	for tail in _brake_meshes:
-		tail.visible = braking
+	# Align car chassis smoothly to real terrain/tunnel ramp slope normal.
+	var goal_sp := 0.0
+	var goal_sr := 0.0
+	if is_on_floor():
+		var fn := get_floor_normal()
+		var local_n := global_transform.basis.inverse() * fn
+		goal_sp = clampf(atan2(local_n.z, maxf(local_n.y, 0.2)), deg_to_rad(-18.0), deg_to_rad(18.0))
+		goal_sr = clampf(atan2(-local_n.x, maxf(local_n.y, 0.2)), deg_to_rad(-12.0), deg_to_rad(12.0))
+	var sw := 1.0 - exp(-10.0 * delta)
+	_slope_pitch = lerpf(_slope_pitch, goal_sp, sw)
+	_slope_roll = lerpf(_slope_roll, goal_sr, sw)
+	_visual_pivot.rotation = Vector3(_visual_pitch + _slope_pitch, 0.0, _visual_roll + _slope_roll)
+
+	if is_inside_tree():
+		_apply_brake_lights(braking)
+
+	# Drive 4-wheel rolling spin (matching exact Godot world speed) & front-wheel steering angle.
+	if not _wheel_rigs.is_empty():
+		var world_v_long := _v_long / WORLD_SPEED_DIVISOR
+		for wr in _wheel_rigs:
+			var rad := maxf(float(wr["radius"]), 0.22)
+			var spin_p: Node3D = wr["spin_pivot"] as Node3D
+			spin_p.rotation.x = fmod(spin_p.rotation.x - (world_v_long * delta / rad), TAU)
+			if bool(wr["is_front"]):
+				(wr["steer_pivot"] as Node3D).rotation.y = last_steer_rad
 
 	var pulse := 0.86 + 0.28 * sin(Time.get_ticks_msec() * 0.06)
 	for flame in _nitro_flames:
 		flame.visible = is_boosting
 		if is_boosting:
 			flame.scale = Vector3(1.0, pulse, 1.0)
+
+
+func _update_ground_surface(delta: float) -> void:
+	_surf_query_tick = (_surf_query_tick + 1) % 3
+	if is_on_floor() and _surf_query_tick == 0 and get_world_3d() != null:
+		var detected := ""
+		var space := get_world_3d().direct_space_state
+		var q := PhysicsRayQueryParameters3D.create(
+			global_position + Vector3(0.0, 0.75, 0.0),
+			global_position + Vector3(0.0, -1.45, 0.0)
+		)
+		q.exclude = [get_rid()]
+		var hit := space.intersect_ray(q)
+		if not hit.is_empty():
+			var col_obj: Object = hit.get("collider")
+			if col_obj != null:
+				var st := str(col_obj.get_meta("surface_type", "track_asphalt"))
+				if st == "terrain":
+					var wm_ref = col_obj.get_meta("world_manager_ref", null)
+					if wm_ref is WeakRef:
+						var wm = (wm_ref as WeakRef).get_ref()
+						if wm != null and wm.has_method("sample_surface_type"):
+							var hit_n: Vector3 = hit.get("normal", Vector3.UP)
+							detected = str(wm.sample_surface_type(hit.get("position", global_position), hit_n.y))
+				elif st != "wall":
+					detected = st
+		if not detected.is_empty() and SURFACE_PARAMS.has(detected):
+			current_surface_type = detected
+	var sp: Dictionary = SURFACE_PARAMS.get(current_surface_type, SURFACE_PARAMS["track_asphalt"])
+	var blend := 1.0 - exp(-8.0 * delta)
+	_surf_c_rr = lerpf(_surf_c_rr, float(sp["c_rr"]), blend)
+	_surf_extra_drag = lerpf(_surf_extra_drag, float(sp["extra_drag"]), blend)
+	_surf_grip_mult = lerpf(_surf_grip_mult, float(sp["grip"]), blend)
+	_surf_nitro_mult = lerpf(_surf_nitro_mult, float(sp["nitro"]), blend)
+
+
+func _wheel_corner_key(nlow: String) -> String:
+	if nlow.contains("_fl") or nlow.ends_with("fl") or nlow.contains("wheelfl") or nlow.contains("caliper_fl"):
+		return "FL"
+	if nlow.contains("_fr") or nlow.ends_with("fr") or nlow.contains("wheelfr") or nlow.contains("caliper_fr"):
+		return "FR"
+	if nlow.contains("_rl") or nlow.contains("_bl") or nlow.contains("wheelbl") or nlow.contains("wheelrl") or nlow.contains("caliper_bl") or nlow.contains("caliper_rl"):
+		return "RL"
+	if nlow.contains("_rr") or nlow.contains("_br") or nlow.contains("wheelbr") or nlow.contains("wheelrr") or nlow.contains("caliper_br") or nlow.contains("caliper_rr"):
+		return "RR"
+	return ""
+
+
+func _local_xform_to(ancestor: Node3D, node: Node3D) -> Transform3D:
+	var xf := Transform3D.IDENTITY
+	var cur: Node = node
+	while cur != null and cur != ancestor:
+		if cur is Node3D:
+			xf = (cur as Node3D).transform * xf
+		cur = cur.get_parent()
+	return xf
+
+
+func _rig_car_wheels(visual_root: Node3D) -> void:
+	if visual_root == null or _visual_pivot == null:
+		return
+	var wheel_groups: Dictionary = {"FL": [], "FR": [], "RL": [], "RR": []}
+	var caliper_groups: Dictionary = {"FL": [], "FR": [], "RL": [], "RR": []}
+	var stack: Array[Node] = [visual_root]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur is MeshInstance3D:
+			var mi := cur as MeshInstance3D
+			if mi.mesh != null:
+				var nlow := mi.name.to_lower()
+				if not nlow.contains("light") and not nlow.contains("glow"):
+					var is_wheel := nlow.contains("wheel")
+					var is_cal := nlow.contains("brake") or nlow.contains("caliper")
+					if is_wheel or is_cal:
+						var ck := _wheel_corner_key(nlow)
+						if not ck.is_empty():
+							if is_wheel:
+								(wheel_groups[ck] as Array).append(mi)
+							else:
+								(caliper_groups[ck] as Array).append(mi)
+		for ch in cur.get_children():
+			stack.push_back(ch)
+
+	for ck in ["FL", "FR", "RL", "RR"]:
+		var w_list: Array = wheel_groups[ck]
+		if w_list.is_empty():
+			continue
+		var has_bb := false
+		var merged := AABB()
+		var w_xfs: Array[Transform3D] = []
+		for mi_var in w_list:
+			var mi := mi_var as MeshInstance3D
+			var xf := _local_xform_to(_visual_pivot, mi)
+			w_xfs.append(xf)
+			var bb := xf * mi.get_aabb()
+			if not has_bb:
+				merged = bb
+				has_bb = true
+			else:
+				merged = merged.merge(bb)
+		if not has_bb:
+			continue
+		var hub_center := merged.get_center()
+		var vis_radius := maxf(merged.size.y * 0.5, 0.22)
+		var steer_pivot := Node3D.new()
+		steer_pivot.name = "WheelSteer_%s" % ck
+		steer_pivot.position = hub_center
+		_visual_pivot.add_child(steer_pivot)
+
+		var spin_pivot := Node3D.new()
+		spin_pivot.name = "WheelSpin_%s" % ck
+		steer_pivot.add_child(spin_pivot)
+
+		var shift_inv := Transform3D(Basis.IDENTITY, -hub_center)
+		for i in range(w_list.size()):
+			var mi := w_list[i] as MeshInstance3D
+			var rel_xf := shift_inv * w_xfs[i]
+			mi.get_parent().remove_child(mi)
+			spin_pivot.add_child(mi)
+			mi.transform = rel_xf
+
+		for cal_var in (caliper_groups[ck] as Array):
+			var cmi := cal_var as MeshInstance3D
+			var cxf := _local_xform_to(_visual_pivot, cmi)
+			var crel := shift_inv * cxf
+			cmi.get_parent().remove_child(cmi)
+			steer_pivot.add_child(cmi)
+			cmi.transform = crel
+
+		_wheel_rigs.append({
+			"corner": ck,
+			"steer_pivot": steer_pivot,
+			"spin_pivot": spin_pivot,
+			"radius": vis_radius,
+			"is_front": ck == "FL" or ck == "FR",
+		})
+
+
+func _collect_brake_lights(root: Node) -> void:
+	if root == null:
+		return
+	var stack: Array[Node] = [root]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur is MeshInstance3D:
+			var mi := cur as MeshInstance3D
+			if mi.mesh != null:
+				var nlow := mi.name.to_lower()
+				if nlow.contains("lights_brakes"):
+					var mat := _clone_surface_material(mi, 0)
+					if mat != null:
+						_brake_lights.append({"kind": "overlay_brake", "mesh": mi, "mat": mat})
+				elif nlow.contains("lights_position_back"):
+					var mat := _clone_surface_material(mi, 0)
+					if mat != null:
+						_brake_lights.append({"kind": "position_back", "mesh": mi, "mat": mat})
+				elif nlow.contains("lights_position_front_and_back"):
+					var mat := _clone_surface_material(mi, 0)
+					if mat != null:
+						# Keep front DRLs steady (don't flash on brake) while softening rear running glow.
+						mat.albedo_color = Color(0.88, 0.88, 0.88, 0.68)
+						mat.emission_enabled = true
+						mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+						mat.emission = Color(1.0, 1.0, 1.0, 1.0)
+						mat.emission_energy_multiplier = 0.45
+				else:
+					for s in range(mi.mesh.get_surface_count()):
+						var src := mi.get_active_material(s)
+						if not (src is BaseMaterial3D):
+							continue
+						var mlow := (src as BaseMaterial3D).resource_name.to_lower()
+						var is_tail_lens := (
+							mlow.contains("__brakelight")
+							or mlow == "brakelight"
+							or mlow.contains("taillight")
+						)
+						if not is_tail_lens:
+							continue
+						var mat := _clone_surface_material(mi, s)
+						if mat != null:
+							var em_tex := _get_red_emission_mask(mat.albedo_texture)
+							if em_tex != null:
+								mat.emission_texture = em_tex
+							_brake_lights.append({"kind": "lens_emissive", "mesh": mi, "mat": mat})
+		for child in cur.get_children():
+			stack.push_back(child)
+
+
+func _clone_surface_material(mi: MeshInstance3D, surf_idx: int) -> BaseMaterial3D:
+	var src := mi.get_active_material(surf_idx)
+	if not (src is BaseMaterial3D):
+		return null
+	var cloned := (src as BaseMaterial3D).duplicate() as BaseMaterial3D
+	mi.set_surface_override_material(surf_idx, cloned)
+	return cloned
+
+
+func _get_red_emission_mask(src_tex: Texture2D) -> Texture2D:
+	if src_tex == null:
+		return null
+	var key := src_tex.resource_path if not src_tex.resource_path.is_empty() else str(src_tex.get_rid().get_id())
+	if _brakelight_em_cache.has(key):
+		return _brakelight_em_cache[key] as Texture2D
+	var img := src_tex.get_image()
+	if img == null or img.is_empty():
+		return src_tex
+	if img.is_compressed():
+		img.decompress()
+	img.convert(Image.FORMAT_RGBA8)
+	var w := img.get_width()
+	var h := img.get_height()
+	var out_img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	for y in range(h):
+		for x in range(w):
+			var c := img.get_pixel(x, y)
+			var redness := clampf((c.r - maxf(c.g, c.b) - 0.12) / 0.35, 0.0, 1.0)
+			if redness > 0.01:
+				out_img.set_pixel(x, y, Color(c.r * redness, c.g * redness * 0.45, c.b * redness * 0.25, 1.0))
+			else:
+				out_img.set_pixel(x, y, Color(0.0, 0.0, 0.0, 1.0))
+	var out_tex := ImageTexture.create_from_image(out_img)
+	_brakelight_em_cache[key] = out_tex
+	return out_tex
+
+
+func _apply_brake_lights(braking: bool) -> void:
+	if _brake_state_initialized and _brake_active_state == braking:
+		return
+	_brake_state_initialized = true
+	_brake_active_state = braking
+	for entry in _brake_lights:
+		var kind: String = str(entry["kind"])
+		var mi := entry["mesh"] as MeshInstance3D
+		var mat := entry["mat"] as BaseMaterial3D
+		if mi == null or mat == null:
+			continue
+		if kind == "overlay_brake":
+			mi.visible = braking
+			if braking:
+				mat.albedo_color = Color(1.0, 0.88, 0.86, 1.0)
+				mat.emission_enabled = true
+				mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+				mat.emission = Color(1.0, 0.22, 0.14, 1.0)
+				mat.emission_energy_multiplier = 4.2
+		elif kind == "position_back":
+			mi.visible = true
+			mat.emission_enabled = true
+			mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+			if braking:
+				mat.albedo_color = Color(1.0, 0.88, 0.86, 1.0)
+				mat.emission = Color(1.0, 0.22, 0.14, 1.0)
+				mat.emission_energy_multiplier = 3.0
+			else:
+				mat.albedo_color = Color(0.62, 0.20, 0.18, 0.55)
+				mat.emission = Color(0.85, 0.12, 0.08, 1.0)
+				mat.emission_energy_multiplier = 0.50
+		elif kind == "lens_emissive":
+			mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+			if braking:
+				mat.emission_enabled = true
+				mat.emission = Color(1.0, 0.16, 0.06, 1.0)
+				mat.emission_energy_multiplier = 4.0
+			else:
+				mat.emission_enabled = false
+				mat.emission_energy_multiplier = 0.0

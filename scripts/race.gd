@@ -1,21 +1,27 @@
 extends Node3D
 
-const TOTAL_LAPS: int = 2
 const NUM_AI: int = 3
 const COUNTDOWN_SECONDS: float = 3.2
 
-var _track: RaceTrackBuilder
+var _world: XiamenWorldManager
+var _huandao: HuandaoTrackBuilder
 var _player_car: ArcadeCar
 var _camera: ChaseCamera
 var _pause_overlay: PauseOverlay
 var _racers: Array[Dictionary] = []
 
 var _countdown_timer: float = COUNTDOWN_SECONDS
+var _last_countdown_digit: int = -1
 var _race_started: bool = false
 var _race_finished: bool = false
 var _race_elapsed: float = 0.0
-var _player_lap_start: float = 0.0
-var _best_lap_time: float = INF
+var _finish_idx: int = 0
+var _start_s: float = 0.0
+var _finish_s: float = 1.0
+var _race_length_m: float = 1.0
+var _finish_counter: int = 0
+var _physics_delta: float = 0.0167
+var _scene_ready: bool = false
 
 @onready var _rank_label: Label = $HUD/TopLeftPanel/VBox/RankLabel
 @onready var _lap_label: Label = $HUD/TopLeftPanel/VBox/LapLabel
@@ -40,17 +46,90 @@ var _best_lap_time: float = INF
 
 
 func _ready() -> void:
+	if not LoadingOverlay.is_showing():
+		LoadingOverlay.show_loading(
+			"厦门环岛冲刺赛",
+			"正在初始化渲染环境…",
+			0.08,
+			"提示：仅漂移可充氮气 · 按 Shift 释放氮气 · 按 R 复位赛道"
+		)
+	else:
+		LoadingOverlay.set_progress(0.42, "正在初始化天空与光照环境…")
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+
 	_setup_environment()
 
-	_track = RaceTrackBuilder.new()
-	add_child(_track)
-	_track.build_track()
+	LoadingOverlay.set_progress(0.48, "正在构建厦门环岛主赛道与隧道…")
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
 
-	_minimap.world_bounds = _track.bounds_xz
-	_minimap.track_points = _track.get_minimap_points()
+	_huandao = HuandaoTrackBuilder.new()
+	_huandao.name = "HuandaoMainTrack"
+	add_child(_huandao)
+	_huandao.build_track()
+
+	LoadingOverlay.set_progress(0.60, "正在加载厦门岛地形、地标与首屏区块…")
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+
+	_world = XiamenWorldManager.new()
+	_world.excluded_way_ids = _huandao.excluded_way_ids
+	add_child(_world)
+	_world.build_world()
+
+	var player_id := GameState.selected_car_id
+	var ai_ids := GameState.get_ai_car_ids(player_id, NUM_AI)
+	var all_ids: Array[String] = []
+	for id in ai_ids:
+		all_ids.append(id)
+	all_ids.append(player_id)
+
+	LoadingOverlay.set_progress(0.70, "正在异步加载赛车模型…")
+	await GameState.preload_cars_async(
+		all_ids,
+		func(p: float, idx: int, total: int, short_name: String) -> void:
+			var label := (
+				"正在异步加载赛车模型 (%d/%d) · %s" % [mini(idx + 1, total), total, short_name]
+				if not short_name.is_empty()
+				else "赛车模型加载完成"
+			)
+			LoadingOverlay.set_progress(lerpf(0.70, 0.88, p), label)
+	)
+	if not is_inside_tree():
+		return
+
+	LoadingOverlay.set_progress(0.89, "正在准备引擎音效与环境声…")
+	await AudioManager.preload_drive_audio_async(
+		player_id,
+		func(p: float) -> void:
+			LoadingOverlay.set_progress(lerpf(0.89, 0.95, p), "正在准备引擎音效与环境声…")
+	)
+	if not is_inside_tree():
+		return
+
+	LoadingOverlay.set_progress(0.96, "正在摆放发车格与小地图…")
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+
+	_finish_idx = _huandao.get_finish_sample_index()
+	_start_s = _huandao.get_sample_distance(HuandaoTrackBuilder.START_SAMPLE_IDX)
+	_finish_s = _huandao.get_sample_distance(_finish_idx)
+	_race_length_m = maxf(_finish_s - _start_s, 1.0)
+
+	var start_xf := _huandao.get_start_transform()
+	_minimap.load_xiamen_overview(_world.overview)
+	_minimap.main_track_polyline = _huandao.route_polyline_2d
+	_minimap.home_pos = Vector2(start_xf.origin.x, start_xf.origin.z)
+	_minimap.radar_radius = 650.0
 
 	_camera = ChaseCamera.new()
 	add_child(_camera)
+	_camera.far = 900.0
 
 	_pause_overlay = PauseOverlay.new()
 	_pause_overlay.restart_label = "重新开始本场赛事"
@@ -65,13 +144,22 @@ func _ready() -> void:
 	_wrong_way_label.visible = false
 
 	_spawn_racers()
+	AudioManager.play_music_mode("drive")
+	if _player_car != null:
+		AudioManager.attach_player_car(_player_car, GameState.selected_car_id)
 	_style_nitro_bar()
 	_refresh_status_label()
 	_update_hud(0.0)
+	_countdown_timer = COUNTDOWN_SECONDS
+	_scene_ready = true
+
+	await get_tree().process_frame
+	if is_inside_tree():
+		LoadingOverlay.finish_and_hide(0.10)
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _race_finished:
+	if not _scene_ready or _race_finished:
 		return
 	if event.is_action_pressed("game_pause"):
 		_pause_overlay.toggle()
@@ -89,16 +177,26 @@ func _refresh_status_label() -> void:
 	var auto_txt := "开" if (_player_car != null and _player_car.auto_accelerate) else "关"
 	_cam_label.text = "视角: %s (C) · 自动油门: %s (T)" % [_camera.get_view_name(), auto_txt]
 	if _player_car != null and _player_car.auto_accelerate:
-		_hint_label.text = "A/D 转向 · S 刹车/倒车 · Space 手刹甩尾 · Shift 氮气 · T 自动油门 · C 视角"
+		_hint_label.text = "A/D 转向 · S 刹车/倒车 · Space 手刹甩尾 · Shift 氮气 · R 复位赛道 · C 视角"
 	else:
-		_hint_label.text = "W/S 油门刹车 · A/D 转向 · Space 手刹甩尾 · Shift 氮气 · T 自动油门 · C 视角"
+		_hint_label.text = "W/S 油门刹车 · A/D 转向 · Space 手刹甩尾 · Shift 氮气 · R 复位赛道 · C 视角"
 
 
 func _process(delta: float) -> void:
+	if not _scene_ready:
+		return
+	if _player_car != null:
+		_world.update_streaming(_player_car.global_position)
+		if _player_car.global_position.y < -14.0:
+			_reset_player_to_track()
+
 	if not _race_started:
 		_countdown_timer -= delta
 		if _countdown_timer > 0.0:
 			var digit := int(ceil(_countdown_timer))
+			if digit != _last_countdown_digit:
+				_last_countdown_digit = digit
+				AudioManager.play_countdown_tick(false)
 			_center_banner.visible = true
 			_center_banner.text = str(digit)
 			(
@@ -110,6 +208,7 @@ func _process(delta: float) -> void:
 			)
 		else:
 			_race_started = true
+			AudioManager.play_countdown_tick(true)
 			_center_banner.text = "GO!"
 			_center_banner.add_theme_color_override("font_color", Color(0.32, 0.96, 0.62, 1.0))
 			for r in _racers:
@@ -123,8 +222,11 @@ func _process(delta: float) -> void:
 	_update_hud(delta)
 
 
-func _physics_process(_delta: float) -> void:
-	var n := _track.samples.size()
+func _physics_process(delta: float) -> void:
+	if not _scene_ready:
+		return
+	_physics_delta = delta
+	var n := _huandao.samples.size()
 	if n == 0:
 		return
 
@@ -137,89 +239,107 @@ func _physics_process(_delta: float) -> void:
 	for r in _racers:
 		var car: ArcadeCar = r["car"] as ArcadeCar
 		var prev_wp := int(r["wp"])
-		var cur_wp := _track.get_closest_sample_index(car.global_position, prev_wp, 28)
+		var cur_wp := _huandao.get_closest_sample_index(car.global_position, prev_wp, 36)
 		r["wp"] = cur_wp
 
-		# Sequential sector tracking prevents false/reverse lap counting.
-		var sector := int((float(cur_wp) / float(n)) * 4.0)
-		var max_sector := int(r["max_sector"])
-		if sector == max_sector + 1:
-			r["max_sector"] = sector
-		if prev_wp > int(n * 0.75) and cur_wp < int(n * 0.25) and max_sector >= 2:
-			var lap := int(r["lap"])
-			if bool(r["is_player"]) and _race_started and not _race_finished:
-				var lap_time := _race_elapsed - _player_lap_start
-				_best_lap_time = minf(_best_lap_time, lap_time)
-				_player_lap_start = _race_elapsed
-			lap += 1
-			r["lap"] = lap
-			r["max_sector"] = 0
-			if bool(r["is_player"]) and lap > TOTAL_LAPS and not _race_finished:
-				_finish_race()
+		if not bool(r["is_player"]):
+			if car.global_position.y < -14.0:
+				car.reset_to_transform(_huandao.get_sample_transform(cur_wp))
+				r["stuck_t"] = 0.0
+			elif _race_started and not bool(r["finished"]):
+				var t_fwd := _huandao.get_sample_fwd(cur_wp)
+				var bad := car.current_speed_mps < 4.0 or car.get_forward_dir().dot(t_fwd) < -0.45
+				r["stuck_t"] = (float(r.get("stuck_t", 0.0)) + _physics_delta) if bad else 0.0
+				if float(r["stuck_t"]) > 2.5:
+					car.reset_to_transform(_huandao.get_sample_transform(cur_wp))
+					r["stuck_t"] = 0.0
 
-		var lap_val := int(r["lap"])
-		# Cars starting slightly behind s=0 on lap 1 get negative local distance until crossing s=0.
-		var local_dist := float(cur_wp)
-		if lap_val == 1 and int(r["max_sector"]) == 0 and cur_wp > int(n * 0.75):
-			local_dist = float(cur_wp - n)
-		r["score"] = float(lap_val - 1) * float(n) + local_dist
+		if not bool(r["finished"]):
+			var s_m := _huandao.get_sample_distance(cur_wp)
+			r["s_m"] = s_m
+			r["score"] = s_m
+			if _race_started and cur_wp >= _finish_idx:
+				r["finished"] = true
+				_finish_counter += 1
+				r["finish_order"] = _finish_counter
+				r["score"] = _finish_s + 10000.0 - float(_finish_counter) * 100.0
+				if bool(r["is_player"]) and not _race_finished:
+					_finish_race()
 
 		if not bool(r["is_player"]) and _race_started:
-			_drive_ai(r, player_progress)
+			if bool(r["finished"]):
+				car.set_controls(0.0, 0.55, 0.0, false, false)
+			else:
+				_drive_ai(r, player_progress)
 
 
 func _drive_ai(r: Dictionary, player_progress: float) -> void:
 	var car: ArcadeCar = r["car"] as ArcadeCar
+	var n := _huandao.samples.size()
 	var wp := int(r["wp"])
-	var look_idx := wp + 6
-	var target_s := _track.get_sample(look_idx)
+	var look_steps := clampi(int(car.current_speed_mps * 0.34), 6, 18)
+	var look_idx := mini(wp + look_steps, n - 1)
 	var lane := float(r["lane"])
-	var target_pos: Vector3 = (target_s["pos"] as Vector3) + (target_s["right"] as Vector3) * lane
+	var target_pos := _huandao.get_sample_pos(look_idx) + _huandao.get_sample_right(look_idx) * lane
 	var to_target := target_pos - car.global_position
 	to_target.y = 0.0
 	if to_target.length_squared() < 1.0:
-		car.set_controls(0.8, 0.0, 0.0, false, false)
+		car.set_controls(0.82, 0.0, 0.0, false, false)
 		return
 	var dir := to_target.normalized()
 	var fwd := car.get_forward_dir()
 	var cross_y := fwd.cross(dir).y
 	var dot_val := fwd.dot(dir)
-	var steer := clampf(cross_y * 3.0, -1.0, 1.0)
+	var slip_deg := car.get_slip_angle_deg()
+	var yaw_rate := car.get_yaw_rate()
+
+	# Stability-aware AI steering (counter-steers + yaw damping; never blindly yanks handbrake!)
+	var steer := cross_y * 2.1 - deg_to_rad(slip_deg) * 1.15 - yaw_rate * 0.16
 	if dot_val < 0.0:
 		steer = 1.0 if cross_y >= 0.0 else -1.0
+	steer = clampf(steer, -1.0, 1.0)
 
 	var base_skill := float(r["skill"])
-	var gap := player_progress - float(r["score"])
-	var rubber := clampf(gap * 0.008, -0.10, 0.14)
-	var throttle := clampf(base_skill + rubber, 0.65, 1.0)
-	if absf(steer) > 0.55:
-		throttle *= 0.72
-	var use_nitro := absf(steer) < 0.14 and gap > 6.0 and car.nitro_amount > 0.45
-	car.set_controls(throttle, 0.0, steer, absf(steer) > 0.85, use_nitro)
+	var gap_m := player_progress - float(r["score"])
+	var rubber := clampf(gap_m * 0.0007, -0.10, 0.14)
+	var throttle := clampf(base_skill + rubber, 0.68, 1.0)
+	var brake := 0.0
+	if absf(steer) > 0.42:
+		throttle *= 0.62
+	if absf(slip_deg) > 10.0:
+		throttle *= 0.45
+	if absf(cross_y) > 0.30 and car.displayed_kmh > 140.0:
+		throttle = 0.0
+		brake = 0.45
+	if absf(cross_y) > 0.60 and car.displayed_kmh > 95.0:
+		throttle = 0.0
+		brake = 0.70
+	var use_nitro := absf(steer) < 0.14 and absf(slip_deg) < 8.0 and gap_m > 25.0 and car.nitro_amount > 0.30
+	car.set_controls(throttle, brake, steer, false, use_nitro)
 
 
 func _spawn_racers() -> void:
 	var player_id := GameState.selected_car_id
 	var ai_ids := GameState.get_ai_car_ids(player_id, NUM_AI)
 	var slots: Array[Dictionary] = [
-		{"back": 8.0, "lane": -3.6},
-		{"back": 13.5, "lane": 3.6},
-		{"back": 19.0, "lane": -3.6},
-		{"back": 24.5, "lane": 3.6},
+		{"back": 8.0, "lane": -3.8},
+		{"back": 14.0, "lane": 3.8},
+		{"back": 20.0, "lane": -3.8},
+		{"back": 26.0, "lane": 3.8},
 	]
 	var all_ids: Array[String] = []
 	for id in ai_ids:
 		all_ids.append(id)
 	all_ids.append(player_id)
 
-	var skills: Array[float] = [0.90, 0.86, 0.82]
-	var lanes: Array[float] = [-3.4, 0.0, 3.4]
+	var skills: Array[float] = [0.91, 0.87, 0.84]
+	var lanes: Array[float] = [-3.8, 3.8, -1.2]
 
 	for i in range(all_ids.size()):
 		var cid := all_ids[i]
 		var is_p := i == all_ids.size() - 1
 		var slot: Dictionary = slots[mini(i, slots.size() - 1)]
-		var xf := _track.get_spawn_transform(float(slot["back"]), float(slot["lane"]))
+		var xf := _huandao.get_race_spawn_transform(float(slot["back"]), float(slot["lane"]))
 
 		var car := ArcadeCar.new()
 		car.name = "PlayerCar" if is_p else ("AICar_%d" % i)
@@ -229,7 +349,8 @@ func _spawn_racers() -> void:
 		car.controls_locked = true
 		car.reset_to_transform(xf)
 
-		var wp := _track.get_closest_sample_index(xf.origin)
+		var wp := _huandao.get_closest_sample_index(xf.origin, HuandaoTrackBuilder.START_SAMPLE_IDX, 24)
+		var s_m := _huandao.get_sample_distance(wp)
 		(
 			_racers
 			. append(
@@ -237,9 +358,10 @@ func _spawn_racers() -> void:
 					"car": car,
 					"is_player": is_p,
 					"wp": wp,
-					"lap": 1,
-					"max_sector": 0,
-					"score": -float(i),
+					"s_m": s_m,
+					"score": s_m - float(i) * 0.01,
+					"finished": false,
+					"finish_order": 0,
 					"skill": skills[i % skills.size()],
 					"lane": lanes[i % lanes.size()],
 				}
@@ -249,6 +371,7 @@ func _spawn_racers() -> void:
 			_player_car = car
 			# NFS:MW (2005) default: manual throttle (press T anytime for auto-accelerate).
 			_player_car.auto_accelerate = false
+			_world.update_streaming(xf.origin)
 			_camera.set_target(car)
 			var meta := GameState.get_car_by_id(cid)
 			_car_label.text = str(meta.get("name", cid))
@@ -257,12 +380,15 @@ func _spawn_racers() -> void:
 func _reset_player_to_track() -> void:
 	if _player_car == null:
 		return
-	var wp := _track.get_closest_sample_index(_player_car.global_position)
-	var s := _track.get_sample(wp)
-	var pos: Vector3 = s["pos"]
-	pos.y = 0.25
-	var basis := Basis.looking_at(s["fwd"] as Vector3, Vector3.UP)
-	_player_car.reset_to_transform(Transform3D(basis, pos))
+	var hint := HuandaoTrackBuilder.START_SAMPLE_IDX
+	for r in _racers:
+		if bool(r["is_player"]):
+			hint = int(r["wp"])
+			break
+	var wp := _huandao.get_closest_sample_index(_player_car.global_position, hint, 40)
+	var xf := _huandao.get_sample_transform(wp)
+	_player_car.reset_to_transform(xf)
+	_world.update_streaming(xf.origin)
 	_camera.snap_immediately()
 
 
@@ -282,11 +408,14 @@ func _compute_player_rank() -> int:
 func _finish_race() -> void:
 	_race_finished = true
 	var rank := _compute_player_rank()
+	AudioManager.play_finish(rank == 1)
 	_player_car.controls_locked = true
 	_finish_panel.visible = true
 	_finish_rank_label.text = "第 %d 名 / %d" % [rank, _racers.size()]
-	var best_txt := _format_time(_best_lap_time) if _best_lap_time < INF else "--:--.-"
-	_finish_time_label.text = "总用时 %s  ·  最快单圈 %s" % [_format_time(_race_elapsed), best_txt]
+	_finish_time_label.text = (
+		"总用时 %s  ·  厦门环岛冲刺 %.2f km"
+		% [_format_time(_race_elapsed), _race_length_m / 1000.0]
+	)
 
 
 func _update_hud(_delta: float) -> void:
@@ -294,15 +423,21 @@ func _update_hud(_delta: float) -> void:
 		return
 	var rank := _compute_player_rank()
 	_rank_label.text = "%d / %d" % [rank, _racers.size()]
-	var p_lap := 1
-	var p_wp := 0
+
+	var p_wp := HuandaoTrackBuilder.START_SAMPLE_IDX
+	var p_s := _start_s
 	for r in _racers:
 		if bool(r["is_player"]):
-			p_lap = mini(int(r["lap"]), TOTAL_LAPS)
 			p_wp = int(r["wp"])
+			p_s = float(r["s_m"])
 			break
-	_lap_label.text = "第 %d / %d 圈" % [p_lap, TOTAL_LAPS]
-	_time_label.text = _format_time(_race_elapsed)
+
+	var driven_m := clampf(p_s - _start_s, 0.0, _race_length_m)
+	var pct := clampf((driven_m / _race_length_m) * 100.0, 0.0, 100.0)
+	var sec_label := str((_huandao.samples[clampi(p_wp, 0, _huandao.samples.size() - 1)] as Dictionary).get("label", "环岛干道"))
+	_lap_label.text = "进度 %.0f%% · %.2f / %.2f km" % [pct, driven_m / 1000.0, _race_length_m / 1000.0]
+	_time_label.text = "%s · %s" % [_format_time(_race_elapsed), sec_label]
+
 	_gear_label.text = _player_car.get_gear_label()
 	_speed_label.text = "%d" % int(round(_player_car.displayed_kmh))
 	_rpm_bar.value = _player_car.rpm_ratio * 100.0
@@ -310,7 +445,7 @@ func _update_hud(_delta: float) -> void:
 	_nitro_bar.value = _player_car.nitro_amount * 100.0
 
 	# Wrong way indicator
-	var track_fwd: Vector3 = _track.get_sample(p_wp)["fwd"]
+	var track_fwd := _huandao.get_sample_fwd(p_wp)
 	var going_wrong := (
 		_player_car.get_forward_dir().dot(track_fwd) < -0.35 and _player_car.current_speed_mps > 3.0
 	)
@@ -323,7 +458,7 @@ func _update_hud(_delta: float) -> void:
 		var m := {
 			"pos": Vector2(c.global_position.x, c.global_position.z),
 			"color": Color(0.98, 0.50, 0.14, 1.0) if is_p else Color(0.42, 0.80, 1.0, 0.95),
-			"size": 5.2 if is_p else 4.0,
+			"size": 5.5 if is_p else 4.2,
 		}
 		if is_p:
 			m["heading"] = c.rotation.y
@@ -367,38 +502,39 @@ func _update_rpm_color(ratio: float) -> void:
 
 func _setup_environment() -> void:
 	var env := Environment.new()
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.11, 0.22, 0.44, 1.0)
-	sky_mat.sky_horizon_color = Color(0.84, 0.54, 0.36, 1.0)
-	sky_mat.ground_bottom_color = Color(0.10, 0.12, 0.16, 1.0)
-	sky_mat.ground_horizon_color = Color(0.42, 0.34, 0.32, 1.0)
-	sky_mat.sun_angle_max = 14.0
+	var sky_shader := load("res://shaders/xiamen_sky.gdshader") as Shader
+	var sky_mat := ShaderMaterial.new()
+	sky_mat.shader = sky_shader
+	var sky_tex := load("res://assets/textures/env/sky_coastal_chn.png") as Texture2D
+	if sky_tex != null:
+		sky_mat.set_shader_parameter("sky_atlas", sky_tex)
+	sky_mat.set_shader_parameter("sun_dir", Vector3(0.55, 0.42, -0.72))
+
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
 
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.85
+	env.ambient_light_energy = 0.95
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.08
-	env.glow_enabled = true
-	env.glow_intensity = 0.22
-	env.glow_bloom = 0.04
+	env.tonemap_exposure = 1.04
+	env.glow_enabled = false
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.55, 0.45, 0.46, 1.0)
-	env.fog_density = 0.0022
+	env.fog_light_color = Color(0.74, 0.87, 0.96, 1.0)
+	env.fog_density = 0.00058
+	env.fog_sky_affect = 0.18
 
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
 
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-28.0, 132.0, 0.0)
-	sun.light_color = Color(1.0, 0.86, 0.68, 1.0)
-	sun.light_energy = 1.18
+	sun.rotation_degrees = Vector3(-42.0, -38.0, 0.0)
+	sun.light_color = Color(1.0, 0.96, 0.88, 1.0)
+	sun.light_energy = 1.38
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.directional_shadow_max_distance = 160.0
+	sun.directional_shadow_max_distance = 150.0
 	add_child(sun)

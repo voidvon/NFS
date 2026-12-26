@@ -96,11 +96,11 @@ func handle_input(event: InputEvent) -> void:
 			_apply_camera_transform()
 	elif event is InputEventMouseMotion and _dragging:
 		var mm := event as InputEventMouseMotion
-		_yaw_deg += mm.relative.x * ORBIT_SENSITIVITY
+		_yaw_deg -= mm.relative.x * ORBIT_SENSITIVITY
 		_pitch_deg = clampf(
 			_pitch_deg + mm.relative.y * ORBIT_SENSITIVITY, MIN_PITCH_DEG, MAX_PITCH_DEG
 		)
-		_yaw_vel = clampf(mm.velocity.x * ORBIT_SENSITIVITY * 0.4, -260.0, 260.0)
+		_yaw_vel = clampf(-mm.velocity.x * ORBIT_SENSITIVITY * 0.4, -260.0, 260.0)
 		_pitch_vel = clampf(mm.velocity.y * ORBIT_SENSITIVITY * 0.35, -160.0, 160.0)
 		_apply_camera_transform()
 	elif event is InputEventPanGesture:
@@ -243,6 +243,7 @@ func _build_hangar_geometry() -> void:
 	floor_mat.uv1_scale = Vector3(24.0, 24.0, 1.0)
 	floor_mat.roughness = 0.34
 	floor_mat.metallic = 0.28
+	floor_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	var floor_mi := MeshInstance3D.new()
 	floor_mi.mesh = floor_mesh
 	floor_mi.material_override = floor_mat

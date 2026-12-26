@@ -109,6 +109,7 @@ var selected_car_id: String = DEFAULT_CAR_ID
 var _cars: Array[Dictionary] = []
 var _handling_data: Dictionary = {}
 var _scene_cache: Dictionary = {}
+var _transition_in_progress: bool = false
 
 
 func _ready() -> void:
@@ -332,21 +333,203 @@ func _get_packed_scene(path: String) -> PackedScene:
 	return packed
 
 
+func is_car_cached(car_id: String) -> bool:
+	var car := get_car_by_id(car_id)
+	var path := str(car.get("path", ""))
+	return not path.is_empty() and _scene_cache.has(path)
+
+
+func get_car_path(car_id: String) -> String:
+	var car := get_car_by_id(car_id)
+	return str(car.get("path", ""))
+
+
+## Asynchronously loads a car's GLB PackedScene via ResourceLoader threaded API
+## and caches it in _scene_cache so subsequent instantiate_car_visual() calls are instant.
+func preload_car_async(
+	car_id: String,
+	on_progress: Callable = Callable(),
+	should_abort: Callable = Callable()
+) -> bool:
+	var path := get_car_path(car_id)
+	if path.is_empty():
+		return false
+	if _scene_cache.has(path):
+		if on_progress.is_valid():
+			on_progress.call(1.0)
+		return true
+
+	var use_sub_threads := not OS.has_feature("web")
+	var progress_arr: Array = []
+	var status := ResourceLoader.load_threaded_get_status(path, progress_arr)
+	if status == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
+		var err := ResourceLoader.load_threaded_request(path, "PackedScene", use_sub_threads)
+		if err != OK:
+			push_warning("GameState: threaded request failed (%d) for %s, falling back to load()" % [err, path])
+			var sync_packed := load(path) as PackedScene
+			if sync_packed != null:
+				_scene_cache[path] = sync_packed
+				if on_progress.is_valid():
+					on_progress.call(1.0)
+				return true
+			return false
+
+	while true:
+		if should_abort.is_valid() and bool(should_abort.call()):
+			return false
+		if _scene_cache.has(path):
+			if on_progress.is_valid():
+				on_progress.call(1.0)
+			return true
+		progress_arr.clear()
+		status = ResourceLoader.load_threaded_get_status(path, progress_arr)
+		if status == ResourceLoader.THREAD_LOAD_LOADED:
+			var loaded_res := ResourceLoader.load_threaded_get(path) as PackedScene
+			if loaded_res != null:
+				_scene_cache[path] = loaded_res
+				if on_progress.is_valid():
+					on_progress.call(1.0)
+				return true
+			return false
+		elif status == ResourceLoader.THREAD_LOAD_FAILED or status == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
+			push_warning("GameState: threaded load failed (%d) for %s, falling back to load()" % [status, path])
+			var fallback := load(path) as PackedScene
+			if fallback != null:
+				_scene_cache[path] = fallback
+				if on_progress.is_valid():
+					on_progress.call(1.0)
+				return true
+			return false
+		else:
+			if on_progress.is_valid():
+				var pct := float(progress_arr[0]) if not progress_arr.is_empty() else 0.0
+				on_progress.call(clampf(pct, 0.0, 0.99))
+		await get_tree().process_frame
+	return false
+
+
+func preload_cars_async(
+	car_ids: Array[String],
+	on_progress: Callable = Callable()
+) -> void:
+	var total := maxi(car_ids.size(), 1)
+	for i in range(car_ids.size()):
+		var cid := car_ids[i]
+		var meta := get_car_by_id(cid)
+		var short_name := str(meta.get("short_name", cid))
+		var base := float(i) / float(total)
+		var span := 1.0 / float(total)
+		if on_progress.is_valid():
+			on_progress.call(base, i, total, short_name)
+		await preload_car_async(
+			cid,
+			func(p: float) -> void:
+				if on_progress.is_valid():
+					on_progress.call(base + p * span, i, total, short_name)
+		)
+	if on_progress.is_valid():
+		on_progress.call(1.0, car_ids.size(), car_ids.size(), "")
+
+
 func go_home() -> void:
-	get_tree().paused = false
-	get_tree().change_scene_to_file(SCENE_HOME)
+	_navigate_async(
+		SCENE_HOME,
+		"返回大厅",
+		"提示：在大厅可拖拽旋转查看车辆 · 按 G 进入车库",
+		false
+	)
 
 
 func go_garage() -> void:
-	get_tree().paused = false
-	get_tree().change_scene_to_file(SCENE_GARAGE)
+	_navigate_async(
+		SCENE_GARAGE,
+		"进入车库",
+		"提示：点击下方卡片或按左右方向键切换车辆，3D 模型按需异步加载",
+		false
+	)
 
 
 func go_race() -> void:
-	get_tree().paused = false
-	get_tree().change_scene_to_file(SCENE_RACE)
+	_navigate_async(
+		SCENE_RACE,
+		"厦门环岛冲刺赛",
+		"提示：仅漂移可充氮气 · 按 Shift 释放氮气 · 按 R 复位赛道",
+		true
+	)
 
 
 func go_free_roam() -> void:
+	_navigate_async(
+		SCENE_FREE_ROAM,
+		"厦门岛自由模式",
+		"提示：按 M 打开全岛地图并分段传送 · 按 T 开关自动油门",
+		true
+	)
+
+
+func _navigate_async(
+	scene_path: String,
+	title: String,
+	tip: String,
+	keep_overlay_open: bool
+) -> void:
+	if _transition_in_progress:
+		return
+	_transition_in_progress = true
 	get_tree().paused = false
-	get_tree().change_scene_to_file(SCENE_FREE_ROAM)
+
+	LoadingOverlay.show_loading(title, "正在异步加载场景资源…", 0.06, tip)
+	# Paint the loading UI first before starting scene loading work.
+	await get_tree().process_frame
+
+	var target_max := 0.38 if keep_overlay_open else 0.90
+	var packed := await _load_scene_threaded(scene_path, 0.08, target_max)
+	if packed == null:
+		push_error("GameState: failed to load scene %s" % scene_path)
+		LoadingOverlay.hide_immediately()
+		_transition_in_progress = false
+		return
+
+	if keep_overlay_open:
+		LoadingOverlay.set_progress(0.40, "场景就绪，正在初始化赛道与资源…")
+	else:
+		LoadingOverlay.set_progress(0.95, "正在进入画面…")
+	await get_tree().process_frame
+
+	var err := get_tree().change_scene_to_packed(packed)
+	if err != OK:
+		push_error("GameState: change_scene_to_packed failed (%d) for %s" % [err, scene_path])
+		LoadingOverlay.hide_immediately()
+		_transition_in_progress = false
+		return
+
+	await get_tree().process_frame
+	_transition_in_progress = false
+	if not keep_overlay_open:
+		LoadingOverlay.finish_and_hide(0.08)
+
+
+func _load_scene_threaded(path: String, p_start: float, p_end: float) -> PackedScene:
+	var use_sub_threads := not OS.has_feature("web")
+	var progress_arr: Array = []
+	var status := ResourceLoader.load_threaded_get_status(path, progress_arr)
+	if status == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
+		var err := ResourceLoader.load_threaded_request(path, "PackedScene", use_sub_threads)
+		if err != OK:
+			push_warning("GameState: scene threaded request failed (%d) for %s, falling back" % [err, path])
+			return load(path) as PackedScene
+
+	while true:
+		progress_arr.clear()
+		status = ResourceLoader.load_threaded_get_status(path, progress_arr)
+		if status == ResourceLoader.THREAD_LOAD_LOADED:
+			LoadingOverlay.set_progress(p_end, "场景资源加载完成")
+			return ResourceLoader.load_threaded_get(path) as PackedScene
+		elif status == ResourceLoader.THREAD_LOAD_FAILED or status == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
+			push_warning("GameState: scene threaded load failed (%d) for %s, falling back" % [status, path])
+			return load(path) as PackedScene
+		else:
+			var raw := float(progress_arr[0]) if not progress_arr.is_empty() else 0.0
+			LoadingOverlay.set_progress(lerpf(p_start, p_end, clampf(raw, 0.0, 1.0)), "正在异步加载场景资源…")
+		await get_tree().process_frame
+	return null

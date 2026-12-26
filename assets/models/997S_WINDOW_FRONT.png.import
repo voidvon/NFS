@@ -4,8 +4,9 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://b111mq8iykb84"
 path.s3tc="res://.godot/imported/997S_WINDOW_FRONT.png-59a3310e08073efc9a560d9442bab115.s3tc.ctex"
+path.etc2="res://.godot/imported/997S_WINDOW_FRONT.png-59a3310e08073efc9a560d9442bab115.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 generator_parameters={
@@ -15,7 +16,7 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/997S_WINDOW_FRONT.png"
-dest_files=["res://.godot/imported/997S_WINDOW_FRONT.png-59a3310e08073efc9a560d9442bab115.s3tc.ctex"]
+dest_files=["res://.godot/imported/997S_WINDOW_FRONT.png-59a3310e08073efc9a560d9442bab115.s3tc.ctex", "res://.godot/imported/997S_WINDOW_FRONT.png-59a3310e08073efc9a560d9442bab115.etc2.ctex"]
 
 [params]
 

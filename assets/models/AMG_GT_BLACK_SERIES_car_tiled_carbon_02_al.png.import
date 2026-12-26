@@ -4,8 +4,9 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://b8uwf3fwyj5mc"
 path.s3tc="res://.godot/imported/AMG_GT_BLACK_SERIES_car_tiled_carbon_02_al.png-44a2c5de8505bbee10da8effa7a44138.s3tc.ctex"
+path.etc2="res://.godot/imported/AMG_GT_BLACK_SERIES_car_tiled_carbon_02_al.png-44a2c5de8505bbee10da8effa7a44138.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 generator_parameters={
@@ -15,7 +16,7 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/AMG_GT_BLACK_SERIES_car_tiled_carbon_02_al.png"
-dest_files=["res://.godot/imported/AMG_GT_BLACK_SERIES_car_tiled_carbon_02_al.png-44a2c5de8505bbee10da8effa7a44138.s3tc.ctex"]
+dest_files=["res://.godot/imported/AMG_GT_BLACK_SERIES_car_tiled_carbon_02_al.png-44a2c5de8505bbee10da8effa7a44138.s3tc.ctex", "res://.godot/imported/AMG_GT_BLACK_SERIES_car_tiled_carbon_02_al.png-44a2c5de8505bbee10da8effa7a44138.etc2.ctex"]
 
 [params]
 

@@ -44,8 +44,8 @@ script = ExtResource("1_race")
 [node name="TopLeftPanel" type="PanelContainer" parent="HUD"]
 offset_left = 24.0
 offset_top = 20.0
-offset_right = 230.0
-offset_bottom = 132.0
+offset_right = 310.0
+offset_bottom = 136.0
 theme = ExtResource("3_theme")
 theme_override_styles/panel = SubResource("StyleBoxFlat_hud")
 
@@ -62,7 +62,7 @@ text = "4 / 4"
 [node name="LapLabel" type="Label" parent="HUD/TopLeftPanel/VBox"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 15
-text = "第 1 / 2 圈"
+text = "进度 0% · 0.00 / 7.16 km"
 
 [node name="TimeLabel" type="Label" parent="HUD/TopLeftPanel/VBox"]
 layout_mode = 2
@@ -178,7 +178,7 @@ show_percentage = false
 [node name="NitroBar" type="ProgressBar" parent="HUD/BottomRightPanel/VBox"]
 custom_minimum_size = Vector2(0, 12)
 layout_mode = 2
-value = 75.0
+value = 0.0
 show_percentage = false
 
 [node name="CamLabel" type="Label" parent="HUD/BottomRightPanel/VBox"]

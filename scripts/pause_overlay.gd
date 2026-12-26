@@ -29,12 +29,14 @@ func open() -> void:
 	_is_open = true
 	_root.visible = true
 	get_tree().paused = true
+	AudioManager.play_ui_click()
 
 
 func close() -> void:
 	_is_open = false
 	_root.visible = false
 	get_tree().paused = false
+	AudioManager.play_ui_back()
 	resumed.emit()
 
 

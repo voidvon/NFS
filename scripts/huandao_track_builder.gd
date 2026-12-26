@@ -1,0 +1,906 @@
+class_name HuandaoTrackBuilder
+extends Node3D
+
+const TRACK_JSON_PATH: String = "res://resources/xiamen/huandao_main_track.json"
+const ENV_TEX_DIR: String = "res://assets/textures/env"
+const SEA_Y: float = -1.6
+const TRACK_Y_OFFSET: float = 0.18  # Keeps main corridor cleanly above all city road layers
+const START_SAMPLE_IDX: int = 114
+const FINISH_SAMPLE_IDX_OFFSET: int = 16
+const TUNNEL_CLEAR_HEIGHT: float = 7.4
+const TUNNEL_ARCH_SEGS: int = 8
+
+var track_data: Dictionary = {}
+var samples: Array = []
+var tunnels: Array = []
+var waypoints: Array = []
+var excluded_way_ids: Dictionary = {}  # int -> true
+var total_length_m: float = 0.0
+var road_half_width: float = 11.0
+var route_polyline_2d: PackedVector2Array = PackedVector2Array()
+
+var _mats: Dictionary = {}
+
+
+func build_track() -> void:
+	_load_data()
+	if samples.size() < 4:
+		push_warning("HuandaoTrackBuilder: insufficient samples")
+		return
+	_init_materials()
+	_build_road_curbs_and_colliders()
+	_build_bridge_piers()
+	_build_tunnels()
+	_build_streetlamps()
+	_build_start_and_finish_gantries()
+
+
+func get_waypoint_transform(wp_idx: int) -> Transform3D:
+	if samples.is_empty():
+		return Transform3D.IDENTITY
+	var s_idx := 12
+	if wp_idx >= 0 and wp_idx < waypoints.size():
+		s_idx = int((waypoints[wp_idx] as Dictionary).get("sample_idx", 12))
+	return get_sample_transform(s_idx)
+
+
+func get_start_transform() -> Transform3D:
+	return get_sample_transform(START_SAMPLE_IDX)
+
+
+func get_sample_transform(idx: int) -> Transform3D:
+	var c := clampi(idx, 0, samples.size() - 1)
+	var s: Dictionary = samples[c]
+	var pos := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET + 0.14, float(s["z"]))
+	var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
+	return Transform3D(Basis.looking_at(fwd, Vector3.UP), pos)
+
+
+func get_finish_sample_index() -> int:
+	if samples.is_empty():
+		return 0
+	return clampi(samples.size() - FINISH_SAMPLE_IDX_OFFSET, 0, samples.size() - 1)
+
+
+func get_sample_pos(idx: int) -> Vector3:
+	if samples.is_empty():
+		return Vector3.ZERO
+	var s: Dictionary = samples[clampi(idx, 0, samples.size() - 1)]
+	return Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET, float(s["z"]))
+
+
+func get_sample_fwd(idx: int) -> Vector3:
+	if samples.is_empty():
+		return Vector3.FORWARD
+	var s: Dictionary = samples[clampi(idx, 0, samples.size() - 1)]
+	return Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
+
+
+func get_sample_right(idx: int) -> Vector3:
+	if samples.is_empty():
+		return Vector3.RIGHT
+	var s: Dictionary = samples[clampi(idx, 0, samples.size() - 1)]
+	return Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
+
+
+func get_sample_distance(idx: int) -> float:
+	if samples.is_empty():
+		return 0.0
+	var s: Dictionary = samples[clampi(idx, 0, samples.size() - 1)]
+	return float(s.get("s", 0.0))
+
+
+func get_race_spawn_transform(back_offset_m: float, lateral_offset: float) -> Transform3D:
+	if samples.size() < 2:
+		return Transform3D.IDENTITY
+	var start_idx := clampi(START_SAMPLE_IDX, 1, samples.size() - 1)
+	var target_s := maxf(float(samples[start_idx]["s"]) - back_offset_m, 6.0)
+	var hi := start_idx
+	while hi > 1 and float(samples[hi - 1]["s"]) > target_s:
+		hi -= 1
+	var lo := hi - 1
+	var s0 := float(samples[lo]["s"])
+	var s1 := float(samples[hi]["s"])
+	var t := clampf((target_s - s0) / maxf(s1 - s0, 0.001), 0.0, 1.0)
+	var p0 := get_sample_pos(lo)
+	var p1 := get_sample_pos(hi)
+	var pos := p0.lerp(p1, t)
+	var fwd := get_sample_fwd(lo).lerp(get_sample_fwd(hi), t).normalized()
+	var right := get_sample_right(lo).lerp(get_sample_right(hi), t).normalized()
+	pos += right * lateral_offset + Vector3(0.0, 0.14, 0.0)
+	return Transform3D(Basis.looking_at(fwd, Vector3.UP), pos)
+
+
+func get_closest_sample_index(world_pos: Vector3, hint_idx: int = -1, window: int = 32) -> int:
+	var n := samples.size()
+	if n == 0:
+		return 0
+	var best_idx := 0
+	var best_d2 := INF
+	if hint_idx >= 0 and hint_idx < n:
+		var lo := maxi(0, hint_idx - 12)
+		var hi := mini(n - 1, hint_idx + window)
+		for i in range(lo, hi + 1):
+			var s: Dictionary = samples[i]
+			var dx := world_pos.x - float(s["x"])
+			var dz := world_pos.z - float(s["z"])
+			var d2 := dx * dx + dz * dz
+			if d2 < best_d2:
+				best_d2 = d2
+				best_idx = i
+		if best_d2 < 1600.0:
+			return best_idx
+	for i in range(0, n, 4):
+		var s: Dictionary = samples[i]
+		var dx := world_pos.x - float(s["x"])
+		var dz := world_pos.z - float(s["z"])
+		var d2 := dx * dx + dz * dz
+		if d2 < best_d2:
+			best_d2 = d2
+			best_idx = i
+	var rlo := maxi(0, best_idx - 5)
+	var rhi := mini(n - 1, best_idx + 5)
+	for i in range(rlo, rhi + 1):
+		var s: Dictionary = samples[i]
+		var dx := world_pos.x - float(s["x"])
+		var dz := world_pos.z - float(s["z"])
+		var d2 := dx * dx + dz * dz
+		if d2 < best_d2:
+			best_d2 = d2
+			best_idx = i
+	return best_idx
+
+
+func get_section_info(world_pos: Vector3) -> Dictionary:
+	if samples.is_empty():
+		return {}
+	# Fast stride search then refine locally
+	var n := samples.size()
+	var best_i := 0
+	var best_d2 := INF
+	for i in range(0, n, 4):
+		var s: Dictionary = samples[i]
+		var dx := world_pos.x - float(s["x"])
+		var dz := world_pos.z - float(s["z"])
+		var d2 := dx * dx + dz * dz
+		if d2 < best_d2:
+			best_d2 = d2
+			best_i = i
+	var lo := maxi(0, best_i - 5)
+	var hi := mini(n - 1, best_i + 5)
+	for i in range(lo, hi + 1):
+		var s: Dictionary = samples[i]
+		var dx := world_pos.x - float(s["x"])
+		var dz := world_pos.z - float(s["z"])
+		var d2 := dx * dx + dz * dz
+		if d2 < best_d2:
+			best_d2 = d2
+			best_i = i
+	var bs: Dictionary = samples[best_i]
+	return {
+		"on_track": best_d2 <= (road_half_width + 7.5) * (road_half_width + 7.5),
+		"dist_m": sqrt(best_d2),
+		"label": str(bs.get("label", "环岛干道")),
+		"kind": str(bs.get("kind", "open")),
+		"s_m": float(bs.get("s", 0.0)),
+		"progress_pct": (float(bs.get("s", 0.0)) / maxf(total_length_m, 1.0)) * 100.0,
+	}
+
+
+func _load_data() -> void:
+	if not FileAccess.file_exists(TRACK_JSON_PATH):
+		push_warning("Missing track data: %s" % TRACK_JSON_PATH)
+		return
+	var parsed = JSON.parse_string(FileAccess.get_file_as_string(TRACK_JSON_PATH))
+	if not (parsed is Dictionary):
+		return
+	track_data = parsed
+	samples = track_data.get("samples", [])
+	tunnels = track_data.get("tunnels", [])
+	waypoints = track_data.get("waypoints", [])
+	total_length_m = float(track_data.get("total_length_m", 0.0))
+	road_half_width = float(track_data.get("width_m", 22.0)) * 0.5
+	for wid in track_data.get("excluded_way_ids", []):
+		excluded_way_ids[int(wid)] = true
+
+	route_polyline_2d.clear()
+	for i in range(0, samples.size(), 2):
+		var s: Dictionary = samples[i]
+		route_polyline_2d.append(Vector2(float(s["x"]), float(s["z"])))
+	if not samples.is_empty():
+		var last: Dictionary = samples[samples.size() - 1]
+		route_polyline_2d.append(Vector2(float(last["x"]), float(last["z"])))
+
+
+func _load_tex(fname: String) -> Texture2D:
+	var p := "%s/%s" % [ENV_TEX_DIR, fname]
+	return load(p) as Texture2D if ResourceLoader.exists(p) else null
+
+
+func _make_mat(
+	tex_name: String,
+	tint: Color,
+	rough: float,
+	metal: float = 0.05,
+	cull_disabled: bool = false,
+	uv_scale: Vector3 = Vector3.ONE,
+	triplanar: bool = false
+) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = tint
+	if not tex_name.is_empty():
+		m.albedo_texture = _load_tex(tex_name)
+	m.roughness = rough
+	m.metallic = metal
+	m.uv1_scale = uv_scale
+	m.uv1_triplanar = triplanar
+	m.uv1_world_triplanar = triplanar
+	if cull_disabled:
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	return m
+
+
+func _init_materials() -> void:
+	_mats["asphalt"] = _make_mat("road_asphalt_express.png", Color(0.95, 0.96, 0.98), 0.88, 0.02)
+	(_mats["asphalt"] as StandardMaterial3D).metallic_specular = 0.28
+	_mats["curb"] = _make_mat("sidewalk_a.png", Color(0.92, 0.93, 0.95), 0.88, 0.03)
+	_mats["concrete"] = _make_mat("bridge_concrete.png", Color(0.94, 0.95, 0.94), 0.86, 0.04, false, Vector3(0.08, 0.08, 0.08), true)
+	_mats["tunnel_inner"] = _make_mat("concrete_panel.png", Color(0.28, 0.30, 0.35), 0.90, 0.04, true, Vector3(0.08, 0.08, 0.08), true)
+	_mats["tunnel_portal"] = _make_mat("concrete_panel.png", Color(0.86, 0.88, 0.89), 0.82, 0.05, false, Vector3(0.06, 0.06, 0.06), true)
+	_mats["guardrail"] = _make_mat("fence_concrete.png", Color(0.95, 0.96, 0.98), 0.65, 0.18, true)
+
+	var light_mat := StandardMaterial3D.new()
+	light_mat.albedo_color = Color(1.0, 0.94, 0.78, 1.0)
+	light_mat.emission_enabled = true
+	light_mat.emission = Color(1.0, 0.88, 0.62, 1.0)
+	light_mat.emission_energy_multiplier = 3.2
+	_mats["tunnel_led"] = light_mat
+
+	var steel_mat := StandardMaterial3D.new()
+	steel_mat.albedo_color = Color(0.84, 0.88, 0.94, 1.0)
+	steel_mat.roughness = 0.34
+	steel_mat.metallic = 0.65
+	_mats["steel"] = steel_mat
+
+	var sign_green := StandardMaterial3D.new()
+	sign_green.albedo_color = Color(0.06, 0.42, 0.28, 1.0)
+	sign_green.roughness = 0.42
+	sign_green.metallic = 0.18
+	_mats["sign_green"] = sign_green
+
+	var start_mat := StandardMaterial3D.new()
+	start_mat.albedo_color = Color(0.06, 0.44, 0.72, 1.0)
+	start_mat.roughness = 0.38
+	start_mat.metallic = 0.15
+	_mats["start_banner"] = start_mat
+
+	var finish_mat := StandardMaterial3D.new()
+	finish_mat.albedo_color = Color(0.84, 0.24, 0.08, 1.0)
+	finish_mat.roughness = 0.38
+	finish_mat.metallic = 0.15
+	_mats["finish_banner"] = finish_mat
+
+	var bulb_mat := StandardMaterial3D.new()
+	bulb_mat.albedo_color = Color(1.0, 0.98, 0.90, 1.0)
+	bulb_mat.emission_enabled = true
+	bulb_mat.emission = Color(1.0, 0.95, 0.82, 1.0)
+	bulb_mat.emission_energy_multiplier = 1.6
+	_mats["lamp_bulb"] = bulb_mat
+
+
+func _build_road_curbs_and_colliders() -> void:
+	var road_st := SurfaceTool.new()
+	road_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var curb_st := SurfaceTool.new()
+	curb_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var rail_st := SurfaceTool.new()
+	rail_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var col_st := SurfaceTool.new()
+	col_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var curb_col_st := SurfaceTool.new()
+	curb_col_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var wall_col_st := SurfaceTool.new()
+	wall_col_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var deck_skirt_st := SurfaceTool.new()
+	deck_skirt_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var curb_w := 1.4
+	var wall_offset := road_half_width + curb_w
+
+	for i in range(samples.size() - 1):
+		var a: Dictionary = samples[i]
+		var b: Dictionary = samples[i + 1]
+		var pa := Vector3(float(a["x"]), float(a["y"]) + TRACK_Y_OFFSET, float(a["z"]))
+		var pb := Vector3(float(b["x"]), float(b["y"]) + TRACK_Y_OFFSET, float(b["z"]))
+		var ra := Vector3(float(a["rx"]), 0.0, float(a["rz"]))
+		var rb := Vector3(float(b["rx"]), 0.0, float(b["rz"]))
+		var sa := float(a["s"])
+		var sb := float(b["s"])
+		var u0 := sa * 0.045
+		var u1 := sb * 0.045
+
+		# Main 22m asphalt deck (UV swapped so lane dashes run straight down the center)
+		var r0 := pa - ra * road_half_width
+		var r1 := pa + ra * road_half_width
+		var r2 := pb + rb * road_half_width
+		var r3 := pb - rb * road_half_width
+		_push_up_quad_uv(road_st, r0, r1, r2, r3, Vector2(u0, 0.0), Vector2(u0, 1.0), Vector2(u1, 1.0), Vector2(u1, 0.0))
+		_push_up_quad_uv(col_st, r0, r1, r2, r3, Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN)
+
+		# Left and right shoulders/curbs + sleek low guardrail wall
+		var is_bridge := str(a.get("kind", "")) == "bridge"
+		var rail_h := 0.92 if is_bridge else 0.78  # Low enough on Yanwu Bridge to frame the ocean!
+		for side_v in [-1.0, 1.0]:
+			var side: float = float(side_v)
+			var c_in_a: Vector3 = pa + ra * (side * road_half_width)
+			var c_out_a: Vector3 = pa + ra * (side * wall_offset)
+			var c_in_b: Vector3 = pb + rb * (side * road_half_width)
+			var c_out_b: Vector3 = pb + rb * (side * wall_offset)
+			var lift := Vector3(0.0, 0.14, 0.0)
+			_push_up_quad_uv(
+				curb_st,
+				c_in_a + lift,
+				c_out_a + lift,
+				c_out_b + lift,
+				c_in_b + lift,
+				Vector2(0.0, sa * 0.12),
+				Vector2(1.0, sa * 0.12),
+				Vector2(1.0, sb * 0.12),
+				Vector2(0.0, sb * 0.12),
+			)
+			_push_up_quad_uv(curb_col_st, c_in_a + lift, c_out_a + lift, c_out_b + lift, c_in_b + lift, Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN)
+
+			# Outer low barrier visual + invisible tall-enough collision wall (1.35m)
+			var w0 := c_out_a
+			var w1 := c_out_b
+			var w2 := c_out_b + Vector3(0.0, rail_h, 0.0)
+			var w3 := c_out_a + Vector3(0.0, rail_h, 0.0)
+			_push_double_quad_uv(rail_st, w0, w1, w2, w3, Vector2(sa * 0.15, 1.0), Vector2(sb * 0.15, 1.0), Vector2(sb * 0.15, 0.0), Vector2(sa * 0.15, 0.0))
+			_push_double_quad_uv(
+				wall_col_st,
+				w0,
+				w1,
+				c_out_b + Vector3(0.0, 1.4, 0.0),
+				c_out_a + Vector3(0.0, 1.4, 0.0),
+				Vector2.ZERO, Vector2.ONE, Vector2.ONE, Vector2.ZERO,
+			)
+
+			# Concrete side beam underneath elevated bridge deck (ends at y=0 to avoid coplanar overlap with guardrail)
+			if is_bridge or pa.y > 0.6 or pb.y > 0.6:
+				_push_double_quad_uv(
+					deck_skirt_st,
+					c_out_a + Vector3(0.0, -1.1, 0.0),
+					c_out_b + Vector3(0.0, -1.1, 0.0),
+					c_out_b,
+					c_out_a,
+					Vector2(sa * 0.08, 1.0), Vector2(sb * 0.08, 1.0), Vector2(sb * 0.08, 0.0), Vector2(sa * 0.08, 0.0),
+				)
+
+	for pair in [
+		["MainRoadAsphalt", road_st, _mats["asphalt"], false],
+		["MainRoadCurbs", curb_st, _mats["curb"], false],
+		["MainRoadGuardrails", rail_st, _mats["guardrail"], false],
+		["MainBridgeSkirts", deck_skirt_st, _mats["concrete"], true],
+	]:
+		var st: SurfaceTool = pair[1]
+		st.generate_normals()
+		var mesh := st.commit()
+		if mesh.get_surface_count() > 0:
+			mesh.surface_set_material(0, pair[2])
+			var mi := MeshInstance3D.new()
+			mi.name = pair[0]
+			mi.mesh = mesh
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if pair[3] else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(mi)
+
+	# Separate road / curb / barrier collision bodies with semantic surface_type metadata.
+	for cpair in [
+		["HuandaoMainCollider", col_st, "track_asphalt"],
+		["HuandaoMainCurbCollider", curb_col_st, "curb"],
+		["HuandaoMainWallCollider", wall_col_st, "wall"],
+	]:
+		var cst: SurfaceTool = cpair[1]
+		cst.generate_normals()
+		var cmesh := cst.commit()
+		if cmesh.get_surface_count() == 0:
+			continue
+		var body := StaticBody3D.new()
+		body.name = str(cpair[0])
+		body.set_meta("surface_type", str(cpair[2]))
+		var col := CollisionShape3D.new()
+		col.shape = cmesh.create_trimesh_shape()
+		body.add_child(col)
+		add_child(body)
+
+
+func _build_bridge_piers() -> void:
+	var pier_xforms: Array[Transform3D] = []
+	var last_s := -999.0
+	for i in range(samples.size()):
+		var s: Dictionary = samples[i]
+		var kind := str(s.get("kind", ""))
+		if kind != "bridge":
+			continue
+		var y := float(s["y"]) + TRACK_Y_OFFSET
+		var surf_y := float(s.get("surface_y", SEA_Y))
+		var bottom_y := minf(SEA_Y - 1.5, surf_y - 3.0)
+		var pier_h := (y - 0.5) - bottom_y
+		if pier_h < 1.2:
+			continue
+		var cur_s := float(s["s"])
+		if cur_s - last_s < 46.0:
+			continue
+		last_s = cur_s
+		var p := Vector3(float(s["x"]), 0.0, float(s["z"]))
+		var r := Vector3(float(s["rx"]), 0.0, float(s["rz"]))
+		var cy := bottom_y + pier_h * 0.5
+		for side_v in [-7.2, 7.2]:
+			var side: float = float(side_v)
+			var pos: Vector3 = p + r * side + Vector3(0.0, cy, 0.0)
+			pier_xforms.append(Transform3D(Basis.from_scale(Vector3(1.0, pier_h, 1.0)), pos))
+
+	if pier_xforms.is_empty():
+		return
+	var pm := CylinderMesh.new()
+	pm.top_radius = 1.25
+	pm.bottom_radius = 1.45
+	pm.height = 1.0
+	pm.radial_segments = 8
+	pm.material = _mats["concrete"]
+	_add_multimesh("BridgePiers", pm, pier_xforms, false)
+
+
+func _build_tunnels() -> void:
+	var inner_st := SurfaceTool.new()
+	inner_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var trench_st := SurfaceTool.new()
+	trench_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var coping_st := SurfaceTool.new()
+	coping_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var led_xforms: Array[Transform3D] = []
+
+	var arch_r := road_half_width + 1.55
+	var arch_segs := 12
+
+	for t_var in tunnels:
+		var t: Dictionary = t_var
+		var t_name := str(t.get("name", "隧道"))
+		var t_kind := str(t.get("tunnel_kind", "mountain"))
+
+		if t_kind == "underpass":
+			_build_underpass_tunnel(t, t_name, arch_r, inner_st, trench_st, coping_st, led_xforms)
+			continue
+
+		var i0 := clampi(int(t["start_idx"]), 0, samples.size() - 2)
+		var i1 := clampi(int(t["end_idx"]), i0 + 1, samples.size() - 1)
+
+		# Smooth arch vault shell for mountain bore tunnels
+		for i in range(i0, i1):
+			var a: Dictionary = samples[i]
+			var b: Dictionary = samples[i + 1]
+			var pa := Vector3(float(a["x"]), float(a["y"]) + TRACK_Y_OFFSET, float(a["z"]))
+			var pb := Vector3(float(b["x"]), float(b["y"]) + TRACK_Y_OFFSET, float(b["z"]))
+			var ra := Vector3(float(a["rx"]), 0.0, float(a["rz"]))
+			var rb := Vector3(float(b["rx"]), 0.0, float(b["rz"]))
+			var va := float(a["s"]) * 0.08
+			var vb := float(b["s"]) * 0.08
+
+			for k in range(arch_segs):
+				var t0 := float(k) / float(arch_segs)
+				var t1 := float(k + 1) / float(arch_segs)
+				var ang0 := PI * t0
+				var ang1 := PI * t1
+				var off0 := Vector2(-cos(ang0) * arch_r, sin(ang0) * TUNNEL_CLEAR_HEIGHT)
+				var off1 := Vector2(-cos(ang1) * arch_r, sin(ang1) * TUNNEL_CLEAR_HEIGHT)
+				var y0 := -1.2 if k == 0 else off0.y
+				var y1 := -1.2 if k == arch_segs - 1 else off1.y
+				var v0 := pa + ra * off0.x + Vector3(0.0, y0, 0.0)
+				var v1 := pa + ra * off1.x + Vector3(0.0, y1, 0.0)
+				var v2 := pb + rb * off1.x + Vector3(0.0, y1, 0.0)
+				var v3 := pb + rb * off0.x + Vector3(0.0, y0, 0.0)
+				inner_st.set_uv(Vector2(t0 * 2.0, va)); inner_st.add_vertex(v0)
+				inner_st.set_uv(Vector2(t1 * 2.0, va)); inner_st.add_vertex(v1)
+				inner_st.set_uv(Vector2(t1 * 2.0, vb)); inner_st.add_vertex(v2)
+				inner_st.set_uv(Vector2(t0 * 2.0, va)); inner_st.add_vertex(v0)
+				inner_st.set_uv(Vector2(t1 * 2.0, vb)); inner_st.add_vertex(v2)
+				inner_st.set_uv(Vector2(t0 * 2.0, vb)); inner_st.add_vertex(v3)
+
+		var last_ls := -999.0
+		for i in range(i0 + 1, i1):
+			var s: Dictionary = samples[i]
+			var cs := float(s["s"])
+			if cs - last_ls < 18.0:
+				continue
+			last_ls = cs
+			var p := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET + TUNNEL_CLEAR_HEIGHT - 0.55, float(s["z"]))
+			var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
+			led_xforms.append(Transform3D(Basis.looking_at(fwd, Vector3.UP), p))
+
+		for end_pair in [[i0, -1.0], [i1, 1.0]]:
+			var idx: int = end_pair[0]
+			var dir_sign: float = end_pair[1]
+			_add_tunnel_portal(idx, dir_sign, t_name, arch_r)
+
+	for pair in [
+		["HuandaoTunnelsShell", inner_st, _mats["tunnel_inner"], true],
+		["UnderpassRetainingWalls", trench_st, _mats["tunnel_portal"], true],
+		["UnderpassCopingApron", coping_st, _mats["concrete"], false],
+	]:
+		var st: SurfaceTool = pair[1]
+		st.generate_normals()
+		var mesh := st.commit()
+		if mesh.get_surface_count() > 0:
+			mesh.surface_set_material(0, pair[2])
+			var mi := MeshInstance3D.new()
+			mi.name = pair[0]
+			mi.mesh = mesh
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if pair[3] else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(mi)
+
+	if not led_xforms.is_empty():
+		var led_m := BoxMesh.new()
+		led_m.size = Vector3(4.8, 0.18, 1.2)
+		led_m.material = _mats["tunnel_led"]
+		_add_multimesh("TunnelCeilingLights", led_m, led_xforms, false)
+
+
+func _build_underpass_tunnel(
+	t: Dictionary,
+	t_name: String,
+	wall_r: float,
+	inner_st: SurfaceTool,
+	trench_st: SurfaceTool,
+	coping_st: SurfaceTool,
+	led_xforms: Array[Transform3D],
+) -> void:
+	var ri0 := clampi(int(t.get("ramp_start_idx", t["start_idx"])), 0, samples.size() - 2)
+	var ci0 := clampi(int(t.get("covered_start_idx", t["start_idx"])), ri0 + 1, samples.size() - 2)
+	var ci1 := clampi(int(t.get("covered_end_idx", t["end_idx"])), ci0 + 1, samples.size() - 1)
+	var ri1 := clampi(int(t.get("ramp_end_idx", t["end_idx"])), ci1 + 1, samples.size() - 1)
+	var surf_y := float(t.get("surface_y", 5.2))
+	var wall_top_y := surf_y + 0.85
+	var apron_y := surf_y + 0.36
+	var apron_w := 20.0  # Seals widened terrain cutout edges cleanly under concrete sidewalk apron
+	var box_h := 7.0     # Clean rectangular cut-and-cover headroom beneath city ground (5.2m)
+
+	# 1. Open-air U-trench retaining walls + top coping aprons on BOTH ramps
+	for span in [[ri0, ci0], [ci1, ri1]]:
+		for i in range(span[0], span[1]):
+			var a: Dictionary = samples[i]
+			var b: Dictionary = samples[i + 1]
+			var pa := Vector3(float(a["x"]), float(a["y"]) + TRACK_Y_OFFSET, float(a["z"]))
+			var pb := Vector3(float(b["x"]), float(b["y"]) + TRACK_Y_OFFSET, float(b["z"]))
+			var ra := Vector3(float(a["rx"]), 0.0, float(a["rz"]))
+			var rb := Vector3(float(b["rx"]), 0.0, float(b["rz"]))
+			var sa := float(a["s"]) * 0.08
+			var sb := float(b["s"]) * 0.08
+
+			for side_v in [-1.0, 1.0]:
+				var side: float = float(side_v)
+				var base_a := pa + ra * (side * wall_r)
+				var base_b := pb + rb * (side * wall_r)
+				var top_a := Vector3(base_a.x, maxf(wall_top_y, pa.y + 1.05), base_a.z)
+				var top_b := Vector3(base_b.x, maxf(wall_top_y, pb.y + 1.05), base_b.z)
+				var bot_a := base_a + Vector3(0.0, -0.8, 0.0)
+				var bot_b := base_b + Vector3(0.0, -0.8, 0.0)
+				_push_double_quad_uv(
+					trench_st, bot_a, bot_b, top_b, top_a,
+					Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0), Vector2(sa, 0.0)
+				)
+
+				# Wide horizontal coping collar sealing grass edge cleanly against retaining wall
+				var ap_in_a := Vector3(base_a.x, apron_y, base_a.z)
+				var ap_in_b := Vector3(base_b.x, apron_y, base_b.z)
+				var ap_out_a := ap_in_a + ra * (side * apron_w)
+				var ap_out_b := ap_in_b + rb * (side * apron_w)
+				_push_up_quad_uv(
+					coping_st, ap_in_a, ap_out_a, ap_out_b, ap_in_b,
+					Vector2(0.0, sa), Vector2(1.0, sa), Vector2(1.0, sb), Vector2(0.0, sb)
+				)
+				# Low outer parapet lip along the trench top
+				_push_double_quad_uv(
+					trench_st,
+					ap_in_a, ap_in_b,
+					ap_in_b + Vector3(0.0, 0.65, 0.0),
+					ap_in_a + Vector3(0.0, 0.65, 0.0),
+					Vector2(sa, 0.2), Vector2(sb, 0.2), Vector2(sb, 0.0), Vector2(sa, 0.0)
+				)
+
+	# 2. Covered rectangular cut-and-cover underpass box underneath surface ground & cross-roads
+	for i in range(ci0, ci1):
+		var a: Dictionary = samples[i]
+		var b: Dictionary = samples[i + 1]
+		var pa := Vector3(float(a["x"]), float(a["y"]) + TRACK_Y_OFFSET, float(a["z"]))
+		var pb := Vector3(float(b["x"]), float(b["y"]) + TRACK_Y_OFFSET, float(b["z"]))
+		var ra := Vector3(float(a["rx"]), 0.0, float(a["rz"]))
+		var rb := Vector3(float(b["rx"]), 0.0, float(b["rz"]))
+		var sa := float(a["s"]) * 0.08
+		var sb := float(b["s"]) * 0.08
+
+		var bl_a := pa - ra * wall_r + Vector3(0.0, -0.8, 0.0)
+		var bl_b := pb - rb * wall_r + Vector3(0.0, -0.8, 0.0)
+		var tl_a := pa - ra * wall_r + Vector3(0.0, box_h, 0.0)
+		var tl_b := pb - rb * wall_r + Vector3(0.0, box_h, 0.0)
+		var tr_a := pa + ra * wall_r + Vector3(0.0, box_h, 0.0)
+		var tr_b := pb + rb * wall_r + Vector3(0.0, box_h, 0.0)
+		var br_a := pa + ra * wall_r + Vector3(0.0, -0.8, 0.0)
+		var br_b := pb + rb * wall_r + Vector3(0.0, -0.8, 0.0)
+
+		# Side walls + flat dark concrete roof ceiling
+		_push_double_quad_uv(inner_st, bl_a, bl_b, tl_b, tl_a, Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0), Vector2(sa, 0.0))
+		_push_double_quad_uv(inner_st, br_a, br_b, tr_b, tr_a, Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0), Vector2(sa, 0.0))
+		_push_double_quad_uv(inner_st, tl_a, tl_b, tr_b, tr_a, Vector2(0.0, sa), Vector2(0.0, sb), Vector2(1.0, sb), Vector2(1.0, sa))
+
+	# Warm overhead LED strips inside covered underpass box every 15m
+	var last_ls := -999.0
+	for i in range(ci0 + 1, ci1):
+		var s: Dictionary = samples[i]
+		var cs := float(s["s"])
+		if cs - last_ls < 15.0:
+			continue
+		last_ls = cs
+		var p := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET + box_h - 0.25, float(s["z"]))
+		var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
+		led_xforms.append(Transform3D(Basis.looking_at(fwd, Vector3.UP), p))
+
+	# 3. Clean portal headwalls & green signs at both underground entrances (visible plunging down ramp!)
+	for end_pair in [[ci0, -1.0], [ci1, 1.0]]:
+		var idx: int = end_pair[0]
+		var dir_sign: float = end_pair[1]
+		var s: Dictionary = samples[idx]
+		var pos := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET, float(s["z"]))
+		var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized() * (-dir_sign)
+		var portal := Node3D.new()
+		portal.position = pos
+		portal.basis = Basis.looking_at(fwd, Vector3.UP)
+
+		var head_h := maxf(surf_y + 1.0 - (pos.y + box_h), 2.2)
+		var top_beam := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(wall_r * 2.0 + 16.0, head_h, 3.2)
+		bm.material = _mats["tunnel_portal"]
+		top_beam.mesh = bm
+		top_beam.position = Vector3(0.0, box_h + head_h * 0.5, 0.0)
+		portal.add_child(top_beam)
+
+		var sign_plate := MeshInstance3D.new()
+		var sp := BoxMesh.new()
+		sp.size = Vector3(14.5, 2.1, 0.34)
+		sp.material = _mats["sign_green"]
+		sign_plate.mesh = sp
+		sign_plate.position = Vector3(0.0, box_h + 1.05, 1.72)
+		portal.add_child(sign_plate)
+
+		var lbl := Label3D.new()
+		lbl.text = t_name
+		lbl.font_size = 78
+		lbl.pixel_size = 0.017
+		lbl.modulate = Color.WHITE
+		lbl.outline_size = 8
+		lbl.position = Vector3(0.0, box_h + 1.05, 1.98)
+		portal.add_child(lbl)
+		add_child(portal)
+
+
+func _add_tunnel_portal(idx: int, dir_sign: float, t_name: String, arch_r: float) -> void:
+	var s: Dictionary = samples[idx]
+	var pos := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET, float(s["z"]))
+	var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized() * (-dir_sign)
+	var portal := Node3D.new()
+	portal.position = pos
+	portal.basis = Basis.looking_at(fwd, Vector3.UP)
+
+	# Flared wing headwall seals seamlessly into widened carved hillside cutout
+	var top_beam := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(arch_r * 2.0 + 34.0, 6.2, 5.5)
+	bm.material = _mats["tunnel_portal"]
+	top_beam.mesh = bm
+	top_beam.position = Vector3(0.0, TUNNEL_CLEAR_HEIGHT + 3.1, 0.0)
+	portal.add_child(top_beam)
+
+	for side in [-1.0, 1.0]:
+		var wall := MeshInstance3D.new()
+		var wm := BoxMesh.new()
+		wm.size = Vector3(16.0, TUNNEL_CLEAR_HEIGHT + 6.4, 5.5)
+		wm.material = _mats["tunnel_portal"]
+		wall.mesh = wm
+		wall.position = Vector3(side * (arch_r + 7.8), (TUNNEL_CLEAR_HEIGHT + 3.2) * 0.5, 0.0)
+		portal.add_child(wall)
+
+	var sign_plate := MeshInstance3D.new()
+	var sp := BoxMesh.new()
+	sp.size = Vector3(15.0, 2.5, 0.36)
+	sp.material = _mats["sign_green"]
+	sign_plate.mesh = sp
+	sign_plate.position = Vector3(0.0, TUNNEL_CLEAR_HEIGHT + 1.15, 2.92)
+	portal.add_child(sign_plate)
+
+	var lbl := Label3D.new()
+	lbl.text = t_name
+	lbl.font_size = 84
+	lbl.pixel_size = 0.017
+	lbl.modulate = Color(1.0, 1.0, 1.0, 1.0)
+	lbl.outline_size = 8
+	lbl.position = Vector3(0.0, TUNNEL_CLEAR_HEIGHT + 1.15, 3.20)
+	portal.add_child(lbl)
+
+	add_child(portal)
+
+
+func _build_streetlamps() -> void:
+	var pole_xforms: Array[Transform3D] = []
+	var bulb_xforms: Array[Transform3D] = []
+	var last_s := -999.0
+	for i in range(samples.size()):
+		var s: Dictionary = samples[i]
+		var kind := str(s.get("kind", ""))
+		if kind == "tunnel" or kind == "ramp":
+			continue
+		var cs := float(s["s"])
+		if cs - last_s < 42.0:
+			continue
+		last_s = cs
+		var p := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET, float(s["z"]))
+		var r := Vector3(float(s["rx"]), 0.0, float(s["rz"]))
+		var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
+		var b_mat := Basis.looking_at(fwd, Vector3.UP)
+		for side_v in [-1.0, 1.0]:
+			var side: float = float(side_v)
+			var base: Vector3 = p + r * (side * (road_half_width + 1.5))
+			pole_xforms.append(Transform3D(b_mat, base + Vector3(0.0, 4.1, 0.0)))
+			bulb_xforms.append(Transform3D(b_mat, base - r * (side * 1.6) + Vector3(0.0, 8.15, 0.0)))
+
+	if not pole_xforms.is_empty():
+		var pole_m := CylinderMesh.new()
+		pole_m.top_radius = 0.11
+		pole_m.bottom_radius = 0.16
+		pole_m.height = 8.2
+		pole_m.radial_segments = 6
+		pole_m.material = _mats["steel"]
+		_add_multimesh("HuandaoLampPoles", pole_m, pole_xforms, false)
+
+		var bulb_m := BoxMesh.new()
+		bulb_m.size = Vector3(1.1, 0.22, 0.45)
+		bulb_m.material = _mats["lamp_bulb"]
+		_add_multimesh("HuandaoLampBulbs", bulb_m, bulb_xforms, false)
+
+
+func _build_start_and_finish_gantries() -> void:
+	_add_gantry(START_SAMPLE_IDX, "起点 · 演武大桥（双子塔）", _mats["start_banner"])
+	_add_gantry(get_finish_sample_index(), "终点 · 软件园二期", _mats["finish_banner"])
+
+
+func _add_gantry(idx: int, title: String, banner_mat: Material) -> void:
+	var c := clampi(idx, 0, samples.size() - 1)
+	var s: Dictionary = samples[c]
+	var g := Node3D.new()
+	g.position = Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET, float(s["z"]))
+	var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
+	g.basis = Basis.looking_at(fwd, Vector3.UP)
+
+	# Crisp checkered road paint stripe under the gantry
+	var line_mi := MeshInstance3D.new()
+	var line_qm := QuadMesh.new()
+	line_qm.size = Vector2(road_half_width * 2.0, 2.6)
+	line_mi.mesh = line_qm
+	var line_mat := StandardMaterial3D.new()
+	line_mat.albedo_texture = ProcTextures.get_checkered()
+	line_mat.roughness = 0.85
+	line_mat.metallic = 0.02
+	line_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	line_mi.material_override = line_mat
+	line_mi.rotation.x = -PI * 0.5
+	line_mi.position = Vector3(0.0, 0.032, 0.0)
+	line_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	g.add_child(line_mi)
+
+	var span := road_half_width * 2.0 + 3.2
+	for side in [-1.0, 1.0]:
+		var leg := MeshInstance3D.new()
+		var lm := BoxMesh.new()
+		lm.size = Vector3(0.95, 9.2, 0.95)
+		lm.material = _mats["steel"]
+		leg.mesh = lm
+		leg.position = Vector3(side * (span * 0.5), 4.6, 0.0)
+		g.add_child(leg)
+
+	var banner := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(span + 1.2, 2.3, 0.75)
+	bm.material = banner_mat
+	banner.mesh = bm
+	banner.position = Vector3(0.0, 8.8, 0.0)
+	g.add_child(banner)
+
+	var lbl := Label3D.new()
+	lbl.text = title
+	lbl.font_size = 78
+	lbl.pixel_size = 0.016
+	lbl.modulate = Color.WHITE
+	lbl.outline_size = 6
+	lbl.position = Vector3(0.0, 8.8, 0.48)
+	g.add_child(lbl)
+
+	var lbl_back := lbl.duplicate() as Label3D
+	lbl_back.position = Vector3(0.0, 8.8, -0.48)
+	lbl_back.rotation_degrees = Vector3(0.0, 180.0, 0.0)
+	g.add_child(lbl_back)
+
+	add_child(g)
+
+
+func _add_multimesh(node_name: String, mesh: Mesh, xforms: Array[Transform3D], cast_shadow: bool) -> void:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = mesh
+	mm.instance_count = xforms.size()
+	for i in range(xforms.size()):
+		mm.set_instance_transform(i, xforms[i])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = node_name
+	mmi.multimesh = mm
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mmi)
+
+
+func _push_up_quad_uv(
+	st: SurfaceTool,
+	p0: Vector3,
+	p1: Vector3,
+	p2: Vector3,
+	p3: Vector3,
+	u0: Vector2,
+	u1: Vector2,
+	u2: Vector2,
+	u3: Vector2,
+) -> void:
+	_push_up_tri_uv(st, p0, p1, p2, u0, u1, u2)
+	_push_up_tri_uv(st, p0, p2, p3, u0, u2, u3)
+
+
+func _push_up_tri_uv(
+	st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, ua: Vector2, ub: Vector2, uc: Vector2
+) -> void:
+	var n := (c - a).cross(b - a)
+	if n.y >= 0.0:
+		st.set_uv(ua); st.add_vertex(a)
+		st.set_uv(ub); st.add_vertex(b)
+		st.set_uv(uc); st.add_vertex(c)
+	else:
+		st.set_uv(ua); st.add_vertex(a)
+		st.set_uv(uc); st.add_vertex(c)
+		st.set_uv(ub); st.add_vertex(b)
+
+
+func _push_double_quad_uv(
+	st: SurfaceTool,
+	p0: Vector3,
+	p1: Vector3,
+	p2: Vector3,
+	p3: Vector3,
+	u0: Vector2,
+	u1: Vector2,
+	u2: Vector2,
+	u3: Vector2,
+) -> void:
+	st.set_uv(u0); st.add_vertex(p0)
+	st.set_uv(u1); st.add_vertex(p1)
+	st.set_uv(u2); st.add_vertex(p2)
+	st.set_uv(u0); st.add_vertex(p0)
+	st.set_uv(u2); st.add_vertex(p2)
+	st.set_uv(u3); st.add_vertex(p3)
+
+	st.set_uv(u0); st.add_vertex(p0)
+	st.set_uv(u2); st.add_vertex(p2)
+	st.set_uv(u1); st.add_vertex(p1)
+	st.set_uv(u0); st.add_vertex(p0)
+	st.set_uv(u3); st.add_vertex(p3)
+	st.set_uv(u2); st.add_vertex(p2)

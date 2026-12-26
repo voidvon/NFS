@@ -1,0 +1,1473 @@
+{
+  "scale": 0.5,
+  "ref_lat": 24.492,
+  "ref_lon": 118.126,
+  "chunk_size": 500.0,
+  "island_area_km2": 35.16,
+  "bounds_m": {
+    "min_x": -3029.1,
+    "max_x": 3632.8,
+    "min_z": -3768.8,
+    "max_z": 3767.4
+  },
+  "counts": {
+    "coast_pts": 473,
+    "islets": 4,
+    "roads": 1626,
+    "buildings": 4102,
+    "land_polys": 250,
+    "chunks": 160
+  },
+  "building_styles": {
+    "brick_warm": 490,
+    "modern_light": 2018,
+    "concrete_port": 646,
+    "modern_glass": 484,
+    "hangar": 401,
+    "coastal_stucco": 63
+  },
+  "total_chunk_bytes": 1802220,
+  "overview_file": "res://resources/xiamen/xiamen_overview.json",
+  "chunks": [
+    {
+      "cx": -7,
+      "cz": 3,
+      "file": "res://resources/xiamen/chunks/chunk_-7_3.json",
+      "roads": 0,
+      "buildings": 5,
+      "land": 0,
+      "bytes": 1075
+    },
+    {
+      "cx": -6,
+      "cz": -1,
+      "file": "res://resources/xiamen/chunks/chunk_-6_-1.json",
+      "roads": 5,
+      "buildings": 8,
+      "land": 2,
+      "bytes": 5234
+    },
+    {
+      "cx": -6,
+      "cz": 0,
+      "file": "res://resources/xiamen/chunks/chunk_-6_0.json",
+      "roads": 32,
+      "buildings": 21,
+      "land": 1,
+      "bytes": 15465
+    },
+    {
+      "cx": -6,
+      "cz": 1,
+      "file": "res://resources/xiamen/chunks/chunk_-6_1.json",
+      "roads": 40,
+      "buildings": 9,
+      "land": 3,
+      "bytes": 17112
+    },
+    {
+      "cx": -6,
+      "cz": 2,
+      "file": "res://resources/xiamen/chunks/chunk_-6_2.json",
+      "roads": 16,
+      "buildings": 25,
+      "land": 1,
+      "bytes": 13878
+    },
+    {
+      "cx": -6,
+      "cz": 3,
+      "file": "res://resources/xiamen/chunks/chunk_-6_3.json",
+      "roads": 10,
+      "buildings": 87,
+      "land": 2,
+      "bytes": 27222
+    },
+    {
+      "cx": -6,
+      "cz": 4,
+      "file": "res://resources/xiamen/chunks/chunk_-6_4.json",
+      "roads": 6,
+      "buildings": 16,
+      "land": 0,
+      "bytes": 6565
+    },
+    {
+      "cx": -5,
+      "cz": -5,
+      "file": "res://resources/xiamen/chunks/chunk_-5_-5.json",
+      "roads": 0,
+      "buildings": 1,
+      "land": 0,
+      "bytes": 284
+    },
+    {
+      "cx": -5,
+      "cz": -3,
+      "file": "res://resources/xiamen/chunks/chunk_-5_-3.json",
+      "roads": 0,
+      "buildings": 20,
+      "land": 0,
+      "bytes": 4049
+    },
+    {
+      "cx": -5,
+      "cz": -2,
+      "file": "res://resources/xiamen/chunks/chunk_-5_-2.json",
+      "roads": 3,
+      "buildings": 49,
+      "land": 0,
+      "bytes": 12952
+    },
+    {
+      "cx": -5,
+      "cz": -1,
+      "file": "res://resources/xiamen/chunks/chunk_-5_-1.json",
+      "roads": 40,
+      "buildings": 85,
+      "land": 1,
+      "bytes": 34333
+    },
+    {
+      "cx": -5,
+      "cz": 0,
+      "file": "res://resources/xiamen/chunks/chunk_-5_0.json",
+      "roads": 0,
+      "buildings": 30,
+      "land": 1,
+      "bytes": 8148
+    },
+    {
+      "cx": -5,
+      "cz": 1,
+      "file": "res://resources/xiamen/chunks/chunk_-5_1.json",
+      "roads": 22,
+      "buildings": 39,
+      "land": 6,
+      "bytes": 16920
+    },
+    {
+      "cx": -5,
+      "cz": 2,
+      "file": "res://resources/xiamen/chunks/chunk_-5_2.json",
+      "roads": 9,
+      "buildings": 5,
+      "land": 1,
+      "bytes": 6965
+    },
+    {
+      "cx": -5,
+      "cz": 3,
+      "file": "res://resources/xiamen/chunks/chunk_-5_3.json",
+      "roads": 7,
+      "buildings": 32,
+      "land": 4,
+      "bytes": 14688
+    },
+    {
+      "cx": -5,
+      "cz": 4,
+      "file": "res://resources/xiamen/chunks/chunk_-5_4.json",
+      "roads": 16,
+      "buildings": 36,
+      "land": 1,
+      "bytes": 15991
+    },
+    {
+      "cx": -5,
+      "cz": 5,
+      "file": "res://resources/xiamen/chunks/chunk_-5_5.json",
+      "roads": 16,
+      "buildings": 15,
+      "land": 1,
+      "bytes": 9328
+    },
+    {
+      "cx": -5,
+      "cz": 6,
+      "file": "res://resources/xiamen/chunks/chunk_-5_6.json",
+      "roads": 7,
+      "buildings": 4,
+      "land": 0,
+      "bytes": 3063
+    },
+    {
+      "cx": -4,
+      "cz": -7,
+      "file": "res://resources/xiamen/chunks/chunk_-4_-7.json",
+      "roads": 1,
+      "buildings": 0,
+      "land": 0,
+      "bytes": 850
+    },
+    {
+      "cx": -4,
+      "cz": -6,
+      "file": "res://resources/xiamen/chunks/chunk_-4_-6.json",
+      "roads": 0,
+      "buildings": 13,
+      "land": 0,
+      "bytes": 2827
+    },
+    {
+      "cx": -4,
+      "cz": -5,
+      "file": "res://resources/xiamen/chunks/chunk_-4_-5.json",
+      "roads": 4,
+      "buildings": 94,
+      "land": 0,
+      "bytes": 21930
+    },
+    {
+      "cx": -4,
+      "cz": -4,
+      "file": "res://resources/xiamen/chunks/chunk_-4_-4.json",
+      "roads": 22,
+      "buildings": 21,
+      "land": 0,
+      "bytes": 14646
+    },
+    {
+      "cx": -4,
+      "cz": -3,
+      "file": "res://resources/xiamen/chunks/chunk_-4_-3.json",
+      "roads": 12,
+      "buildings": 27,
+      "land": 0,
+      "bytes": 14898
+    },
+    {
+      "cx": -4,
+      "cz": -2,
+      "file": "res://resources/xiamen/chunks/chunk_-4_-2.json",
+      "roads": 1,
+      "buildings": 3,
+      "land": 0,
+      "bytes": 2585
+    },
+    {
+      "cx": -4,
+      "cz": -1,
+      "file": "res://resources/xiamen/chunks/chunk_-4_-1.json",
+      "roads": 10,
+      "buildings": 64,
+      "land": 0,
+      "bytes": 17578
+    },
+    {
+      "cx": -4,
+      "cz": 0,
+      "file": "res://resources/xiamen/chunks/chunk_-4_0.json",
+      "roads": 29,
+      "buildings": 62,
+      "land": 0,
+      "bytes": 26635
+    },
+    {
+      "cx": -4,
+      "cz": 1,
+      "file": "res://resources/xiamen/chunks/chunk_-4_1.json",
+      "roads": 14,
+      "buildings": 18,
+      "land": 2,
+      "bytes": 9214
+    },
+    {
+      "cx": -4,
+      "cz": 2,
+      "file": "res://resources/xiamen/chunks/chunk_-4_2.json",
+      "roads": 9,
+      "buildings": 25,
+      "land": 4,
+      "bytes": 10114
+    },
+    {
+      "cx": -4,
+      "cz": 3,
+      "file": "res://resources/xiamen/chunks/chunk_-4_3.json",
+      "roads": 9,
+      "buildings": 37,
+      "land": 3,
+      "bytes": 11650
+    },
+    {
+      "cx": -4,
+      "cz": 4,
+      "file": "res://resources/xiamen/chunks/chunk_-4_4.json",
+      "roads": 3,
+      "buildings": 5,
+      "land": 1,
+      "bytes": 2230
+    },
+    {
+      "cx": -4,
+      "cz": 5,
+      "file": "res://resources/xiamen/chunks/chunk_-4_5.json",
+      "roads": 9,
+      "buildings": 104,
+      "land": 9,
+      "bytes": 30702
+    },
+    {
+      "cx": -4,
+      "cz": 6,
+      "file": "res://resources/xiamen/chunks/chunk_-4_6.json",
+      "roads": 8,
+      "buildings": 26,
+      "land": 2,
+      "bytes": 9549
+    },
+    {
+      "cx": -3,
+      "cz": -8,
+      "file": "res://resources/xiamen/chunks/chunk_-3_-8.json",
+      "roads": 1,
+      "buildings": 0,
+      "land": 0,
+      "bytes": 825
+    },
+    {
+      "cx": -3,
+      "cz": -7,
+      "file": "res://resources/xiamen/chunks/chunk_-3_-7.json",
+      "roads": 21,
+      "buildings": 20,
+      "land": 2,
+      "bytes": 16372
+    },
+    {
+      "cx": -3,
+      "cz": -6,
+      "file": "res://resources/xiamen/chunks/chunk_-3_-6.json",
+      "roads": 21,
+      "buildings": 27,
+      "land": 0,
+      "bytes": 14816
+    },
+    {
+      "cx": -3,
+      "cz": -5,
+      "file": "res://resources/xiamen/chunks/chunk_-3_-5.json",
+      "roads": 21,
+      "buildings": 18,
+      "land": 1,
+      "bytes": 13888
+    },
+    {
+      "cx": -3,
+      "cz": -4,
+      "file": "res://resources/xiamen/chunks/chunk_-3_-4.json",
+      "roads": 11,
+      "buildings": 13,
+      "land": 1,
+      "bytes": 9158
+    },
+    {
+      "cx": -3,
+      "cz": -3,
+      "file": "res://resources/xiamen/chunks/chunk_-3_-3.json",
+      "roads": 2,
+      "buildings": 0,
+      "land": 1,
+      "bytes": 1471
+    },
+    {
+      "cx": -3,
+      "cz": -2,
+      "file": "res://resources/xiamen/chunks/chunk_-3_-2.json",
+      "roads": 7,
+      "buildings": 5,
+      "land": 4,
+      "bytes": 11321
+    },
+    {
+      "cx": -3,
+      "cz": -1,
+      "file": "res://resources/xiamen/chunks/chunk_-3_-1.json",
+      "roads": 12,
+      "buildings": 8,
+      "land": 0,
+      "bytes": 6872
+    },
+    {
+      "cx": -3,
+      "cz": 0,
+      "file": "res://resources/xiamen/chunks/chunk_-3_0.json",
+      "roads": 13,
+      "buildings": 21,
+      "land": 1,
+      "bytes": 12725
+    },
+    {
+      "cx": -3,
+      "cz": 1,
+      "file": "res://resources/xiamen/chunks/chunk_-3_1.json",
+      "roads": 4,
+      "buildings": 55,
+      "land": 4,
+      "bytes": 14301
+    },
+    {
+      "cx": -3,
+      "cz": 2,
+      "file": "res://resources/xiamen/chunks/chunk_-3_2.json",
+      "roads": 20,
+      "buildings": 24,
+      "land": 1,
+      "bytes": 14567
+    },
+    {
+      "cx": -3,
+      "cz": 3,
+      "file": "res://resources/xiamen/chunks/chunk_-3_3.json",
+      "roads": 13,
+      "buildings": 0,
+      "land": 2,
+      "bytes": 4706
+    },
+    {
+      "cx": -3,
+      "cz": 4,
+      "file": "res://resources/xiamen/chunks/chunk_-3_4.json",
+      "roads": 0,
+      "buildings": 6,
+      "land": 1,
+      "bytes": 1831
+    },
+    {
+      "cx": -3,
+      "cz": 5,
+      "file": "res://resources/xiamen/chunks/chunk_-3_5.json",
+      "roads": 0,
+      "buildings": 26,
+      "land": 1,
+      "bytes": 6884
+    },
+    {
+      "cx": -3,
+      "cz": 6,
+      "file": "res://resources/xiamen/chunks/chunk_-3_6.json",
+      "roads": 5,
+      "buildings": 36,
+      "land": 0,
+      "bytes": 12971
+    },
+    {
+      "cx": -2,
+      "cz": -8,
+      "file": "res://resources/xiamen/chunks/chunk_-2_-8.json",
+      "roads": 1,
+      "buildings": 1,
+      "land": 0,
+      "bytes": 949
+    },
+    {
+      "cx": -2,
+      "cz": -7,
+      "file": "res://resources/xiamen/chunks/chunk_-2_-7.json",
+      "roads": 7,
+      "buildings": 18,
+      "land": 1,
+      "bytes": 7428
+    },
+    {
+      "cx": -2,
+      "cz": -6,
+      "file": "res://resources/xiamen/chunks/chunk_-2_-6.json",
+      "roads": 31,
+      "buildings": 15,
+      "land": 5,
+      "bytes": 16498
+    },
+    {
+      "cx": -2,
+      "cz": -5,
+      "file": "res://resources/xiamen/chunks/chunk_-2_-5.json",
+      "roads": 26,
+      "buildings": 37,
+      "land": 0,
+      "bytes": 17166
+    },
+    {
+      "cx": -2,
+      "cz": -4,
+      "file": "res://resources/xiamen/chunks/chunk_-2_-4.json",
+      "roads": 55,
+      "buildings": 4,
+      "land": 0,
+      "bytes": 18702
+    },
+    {
+      "cx": -2,
+      "cz": -3,
+      "file": "res://resources/xiamen/chunks/chunk_-2_-3.json",
+      "roads": 7,
+      "buildings": 21,
+      "land": 1,
+      "bytes": 10867
+    },
+    {
+      "cx": -2,
+      "cz": -2,
+      "file": "res://resources/xiamen/chunks/chunk_-2_-2.json",
+      "roads": 2,
+      "buildings": 3,
+      "land": 0,
+      "bytes": 1804
+    },
+    {
+      "cx": -2,
+      "cz": -1,
+      "file": "res://resources/xiamen/chunks/chunk_-2_-1.json",
+      "roads": 6,
+      "buildings": 10,
+      "land": 1,
+      "bytes": 7144
+    },
+    {
+      "cx": -2,
+      "cz": 0,
+      "file": "res://resources/xiamen/chunks/chunk_-2_0.json",
+      "roads": 9,
+      "buildings": 17,
+      "land": 2,
+      "bytes": 13365
+    },
+    {
+      "cx": -2,
+      "cz": 1,
+      "file": "res://resources/xiamen/chunks/chunk_-2_1.json",
+      "roads": 38,
+      "buildings": 6,
+      "land": 0,
+      "bytes": 14690
+    },
+    {
+      "cx": -2,
+      "cz": 2,
+      "file": "res://resources/xiamen/chunks/chunk_-2_2.json",
+      "roads": 15,
+      "buildings": 16,
+      "land": 0,
+      "bytes": 10769
+    },
+    {
+      "cx": -2,
+      "cz": 3,
+      "file": "res://resources/xiamen/chunks/chunk_-2_3.json",
+      "roads": 14,
+      "buildings": 0,
+      "land": 1,
+      "bytes": 6802
+    },
+    {
+      "cx": -2,
+      "cz": 4,
+      "file": "res://resources/xiamen/chunks/chunk_-2_4.json",
+      "roads": 0,
+      "buildings": 3,
+      "land": 0,
+      "bytes": 671
+    },
+    {
+      "cx": -2,
+      "cz": 5,
+      "file": "res://resources/xiamen/chunks/chunk_-2_5.json",
+      "roads": 0,
+      "buildings": 1,
+      "land": 1,
+      "bytes": 774
+    },
+    {
+      "cx": -2,
+      "cz": 6,
+      "file": "res://resources/xiamen/chunks/chunk_-2_6.json",
+      "roads": 11,
+      "buildings": 10,
+      "land": 1,
+      "bytes": 6560
+    },
+    {
+      "cx": -1,
+      "cz": -8,
+      "file": "res://resources/xiamen/chunks/chunk_-1_-8.json",
+      "roads": 3,
+      "buildings": 2,
+      "land": 0,
+      "bytes": 3737
+    },
+    {
+      "cx": -1,
+      "cz": -7,
+      "file": "res://resources/xiamen/chunks/chunk_-1_-7.json",
+      "roads": 7,
+      "buildings": 52,
+      "land": 1,
+      "bytes": 15750
+    },
+    {
+      "cx": -1,
+      "cz": -6,
+      "file": "res://resources/xiamen/chunks/chunk_-1_-6.json",
+      "roads": 26,
+      "buildings": 74,
+      "land": 0,
+      "bytes": 21883
+    },
+    {
+      "cx": -1,
+      "cz": -5,
+      "file": "res://resources/xiamen/chunks/chunk_-1_-5.json",
+      "roads": 45,
+      "buildings": 103,
+      "land": 0,
+      "bytes": 45373
+    },
+    {
+      "cx": -1,
+      "cz": -4,
+      "file": "res://resources/xiamen/chunks/chunk_-1_-4.json",
+      "roads": 18,
+      "buildings": 1,
+      "land": 1,
+      "bytes": 9752
+    },
+    {
+      "cx": -1,
+      "cz": -3,
+      "file": "res://resources/xiamen/chunks/chunk_-1_-3.json",
+      "roads": 3,
+      "buildings": 4,
+      "land": 3,
+      "bytes": 3994
+    },
+    {
+      "cx": -1,
+      "cz": -2,
+      "file": "res://resources/xiamen/chunks/chunk_-1_-2.json",
+      "roads": 17,
+      "buildings": 17,
+      "land": 1,
+      "bytes": 15128
+    },
+    {
+      "cx": -1,
+      "cz": -1,
+      "file": "res://resources/xiamen/chunks/chunk_-1_-1.json",
+      "roads": 25,
+      "buildings": 9,
+      "land": 3,
+      "bytes": 12084
+    },
+    {
+      "cx": -1,
+      "cz": 0,
+      "file": "res://resources/xiamen/chunks/chunk_-1_0.json",
+      "roads": 13,
+      "buildings": 14,
+      "land": 2,
+      "bytes": 9589
+    },
+    {
+      "cx": -1,
+      "cz": 1,
+      "file": "res://resources/xiamen/chunks/chunk_-1_1.json",
+      "roads": 11,
+      "buildings": 12,
+      "land": 3,
+      "bytes": 8515
+    },
+    {
+      "cx": -1,
+      "cz": 2,
+      "file": "res://resources/xiamen/chunks/chunk_-1_2.json",
+      "roads": 1,
+      "buildings": 3,
+      "land": 0,
+      "bytes": 1084
+    },
+    {
+      "cx": -1,
+      "cz": 4,
+      "file": "res://resources/xiamen/chunks/chunk_-1_4.json",
+      "roads": 5,
+      "buildings": 0,
+      "land": 2,
+      "bytes": 4428
+    },
+    {
+      "cx": -1,
+      "cz": 5,
+      "file": "res://resources/xiamen/chunks/chunk_-1_5.json",
+      "roads": 0,
+      "buildings": 3,
+      "land": 1,
+      "bytes": 941
+    },
+    {
+      "cx": -1,
+      "cz": 6,
+      "file": "res://resources/xiamen/chunks/chunk_-1_6.json",
+      "roads": 13,
+      "buildings": 2,
+      "land": 1,
+      "bytes": 5614
+    },
+    {
+      "cx": 0,
+      "cz": -8,
+      "file": "res://resources/xiamen/chunks/chunk_0_-8.json",
+      "roads": 8,
+      "buildings": 3,
+      "land": 3,
+      "bytes": 6229
+    },
+    {
+      "cx": 0,
+      "cz": -7,
+      "file": "res://resources/xiamen/chunks/chunk_0_-7.json",
+      "roads": 14,
+      "buildings": 3,
+      "land": 2,
+      "bytes": 5083
+    },
+    {
+      "cx": 0,
+      "cz": -6,
+      "file": "res://resources/xiamen/chunks/chunk_0_-6.json",
+      "roads": 39,
+      "buildings": 40,
+      "land": 0,
+      "bytes": 20190
+    },
+    {
+      "cx": 0,
+      "cz": -5,
+      "file": "res://resources/xiamen/chunks/chunk_0_-5.json",
+      "roads": 30,
+      "buildings": 109,
+      "land": 5,
+      "bytes": 37898
+    },
+    {
+      "cx": 0,
+      "cz": -4,
+      "file": "res://resources/xiamen/chunks/chunk_0_-4.json",
+      "roads": 16,
+      "buildings": 0,
+      "land": 1,
+      "bytes": 8127
+    },
+    {
+      "cx": 0,
+      "cz": -3,
+      "file": "res://resources/xiamen/chunks/chunk_0_-3.json",
+      "roads": 11,
+      "buildings": 54,
+      "land": 2,
+      "bytes": 20150
+    },
+    {
+      "cx": 0,
+      "cz": -2,
+      "file": "res://resources/xiamen/chunks/chunk_0_-2.json",
+      "roads": 40,
+      "buildings": 92,
+      "land": 15,
+      "bytes": 38471
+    },
+    {
+      "cx": 0,
+      "cz": -1,
+      "file": "res://resources/xiamen/chunks/chunk_0_-1.json",
+      "roads": 24,
+      "buildings": 75,
+      "land": 10,
+      "bytes": 26824
+    },
+    {
+      "cx": 0,
+      "cz": 0,
+      "file": "res://resources/xiamen/chunks/chunk_0_0.json",
+      "roads": 2,
+      "buildings": 72,
+      "land": 1,
+      "bytes": 16066
+    },
+    {
+      "cx": 0,
+      "cz": 1,
+      "file": "res://resources/xiamen/chunks/chunk_0_1.json",
+      "roads": 0,
+      "buildings": 16,
+      "land": 0,
+      "bytes": 4769
+    },
+    {
+      "cx": 0,
+      "cz": 4,
+      "file": "res://resources/xiamen/chunks/chunk_0_4.json",
+      "roads": 0,
+      "buildings": 1,
+      "land": 3,
+      "bytes": 1148
+    },
+    {
+      "cx": 0,
+      "cz": 5,
+      "file": "res://resources/xiamen/chunks/chunk_0_5.json",
+      "roads": 0,
+      "buildings": 4,
+      "land": 0,
+      "bytes": 891
+    },
+    {
+      "cx": 0,
+      "cz": 6,
+      "file": "res://resources/xiamen/chunks/chunk_0_6.json",
+      "roads": 7,
+      "buildings": 2,
+      "land": 3,
+      "bytes": 3204
+    },
+    {
+      "cx": 0,
+      "cz": 7,
+      "file": "res://resources/xiamen/chunks/chunk_0_7.json",
+      "roads": 2,
+      "buildings": 2,
+      "land": 1,
+      "bytes": 5798
+    },
+    {
+      "cx": 1,
+      "cz": -8,
+      "file": "res://resources/xiamen/chunks/chunk_1_-8.json",
+      "roads": 7,
+      "buildings": 3,
+      "land": 2,
+      "bytes": 4606
+    },
+    {
+      "cx": 1,
+      "cz": -7,
+      "file": "res://resources/xiamen/chunks/chunk_1_-7.json",
+      "roads": 59,
+      "buildings": 3,
+      "land": 0,
+      "bytes": 18425
+    },
+    {
+      "cx": 1,
+      "cz": -6,
+      "file": "res://resources/xiamen/chunks/chunk_1_-6.json",
+      "roads": 10,
+      "buildings": 60,
+      "land": 2,
+      "bytes": 18077
+    },
+    {
+      "cx": 1,
+      "cz": -5,
+      "file": "res://resources/xiamen/chunks/chunk_1_-5.json",
+      "roads": 0,
+      "buildings": 58,
+      "land": 1,
+      "bytes": 11295
+    },
+    {
+      "cx": 1,
+      "cz": -4,
+      "file": "res://resources/xiamen/chunks/chunk_1_-4.json",
+      "roads": 0,
+      "buildings": 8,
+      "land": 2,
+      "bytes": 2044
+    },
+    {
+      "cx": 1,
+      "cz": -3,
+      "file": "res://resources/xiamen/chunks/chunk_1_-3.json",
+      "roads": 0,
+      "buildings": 22,
+      "land": 0,
+      "bytes": 4817
+    },
+    {
+      "cx": 1,
+      "cz": -2,
+      "file": "res://resources/xiamen/chunks/chunk_1_-2.json",
+      "roads": 11,
+      "buildings": 9,
+      "land": 2,
+      "bytes": 8562
+    },
+    {
+      "cx": 1,
+      "cz": -1,
+      "file": "res://resources/xiamen/chunks/chunk_1_-1.json",
+      "roads": 10,
+      "buildings": 152,
+      "land": 1,
+      "bytes": 42659
+    },
+    {
+      "cx": 1,
+      "cz": 0,
+      "file": "res://resources/xiamen/chunks/chunk_1_0.json",
+      "roads": 5,
+      "buildings": 22,
+      "land": 2,
+      "bytes": 8700
+    },
+    {
+      "cx": 1,
+      "cz": 1,
+      "file": "res://resources/xiamen/chunks/chunk_1_1.json",
+      "roads": 13,
+      "buildings": 3,
+      "land": 0,
+      "bytes": 6190
+    },
+    {
+      "cx": 1,
+      "cz": 2,
+      "file": "res://resources/xiamen/chunks/chunk_1_2.json",
+      "roads": 1,
+      "buildings": 0,
+      "land": 1,
+      "bytes": 1521
+    },
+    {
+      "cx": 1,
+      "cz": 3,
+      "file": "res://resources/xiamen/chunks/chunk_1_3.json",
+      "roads": 1,
+      "buildings": 0,
+      "land": 1,
+      "bytes": 990
+    },
+    {
+      "cx": 1,
+      "cz": 4,
+      "file": "res://resources/xiamen/chunks/chunk_1_4.json",
+      "roads": 2,
+      "buildings": 11,
+      "land": 2,
+      "bytes": 4753
+    },
+    {
+      "cx": 1,
+      "cz": 5,
+      "file": "res://resources/xiamen/chunks/chunk_1_5.json",
+      "roads": 0,
+      "buildings": 2,
+      "land": 0,
+      "bytes": 889
+    },
+    {
+      "cx": 1,
+      "cz": 6,
+      "file": "res://resources/xiamen/chunks/chunk_1_6.json",
+      "roads": 0,
+      "buildings": 3,
+      "land": 0,
+      "bytes": 817
+    },
+    {
+      "cx": 2,
+      "cz": -7,
+      "file": "res://resources/xiamen/chunks/chunk_2_-7.json",
+      "roads": 6,
+      "buildings": 5,
+      "land": 0,
+      "bytes": 7068
+    },
+    {
+      "cx": 2,
+      "cz": -6,
+      "file": "res://resources/xiamen/chunks/chunk_2_-6.json",
+      "roads": 24,
+      "buildings": 62,
+      "land": 1,
+      "bytes": 28413
+    },
+    {
+      "cx": 2,
+      "cz": -5,
+      "file": "res://resources/xiamen/chunks/chunk_2_-5.json",
+      "roads": 7,
+      "buildings": 82,
+      "land": 3,
+      "bytes": 24463
+    },
+    {
+      "cx": 2,
+      "cz": -4,
+      "file": "res://resources/xiamen/chunks/chunk_2_-4.json",
+      "roads": 1,
+      "buildings": 21,
+      "land": 2,
+      "bytes": 7819
+    },
+    {
+      "cx": 2,
+      "cz": -3,
+      "file": "res://resources/xiamen/chunks/chunk_2_-3.json",
+      "roads": 1,
+      "buildings": 64,
+      "land": 0,
+      "bytes": 17346
+    },
+    {
+      "cx": 2,
+      "cz": -2,
+      "file": "res://resources/xiamen/chunks/chunk_2_-2.json",
+      "roads": 15,
+      "buildings": 163,
+      "land": 4,
+      "bytes": 45400
+    },
+    {
+      "cx": 2,
+      "cz": -1,
+      "file": "res://resources/xiamen/chunks/chunk_2_-1.json",
+      "roads": 3,
+      "buildings": 48,
+      "land": 0,
+      "bytes": 13848
+    },
+    {
+      "cx": 2,
+      "cz": 0,
+      "file": "res://resources/xiamen/chunks/chunk_2_0.json",
+      "roads": 10,
+      "buildings": 7,
+      "land": 0,
+      "bytes": 8657
+    },
+    {
+      "cx": 2,
+      "cz": 1,
+      "file": "res://resources/xiamen/chunks/chunk_2_1.json",
+      "roads": 12,
+      "buildings": 7,
+      "land": 0,
+      "bytes": 9427
+    },
+    {
+      "cx": 2,
+      "cz": 3,
+      "file": "res://resources/xiamen/chunks/chunk_2_3.json",
+      "roads": 1,
+      "buildings": 0,
+      "land": 1,
+      "bytes": 711
+    },
+    {
+      "cx": 2,
+      "cz": 4,
+      "file": "res://resources/xiamen/chunks/chunk_2_4.json",
+      "roads": 16,
+      "buildings": 3,
+      "land": 4,
+      "bytes": 9481
+    },
+    {
+      "cx": 2,
+      "cz": 5,
+      "file": "res://resources/xiamen/chunks/chunk_2_5.json",
+      "roads": 7,
+      "buildings": 2,
+      "land": 0,
+      "bytes": 7594
+    },
+    {
+      "cx": 3,
+      "cz": -7,
+      "file": "res://resources/xiamen/chunks/chunk_3_-7.json",
+      "roads": 5,
+      "buildings": 0,
+      "land": 0,
+      "bytes": 3487
+    },
+    {
+      "cx": 3,
+      "cz": -6,
+      "file": "res://resources/xiamen/chunks/chunk_3_-6.json",
+      "roads": 7,
+      "buildings": 91,
+      "land": 1,
+      "bytes": 26592
+    },
+    {
+      "cx": 3,
+      "cz": -5,
+      "file": "res://resources/xiamen/chunks/chunk_3_-5.json",
+      "roads": 11,
+      "buildings": 62,
+      "land": 1,
+      "bytes": 23177
+    },
+    {
+      "cx": 3,
+      "cz": -4,
+      "file": "res://resources/xiamen/chunks/chunk_3_-4.json",
+      "roads": 6,
+      "buildings": 62,
+      "land": 4,
+      "bytes": 21480
+    },
+    {
+      "cx": 3,
+      "cz": -3,
+      "file": "res://resources/xiamen/chunks/chunk_3_-3.json",
+      "roads": 3,
+      "buildings": 64,
+      "land": 2,
+      "bytes": 20516
+    },
+    {
+      "cx": 3,
+      "cz": -2,
+      "file": "res://resources/xiamen/chunks/chunk_3_-2.json",
+      "roads": 6,
+      "buildings": 0,
+      "land": 2,
+      "bytes": 3769
+    },
+    {
+      "cx": 3,
+      "cz": -1,
+      "file": "res://resources/xiamen/chunks/chunk_3_-1.json",
+      "roads": 0,
+      "buildings": 0,
+      "land": 1,
+      "bytes": 1034
+    },
+    {
+      "cx": 3,
+      "cz": 0,
+      "file": "res://resources/xiamen/chunks/chunk_3_0.json",
+      "roads": 0,
+      "buildings": 7,
+      "land": 0,
+      "bytes": 1499
+    },
+    {
+      "cx": 3,
+      "cz": 1,
+      "file": "res://resources/xiamen/chunks/chunk_3_1.json",
+      "roads": 4,
+      "buildings": 1,
+      "land": 0,
+      "bytes": 2880
+    },
+    {
+      "cx": 3,
+      "cz": 2,
+      "file": "res://resources/xiamen/chunks/chunk_3_2.json",
+      "roads": 4,
+      "buildings": 90,
+      "land": 2,
+      "bytes": 22854
+    },
+    {
+      "cx": 3,
+      "cz": 3,
+      "file": "res://resources/xiamen/chunks/chunk_3_3.json",
+      "roads": 1,
+      "buildings": 1,
+      "land": 0,
+      "bytes": 512
+    },
+    {
+      "cx": 3,
+      "cz": 4,
+      "file": "res://resources/xiamen/chunks/chunk_3_4.json",
+      "roads": 8,
+      "buildings": 5,
+      "land": 1,
+      "bytes": 5109
+    },
+    {
+      "cx": 3,
+      "cz": 5,
+      "file": "res://resources/xiamen/chunks/chunk_3_5.json",
+      "roads": 0,
+      "buildings": 0,
+      "land": 1,
+      "bytes": 1338
+    },
+    {
+      "cx": 4,
+      "cz": -6,
+      "file": "res://resources/xiamen/chunks/chunk_4_-6.json",
+      "roads": 5,
+      "buildings": 7,
+      "land": 0,
+      "bytes": 6546
+    },
+    {
+      "cx": 4,
+      "cz": -5,
+      "file": "res://resources/xiamen/chunks/chunk_4_-5.json",
+      "roads": 2,
+      "buildings": 9,
+      "land": 2,
+      "bytes": 4794
+    },
+    {
+      "cx": 4,
+      "cz": -4,
+      "file": "res://resources/xiamen/chunks/chunk_4_-4.json",
+      "roads": 4,
+      "buildings": 46,
+      "land": 3,
+      "bytes": 15448
+    },
+    {
+      "cx": 4,
+      "cz": -3,
+      "file": "res://resources/xiamen/chunks/chunk_4_-3.json",
+      "roads": 4,
+      "buildings": 16,
+      "land": 0,
+      "bytes": 6881
+    },
+    {
+      "cx": 4,
+      "cz": -2,
+      "file": "res://resources/xiamen/chunks/chunk_4_-2.json",
+      "roads": 14,
+      "buildings": 37,
+      "land": 2,
+      "bytes": 16768
+    },
+    {
+      "cx": 4,
+      "cz": -1,
+      "file": "res://resources/xiamen/chunks/chunk_4_-1.json",
+      "roads": 0,
+      "buildings": 22,
+      "land": 3,
+      "bytes": 6378
+    },
+    {
+      "cx": 4,
+      "cz": 0,
+      "file": "res://resources/xiamen/chunks/chunk_4_0.json",
+      "roads": 16,
+      "buildings": 53,
+      "land": 2,
+      "bytes": 23273
+    },
+    {
+      "cx": 4,
+      "cz": 1,
+      "file": "res://resources/xiamen/chunks/chunk_4_1.json",
+      "roads": 9,
+      "buildings": 2,
+      "land": 2,
+      "bytes": 7452
+    },
+    {
+      "cx": 4,
+      "cz": 2,
+      "file": "res://resources/xiamen/chunks/chunk_4_2.json",
+      "roads": 9,
+      "buildings": 8,
+      "land": 1,
+      "bytes": 7408
+    },
+    {
+      "cx": 4,
+      "cz": 3,
+      "file": "res://resources/xiamen/chunks/chunk_4_3.json",
+      "roads": 12,
+      "buildings": 40,
+      "land": 4,
+      "bytes": 17977
+    },
+    {
+      "cx": 5,
+      "cz": -6,
+      "file": "res://resources/xiamen/chunks/chunk_5_-6.json",
+      "roads": 3,
+      "buildings": 4,
+      "land": 2,
+      "bytes": 6342
+    },
+    {
+      "cx": 5,
+      "cz": -5,
+      "file": "res://resources/xiamen/chunks/chunk_5_-5.json",
+      "roads": 3,
+      "buildings": 7,
+      "land": 1,
+      "bytes": 5056
+    },
+    {
+      "cx": 5,
+      "cz": -4,
+      "file": "res://resources/xiamen/chunks/chunk_5_-4.json",
+      "roads": 7,
+      "buildings": 1,
+      "land": 2,
+      "bytes": 3998
+    },
+    {
+      "cx": 5,
+      "cz": -3,
+      "file": "res://resources/xiamen/chunks/chunk_5_-3.json",
+      "roads": 35,
+      "buildings": 1,
+      "land": 4,
+      "bytes": 16959
+    },
+    {
+      "cx": 5,
+      "cz": -2,
+      "file": "res://resources/xiamen/chunks/chunk_5_-2.json",
+      "roads": 22,
+      "buildings": 27,
+      "land": 1,
+      "bytes": 23957
+    },
+    {
+      "cx": 5,
+      "cz": -1,
+      "file": "res://resources/xiamen/chunks/chunk_5_-1.json",
+      "roads": 7,
+      "buildings": 31,
+      "land": 3,
+      "bytes": 12261
+    },
+    {
+      "cx": 5,
+      "cz": 0,
+      "file": "res://resources/xiamen/chunks/chunk_5_0.json",
+      "roads": 20,
+      "buildings": 53,
+      "land": 5,
+      "bytes": 24040
+    },
+    {
+      "cx": 5,
+      "cz": 1,
+      "file": "res://resources/xiamen/chunks/chunk_5_1.json",
+      "roads": 14,
+      "buildings": 26,
+      "land": 2,
+      "bytes": 14175
+    },
+    {
+      "cx": 5,
+      "cz": 2,
+      "file": "res://resources/xiamen/chunks/chunk_5_2.json",
+      "roads": 21,
+      "buildings": 13,
+      "land": 5,
+      "bytes": 23629
+    },
+    {
+      "cx": 5,
+      "cz": 3,
+      "file": "res://resources/xiamen/chunks/chunk_5_3.json",
+      "roads": 0,
+      "buildings": 65,
+      "land": 1,
+      "bytes": 12401
+    },
+    {
+      "cx": 6,
+      "cz": -5,
+      "file": "res://resources/xiamen/chunks/chunk_6_-5.json",
+      "roads": 3,
+      "buildings": 6,
+      "land": 1,
+      "bytes": 2730
+    },
+    {
+      "cx": 6,
+      "cz": -4,
+      "file": "res://resources/xiamen/chunks/chunk_6_-4.json",
+      "roads": 3,
+      "buildings": 1,
+      "land": 2,
+      "bytes": 2656
+    },
+    {
+      "cx": 6,
+      "cz": -3,
+      "file": "res://resources/xiamen/chunks/chunk_6_-3.json",
+      "roads": 0,
+      "buildings": 15,
+      "land": 2,
+      "bytes": 3581
+    },
+    {
+      "cx": 6,
+      "cz": -2,
+      "file": "res://resources/xiamen/chunks/chunk_6_-2.json",
+      "roads": 11,
+      "buildings": 14,
+      "land": 4,
+      "bytes": 10994
+    },
+    {
+      "cx": 6,
+      "cz": -1,
+      "file": "res://resources/xiamen/chunks/chunk_6_-1.json",
+      "roads": 4,
+      "buildings": 84,
+      "land": 1,
+      "bytes": 22764
+    },
+    {
+      "cx": 6,
+      "cz": 0,
+      "file": "res://resources/xiamen/chunks/chunk_6_0.json",
+      "roads": 3,
+      "buildings": 29,
+      "land": 1,
+      "bytes": 8211
+    },
+    {
+      "cx": 6,
+      "cz": 1,
+      "file": "res://resources/xiamen/chunks/chunk_6_1.json",
+      "roads": 5,
+      "buildings": 93,
+      "land": 5,
+      "bytes": 23843
+    },
+    {
+      "cx": 6,
+      "cz": 2,
+      "file": "res://resources/xiamen/chunks/chunk_6_2.json",
+      "roads": 0,
+      "buildings": 12,
+      "land": 1,
+      "bytes": 3441
+    },
+    {
+      "cx": 7,
+      "cz": -1,
+      "file": "res://resources/xiamen/chunks/chunk_7_-1.json",
+      "roads": 0,
+      "buildings": 0,
+      "land": 1,
+      "bytes": 879
+    },
+    {
+      "cx": 7,
+      "cz": 1,
+      "file": "res://resources/xiamen/chunks/chunk_7_1.json",
+      "roads": 0,
+      "buildings": 1,
+      "land": 0,
+      "bytes": 262
+    }
+  ]
+}

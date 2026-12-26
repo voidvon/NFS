@@ -4,7 +4,7 @@ extends MeshInstance3D
 const MAX_QUADS: int = 560
 const MIN_STEP_DIST: float = 0.28
 const MARK_WIDTH: float = 0.28
-const MARK_Y_OFFSET: float = 0.034
+const MARK_Y_OFFSET: float = 0.055
 
 var _quads: Array[Dictionary] = []  # {"p0","p1","p2","p3","alpha"}
 var _has_prev: Array[bool] = [false, false]

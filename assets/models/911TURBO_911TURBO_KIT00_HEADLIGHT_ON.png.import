@@ -4,8 +4,9 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://yo2sac34fsq4"
 path.s3tc="res://.godot/imported/911TURBO_911TURBO_KIT00_HEADLIGHT_ON.png-e1b69ba3ab5dd018ed777d80cd4aef78.s3tc.ctex"
+path.etc2="res://.godot/imported/911TURBO_911TURBO_KIT00_HEADLIGHT_ON.png-e1b69ba3ab5dd018ed777d80cd4aef78.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 generator_parameters={
@@ -15,7 +16,7 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/911TURBO_911TURBO_KIT00_HEADLIGHT_ON.png"
-dest_files=["res://.godot/imported/911TURBO_911TURBO_KIT00_HEADLIGHT_ON.png-e1b69ba3ab5dd018ed777d80cd4aef78.s3tc.ctex"]
+dest_files=["res://.godot/imported/911TURBO_911TURBO_KIT00_HEADLIGHT_ON.png-e1b69ba3ab5dd018ed777d80cd4aef78.s3tc.ctex", "res://.godot/imported/911TURBO_911TURBO_KIT00_HEADLIGHT_ON.png-e1b69ba3ab5dd018ed777d80cd4aef78.etc2.ctex"]
 
 [params]
 

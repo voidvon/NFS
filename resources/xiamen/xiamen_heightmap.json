@@ -1,0 +1,23 @@
+{
+  "width": 271,
+  "height": 297,
+  "min_x": -3800.0,
+  "max_x": 4300.0,
+  "min_z": -4500.0,
+  "max_z": 4400.0,
+  "cell_x": 30.0,
+  "cell_z": 30.0676,
+  "vertical_scale": 0.5,
+  "horizontal_scale": 0.5,
+  "sea_y": -1.6,
+  "lake_y": 0.15,
+  "min_land_y": 0.55,
+  "land_y_min": 0.15,
+  "land_y_max": 154.79,
+  "land_y_p50": 9.04,
+  "land_y_p95": 75.56,
+  "source": "AWS Open Data Mapzen Terrarium DEM z=13 (SRTM/GMTED)",
+  "ocean_mask_file": "res://resources/xiamen/xiamen_ocean_mask.png",
+  "ocean_mask_size": 1024,
+  "heightmap_file": "res://resources/xiamen/xiamen_heightmap.bin"
+}

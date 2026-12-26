@@ -1,5 +1,5 @@
 {
-  "schema": "nfsmw_handling_v1",
+  "schema": "nfsmw_handling_v2",
   "cars": {
     "BMWM3GTRE46": {
       "source": "nfsmw_attributes.bin:bmwm3gtre46",
@@ -36,9 +36,23 @@
       "aero_coeff": 0.3,
       "front_weight_bias": 0.54,
       "drag_coeff": 0.32,
-      "aero_cg": 54.0,
+      "aero_cg": 47.75,
+      "track_width_front": 1.608,
+      "track_width_rear": 1.603,
+      "spring_stiffness_front": 650.0,
+      "spring_stiffness_rear": 600.0,
+      "swaybar_stiffness_front": 200.0,
+      "swaybar_stiffness_rear": 200.0,
+      "roll_center_in": 9.0,
       "wheel_radius_front": 0.3433,
       "wheel_radius_rear": 0.3433,
+      "yaw_control": [
+        0.3,
+        0.65,
+        1.0,
+        1.2
+      ],
+      "yaw_speed": 0.25,
       "grip_scale_front": 1.175,
       "grip_scale_rear": 1.225,
       "dynamic_grip_front": 2.0,
@@ -46,6 +60,13 @@
       "static_grip_front": 2.2,
       "static_grip_rear": 2.3,
       "steering_ratio": 0.9,
+      "torque_split": 0.0,
+      "differential": [
+        0.8,
+        0.8,
+        0.0
+      ],
+      "brake_lock": 3.0,
       "brake_front": 475.0,
       "brake_rear": 600.0,
       "ebrake": 925.0,
@@ -86,9 +107,23 @@
       "aero_coeff": 0.24,
       "front_weight_bias": 0.54,
       "drag_coeff": 0.32,
-      "aero_cg": 54.0,
+      "aero_cg": 47.0,
+      "track_width_front": 1.608,
+      "track_width_rear": 1.603,
+      "spring_stiffness_front": 400.0,
+      "spring_stiffness_rear": 400.0,
+      "swaybar_stiffness_front": 275.0,
+      "swaybar_stiffness_rear": 200.0,
+      "roll_center_in": 9.0,
       "wheel_radius_front": 0.3306,
       "wheel_radius_rear": 0.3306,
+      "yaw_control": [
+        0.1,
+        0.4,
+        0.6,
+        1.0
+      ],
+      "yaw_speed": 0.3,
       "grip_scale_front": 1.0,
       "grip_scale_rear": 1.0,
       "dynamic_grip_front": 1.7,
@@ -96,6 +131,13 @@
       "static_grip_front": 1.8,
       "static_grip_rear": 2.0,
       "steering_ratio": 1.0,
+      "torque_split": 0.0,
+      "differential": [
+        0.8,
+        0.8,
+        0.0
+      ],
+      "brake_lock": 3.5,
       "brake_front": 375.0,
       "brake_rear": 500.0,
       "ebrake": 850.0,
@@ -136,9 +178,23 @@
       "aero_coeff": 0.255,
       "front_weight_bias": 0.54,
       "drag_coeff": 0.34,
-      "aero_cg": 54.0,
+      "aero_cg": 47.0,
+      "track_width_front": 1.485,
+      "track_width_rear": 1.52,
+      "spring_stiffness_front": 430.0,
+      "spring_stiffness_rear": 420.0,
+      "swaybar_stiffness_front": 300.0,
+      "swaybar_stiffness_rear": 320.0,
+      "roll_center_in": 9.0,
       "wheel_radius_front": 0.3231,
       "wheel_radius_rear": 0.3231,
+      "yaw_control": [
+        0.1,
+        0.5,
+        0.8,
+        1.0
+      ],
+      "yaw_speed": 0.4,
       "grip_scale_front": 1.0,
       "grip_scale_rear": 1.0,
       "dynamic_grip_front": 1.85,
@@ -146,6 +202,13 @@
       "static_grip_front": 2.075,
       "static_grip_rear": 2.1,
       "steering_ratio": 1.0,
+      "torque_split": 0.0,
+      "differential": [
+        0.7,
+        0.7,
+        0.0
+      ],
+      "brake_lock": 3.6,
       "brake_front": 300.0,
       "brake_rear": 500.0,
       "ebrake": 800.0,
@@ -186,9 +249,23 @@
       "aero_coeff": 0.21,
       "front_weight_bias": 0.53,
       "drag_coeff": 0.35,
-      "aero_cg": 53.0,
+      "aero_cg": 46.5,
+      "track_width_front": 1.465,
+      "track_width_rear": 1.522,
+      "spring_stiffness_front": 475.0,
+      "spring_stiffness_rear": 450.0,
+      "swaybar_stiffness_front": 300.0,
+      "swaybar_stiffness_rear": 250.0,
+      "roll_center_in": 9.0,
       "wheel_radius_front": 0.3171,
       "wheel_radius_rear": 0.3171,
+      "yaw_control": [
+        0.25,
+        0.35,
+        0.6,
+        1.0
+      ],
+      "yaw_speed": 0.7,
       "grip_scale_front": 1.0,
       "grip_scale_rear": 1.0,
       "dynamic_grip_front": 1.7,
@@ -196,6 +273,13 @@
       "static_grip_front": 1.9,
       "static_grip_rear": 2.1,
       "steering_ratio": 1.0,
+      "torque_split": 0.5,
+      "differential": [
+        0.8,
+        0.8,
+        0.8
+      ],
+      "brake_lock": 3.5,
       "brake_front": 300.0,
       "brake_rear": 550.0,
       "ebrake": 650.0,
@@ -236,9 +320,23 @@
       "aero_coeff": 0.195,
       "front_weight_bias": 0.535,
       "drag_coeff": 0.29,
-      "aero_cg": 53.5,
+      "aero_cg": 48.0,
+      "track_width_front": 1.486,
+      "track_width_rear": 1.516,
+      "spring_stiffness_front": 400.0,
+      "spring_stiffness_rear": 375.0,
+      "swaybar_stiffness_front": 300.0,
+      "swaybar_stiffness_rear": 275.0,
+      "roll_center_in": 9.6,
       "wheel_radius_front": 0.3298,
       "wheel_radius_rear": 0.3298,
+      "yaw_control": [
+        0.1,
+        0.2,
+        0.45,
+        0.6
+      ],
+      "yaw_speed": 0.65,
       "grip_scale_front": 1.0,
       "grip_scale_rear": 1.0,
       "dynamic_grip_front": 1.4,
@@ -246,6 +344,13 @@
       "static_grip_front": 1.6,
       "static_grip_rear": 1.63,
       "steering_ratio": 1.075,
+      "torque_split": 0.0,
+      "differential": [
+        0.7,
+        0.7,
+        0.0
+      ],
+      "brake_lock": 3.25,
       "brake_front": 350.0,
       "brake_rear": 553.0,
       "ebrake": 600.0,
@@ -286,7 +391,7 @@
       "aero_coeff": 0.34,
       "front_weight_bias": 0.5,
       "drag_coeff": 0.36,
-      "aero_cg": 52.0,
+      "aero_cg": 48.0,
       "wheel_radius_front": 0.333,
       "wheel_radius_rear": 0.355,
       "grip_scale_front": 1.18,
@@ -296,6 +401,20 @@
       "static_grip_front": 2.35,
       "static_grip_rear": 2.45,
       "steering_ratio": 0.92,
+      "yaw_control": [
+        0.22,
+        0.55,
+        0.88,
+        1.1
+      ],
+      "yaw_speed": 0.34,
+      "torque_split": 0.0,
+      "differential": [
+        0.8,
+        0.8,
+        0.0
+      ],
+      "brake_lock": 3.2,
       "brake_front": 560.0,
       "brake_rear": 460.0,
       "ebrake": 900.0,
@@ -358,6 +477,38 @@
       "vfov_high": 69.98,
       "height_low_m": 2.042,
       "height_high_m": 3.23
+    }
+  },
+  "nos": {
+    "nos_base": {
+      "source": "nfsmw_attributes.bin:nos.nos_base",
+      "raw_floats": [
+        2.0,
+        0.75,
+        3.0,
+        50.0,
+        2.5,
+        30.0,
+        100.0,
+        50.0
+      ],
+      "torque_boost_inferred": 0.75,
+      "capacity_sec_inferred": 2.5
+    },
+    "nos_top": {
+      "source": "nfsmw_attributes.bin:nos.nos_top",
+      "raw_floats": [
+        2.0,
+        1.0,
+        3.0,
+        50.0,
+        5.0,
+        30.0,
+        100.0,
+        50.0
+      ],
+      "torque_boost_inferred": 1.0,
+      "capacity_sec_inferred": 5.0
     }
   }
 }

@@ -4,8 +4,9 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://e06ngr2ym3sr"
 path.s3tc="res://.godot/imported/997S_WINDOW_MASK.png-860894a31ab7a31148422002638d6ff8.s3tc.ctex"
+path.etc2="res://.godot/imported/997S_WINDOW_MASK.png-860894a31ab7a31148422002638d6ff8.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 generator_parameters={
@@ -15,7 +16,7 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/997S_WINDOW_MASK.png"
-dest_files=["res://.godot/imported/997S_WINDOW_MASK.png-860894a31ab7a31148422002638d6ff8.s3tc.ctex"]
+dest_files=["res://.godot/imported/997S_WINDOW_MASK.png-860894a31ab7a31148422002638d6ff8.s3tc.ctex", "res://.godot/imported/997S_WINDOW_MASK.png-860894a31ab7a31148422002638d6ff8.etc2.ctex"]
 
 [params]
 

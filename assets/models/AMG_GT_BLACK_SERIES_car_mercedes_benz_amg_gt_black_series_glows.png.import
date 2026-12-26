@@ -4,8 +4,9 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://cmvy78r3j75c"
 path.s3tc="res://.godot/imported/AMG_GT_BLACK_SERIES_car_mercedes_benz_amg_gt_black_series_glows.png-34b6c9098406df8fadc2f92b7922f16e.s3tc.ctex"
+path.etc2="res://.godot/imported/AMG_GT_BLACK_SERIES_car_mercedes_benz_amg_gt_black_series_glows.png-34b6c9098406df8fadc2f92b7922f16e.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 generator_parameters={
@@ -15,7 +16,7 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/AMG_GT_BLACK_SERIES_car_mercedes_benz_amg_gt_black_series_glows.png"
-dest_files=["res://.godot/imported/AMG_GT_BLACK_SERIES_car_mercedes_benz_amg_gt_black_series_glows.png-34b6c9098406df8fadc2f92b7922f16e.s3tc.ctex"]
+dest_files=["res://.godot/imported/AMG_GT_BLACK_SERIES_car_mercedes_benz_amg_gt_black_series_glows.png-34b6c9098406df8fadc2f92b7922f16e.s3tc.ctex", "res://.godot/imported/AMG_GT_BLACK_SERIES_car_mercedes_benz_amg_gt_black_series_glows.png-34b6c9098406df8fadc2f92b7922f16e.etc2.ctex"]
 
 [params]
 

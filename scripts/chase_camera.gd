@@ -24,7 +24,7 @@ func _ready() -> void:
 	process_physics_priority = 10
 	_build_presets_from_nfsmw()
 	fov = float(_presets[0]["fov_low"])
-	near = 0.15
+	near = 0.35
 	far = 900.0
 
 
@@ -222,7 +222,8 @@ func _physics_process(delta: float) -> void:
 	var desired := _compute_desired(_cam_yaw, _smooth_lat, extra_back, spd_ratio)
 	var final_pos: Vector3 = desired["pos"]
 	var final_look: Vector3 = desired["look"]
-	final_pos.y = maxf(final_pos.y, 0.55)
+	# Relative to target elevation so camera dives cleanly inside underground underpasses (y < 0).
+	final_pos.y = maxf(final_pos.y, target.global_position.y + 0.55)
 
 	if target.is_boosting:
 		_shake_time += delta * 52.0

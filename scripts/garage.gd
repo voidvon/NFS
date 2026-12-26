@@ -3,6 +3,11 @@ extends Control
 var _stage: ShowroomStage
 var _cards: Array[Button] = []
 var _cars: Array[Dictionary] = []
+var _car_load_token: int = 0
+var _car_loading_card: PanelContainer
+var _car_loading_label: Label
+var _car_loading_pct: Label
+var _car_loading_bar: ProgressBar
 
 @onready var _viewport: SubViewport = $BackgroundViewport/SubViewport
 @onready var _bg_container: SubViewportContainer = $BackgroundViewport
@@ -33,10 +38,12 @@ func _ready() -> void:
 	_viewport.add_child(_stage)
 
 	_bg_container.gui_input.connect(_stage.handle_input)
-	_back_btn.pressed.connect(GameState.go_home)
-	_race_btn.pressed.connect(GameState.go_race)
-	_roam_btn.pressed.connect(GameState.go_free_roam)
+	_back_btn.pressed.connect(func() -> void: AudioManager.play_ui_back(); GameState.go_home())
+	_race_btn.pressed.connect(func() -> void: AudioManager.play_ui_click(); GameState.go_race())
+	_roam_btn.pressed.connect(func() -> void: AudioManager.play_ui_click(); GameState.go_free_roam())
 
+	_build_car_loading_indicator()
+	AudioManager.play_music_mode("frontend")
 	_cars = GameState.get_cars()
 	_count_label.text = "共 %d 辆已解锁车辆" % _cars.size()
 	_build_car_cards()
@@ -122,17 +129,19 @@ func _select_index(index: int) -> void:
 	var clamped := posmod(index, _cars.size())
 	var car: Dictionary = _cars[clamped]
 	var car_id := str(car["id"])
+	if car_id != GameState.selected_car_id:
+		AudioManager.play_ui_swipe()
 	GameState.select_car(car_id)
 
 	var accent: Color = car["accent"] as Color
-	_stage.show_car(car_id, accent)
+	var short_name := str(car["short_name"])
+	_stage.set_accent_color(accent)
 	_badge_label.text = str(car["badge"])
 	_badge_label.add_theme_color_override("font_color", accent.lerp(Color.WHITE, 0.45))
 	_source_label.text = str(car["source"])
 	_name_label.text = str(car["name"])
 	_summary_label.text = str(car["summary"])
 	_speed_val.text = "%d km/h" % int(car["top_speed_kmh"])
-	_status_label.text = "当前已装备此车辆（大厅 / 赛事 / 自由模式生效）"
 
 	_style_bar(_speed_bar, float(car["speed_rating"]), accent)
 	_style_bar(_accel_bar, float(car["accel"]), Color(0.28, 0.78, 1.0, 1.0))
@@ -141,6 +150,106 @@ func _select_index(index: int) -> void:
 
 	for i in range(_cards.size()):
 		_style_card(_cards[i], _cars[i]["accent"] as Color, i == clamped)
+
+	_load_car_async(car_id, short_name, accent)
+
+
+func _load_car_async(car_id: String, short_name: String, accent: Color) -> void:
+	_car_load_token += 1
+	var tok := _car_load_token
+	if GameState.is_car_cached(car_id):
+		_car_loading_card.visible = false
+		_status_label.text = "当前已装备此车辆（大厅 / 赛事 / 自由模式生效）"
+		_stage.show_car(car_id, accent)
+		return
+
+	_status_label.text = "正在异步加载 3D 模型，UI 仍可自由切换…"
+	_set_car_loading_progress(0.0, "正在加载 3D 模型 · %s" % short_name, accent)
+	_car_loading_card.visible = true
+	await get_tree().process_frame
+	if tok != _car_load_token or not is_inside_tree():
+		return
+
+	var ok := await GameState.preload_car_async(
+		car_id,
+		func(p: float) -> void:
+			if tok == _car_load_token and is_inside_tree():
+				_set_car_loading_progress(p, "正在加载 3D 模型 · %s" % short_name, accent),
+		func() -> bool:
+			return tok != _car_load_token or not is_inside_tree()
+	)
+	if tok != _car_load_token or not is_inside_tree():
+		return
+	if ok:
+		_set_car_loading_progress(1.0, "模型就绪 · %s" % short_name, accent)
+		await get_tree().process_frame
+		if tok != _car_load_token or not is_inside_tree():
+			return
+		_stage.show_car(car_id, accent)
+		_car_loading_card.visible = false
+		_status_label.text = "当前已装备此车辆（大厅 / 赛事 / 自由模式生效）"
+	else:
+		_car_loading_label.text = "模型加载失败：%s" % short_name
+		_status_label.text = "模型加载失败，请重试"
+
+
+func _build_car_loading_indicator() -> void:
+	_car_loading_card = PanelContainer.new()
+	_car_loading_card.name = "CarLoadingIndicator"
+	_car_loading_card.visible = false
+	_car_loading_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_car_loading_card.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_car_loading_card.offset_left = -350.0
+	_car_loading_card.offset_right = 0.0
+	_car_loading_card.offset_top = -208.0
+	_car_loading_card.offset_bottom = -140.0
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.045, 0.062, 0.10, 0.86)
+	sb.border_color = Color(0.32, 0.44, 0.62, 0.60)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(10)
+	sb.content_margin_left = 16.0
+	sb.content_margin_right = 16.0
+	sb.content_margin_top = 10.0
+	sb.content_margin_bottom = 10.0
+	_car_loading_card.add_theme_stylebox_override("panel", sb)
+
+	var vb := VBoxContainer.new()
+	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_theme_constant_override("separation", 6)
+	_car_loading_card.add_child(vb)
+
+	var top_row := HBoxContainer.new()
+	top_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(top_row)
+
+	_car_loading_label = Label.new()
+	_car_loading_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_car_loading_label.add_theme_font_size_override("font_size", 12)
+	_car_loading_label.add_theme_color_override("font_color", Color(0.84, 0.90, 0.98, 0.95))
+	top_row.add_child(_car_loading_label)
+
+	_car_loading_pct = Label.new()
+	_car_loading_pct.add_theme_font_size_override("font_size", 12)
+	_car_loading_pct.add_theme_color_override("font_color", Color(0.96, 0.58, 0.24, 1.0))
+	top_row.add_child(_car_loading_pct)
+
+	_car_loading_bar = ProgressBar.new()
+	_car_loading_bar.custom_minimum_size = Vector2(0, 7)
+	_car_loading_bar.max_value = 100.0
+	_car_loading_bar.show_percentage = false
+	_car_loading_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(_car_loading_bar)
+
+	$UI.add_child(_car_loading_card)
+
+
+func _set_car_loading_progress(ratio: float, text: String, accent: Color) -> void:
+	var clamped := clampf(ratio, 0.0, 1.0)
+	_car_loading_label.text = text
+	_car_loading_pct.text = "%d%%" % int(round(clamped * 100.0))
+	_car_loading_pct.add_theme_color_override("font_color", accent.lerp(Color.WHITE, 0.35))
+	_style_bar(_car_loading_bar, clamped, accent)
 
 
 func _style_card(btn: Button, accent: Color, active: bool) -> void:

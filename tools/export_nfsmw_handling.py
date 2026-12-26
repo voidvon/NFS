@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tailslab" / "serializers" / "misc"))
 from nfsmw_attributes import NfsmwVault, vlt_hash  # noqa: E402
 
-ATTR_PATH = Path("/Users/voidvon/Downloads/Need for Speed Most Wanted C/GLOBAL/attributes.bin")
+ATTR_PATH = Path("/Users/voidvon/Downloads/games/Need for Speed Most Wanted C/GLOBAL/attributes.bin")
 OUT_JSON = Path(__file__).resolve().parent.parent / "resources" / "nfsmw_handling.json"
 
 CAR_MAP = {
@@ -40,7 +40,7 @@ EXTRA_CARS = {
         "aero_coeff": 0.34,
         "front_weight_bias": 0.50,
         "drag_coeff": 0.36,
-        "aero_cg": 52.0,
+        "aero_cg": 48.0,
         "wheel_radius_front": 0.333,
         "wheel_radius_rear": 0.355,
         "grip_scale_front": 1.18,
@@ -50,6 +50,11 @@ EXTRA_CARS = {
         "static_grip_front": 2.35,
         "static_grip_rear": 2.45,
         "steering_ratio": 0.92,
+        "yaw_control": [0.22, 0.55, 0.88, 1.10],
+        "yaw_speed": 0.34,
+        "torque_split": 0.0,
+        "differential": [0.80, 0.80, 0.00],
+        "brake_lock": 3.2,
         "brake_front": 560.0,
         "brake_rear": 460.0,
         "ebrake": 900.0,
@@ -120,9 +125,18 @@ def export_car(vault: NfsmwVault, data: bytes, name: str) -> dict:
         "aero_coeff": round(read_f(data, ch, 0x68), 4),
         "front_weight_bias": round(read_f(data, ch, 0x6C) * 0.01, 4),
         "drag_coeff": round(read_f(data, ch, 0x70), 4),
-        "aero_cg": round(read_f(data, ch, 0x6C), 2),
+        "aero_cg": round(read_f(data, ch, 0x5C), 2),
+        "track_width_front": round(read_f(data, ch, 0x20), 3),
+        "track_width_rear": round(read_f(data, ch, 0x24), 3),
+        "spring_stiffness_front": round(read_f(data, ch, 0x38), 1),
+        "spring_stiffness_rear": round(read_f(data, ch, 0x3C), 1),
+        "swaybar_stiffness_front": round(read_f(data, ch, 0x48), 1),
+        "swaybar_stiffness_rear": round(read_f(data, ch, 0x4C), 1),
+        "roll_center_in": round(read_f(data, ch, 0x50), 2),
         "wheel_radius_front": radii[0],
         "wheel_radius_rear": radii[1],
+        "yaw_control": [round(read_f(data, ti, 0x08 + i * 4), 3) for i in range(4)],
+        "yaw_speed": round(read_f(data, ti, 0x4C), 3),
         "grip_scale_front": round(read_f(data, ti, 0x18), 3),
         "grip_scale_rear": round(read_f(data, ti, 0x1C), 3),
         "dynamic_grip_front": round(read_f(data, ti, 0x20), 3),
@@ -130,6 +144,9 @@ def export_car(vault: NfsmwVault, data: bytes, name: str) -> dict:
         "static_grip_front": round(read_f(data, ti, 0x38), 3),
         "static_grip_rear": round(read_f(data, ti, 0x3C), 3),
         "steering_ratio": round(read_f(data, ti, 0x48), 3),
+        "torque_split": round(read_f(data, tr, 0x70), 3),
+        "differential": [round(read_f(data, tr, 0x34 + i * 4), 3) for i in range(3)],
+        "brake_lock": round(read_f(data, br, 0x04), 3),
         "brake_front": round(read_f(data, br, 0x08), 2),
         "brake_rear": round(read_f(data, br, 0x0C), 2),
         "ebrake": round(read_f(data, br, 0x10), 2),
@@ -164,15 +181,33 @@ def export_cameras(vault: NfsmwVault, data: bytes) -> dict:
     return out
 
 
+def export_nos(vault: NfsmwVault, data: bytes) -> dict:
+    cls = vlt_hash("nos")
+    out = {}
+    for name in ("nos_base", "nos_top"):
+        at = vault.layout(cls, name)
+        if at is None:
+            continue
+        raw = [round(read_f(data, at, i * 4), 3) for i in range(8)]
+        out[name] = {
+            "source": f"nfsmw_attributes.bin:nos.{name}",
+            "raw_floats": raw,
+            "torque_boost_inferred": raw[1],
+            "capacity_sec_inferred": raw[4],
+        }
+    return out
+
+
 def main() -> None:
     data = ATTR_PATH.read_bytes()
     vault = NfsmwVault(data)
     cars = {gid: export_car(vault, data, vlt_name) for gid, vlt_name in CAR_MAP.items()}
     cars.update(EXTRA_CARS)
     payload = {
-        "schema": "nfsmw_handling_v1",
+        "schema": "nfsmw_handling_v2",
         "cars": cars,
         "cameras": export_cameras(vault, data),
+        "nos": export_nos(vault, data),
     }
     OUT_JSON.parent.mkdir(parents=True, exist_ok=True)
     OUT_JSON.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
