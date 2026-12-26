@@ -69,6 +69,7 @@ signal shifted_gear(new_gear: int)
 var use_external_input: bool = false
 var controls_locked: bool = false
 var auto_accelerate: bool = false
+var analog_steer_direct: bool = false
 
 var current_speed_mps: float = 0.0  # World Godot m/s
 var displayed_kmh: float = 0.0  # True SI speed * 3.6
@@ -211,6 +212,29 @@ func get_gear_label() -> String:
 	if current_gear < 0:
 		return "R"
 	return str(maxi(current_gear, 1))
+
+
+func _compute_grip_lock_deg(abs_kmh: float) -> float:
+	if abs_kmh <= 60.0:
+		return lerpf(17.5, 12.6, abs_kmh / 60.0)
+	if abs_kmh <= 150.0:
+		return lerpf(12.6, 6.2, (abs_kmh - 60.0) / 90.0)
+	return lerpf(6.2, 2.7, clampf((abs_kmh - 150.0) / 150.0, 0.0, 1.0))
+
+
+## Current effective full-lock front-wheel reference angle (deg) used to map NFS17 target wheel angle
+## (steer_input * 27 deg from libapp.so RaycastCar::GetSteeringAngle) 1:1 into ArcadeCar steering.
+func get_steering_reference_deg() -> float:
+	var speed_si_total := sqrt(_v_long * _v_long + _v_lat * _v_lat)
+	var abs_kmh := speed_si_total * 3.6
+	var grip_lock := _compute_grip_lock_deg(abs_kmh)
+	var slide_open := 0.0
+	if _slide_carry or _ebrake_lock_amount > 0.25:
+		slide_open = clampf((absf(get_slip_angle_deg()) - 7.0) / 12.0, 0.0, 1.0)
+	if slide_open <= 0.001:
+		return grip_lock
+	var drift_ref := minf(lerpf(32.0, 24.0, clampf(abs_kmh / 260.0, 0.0, 1.0)), 18.0)
+	return lerpf(grip_lock, drift_ref, slide_open)
 
 
 func set_controls(throttle: float, brake: float, steer: float, drift: bool, nitro: bool) -> void:
@@ -498,17 +522,21 @@ func _physics_process(delta: float) -> void:
 			if auto_accelerate and raw_brake < 0.05:
 				raw_throttle = maxf(raw_throttle, 1.0)
 
-	# NFS:MW (2005) keyboard steering curve:
-	# - Progressive speed-sensitive ramp-in prevents tiny A/D taps snapping to full lock
-	# - Crisp return-to-center makes straightening out effortless
+	# Steering response:
+	# - Keyboard / digital buttons: speed-sensitive ramp-in prevents tiny A/D taps snapping to full lock
+	# - Analog gravity tilt (aligned with NFS17 libapp.so 0xf5726): direct immediate follow without keyboard lag
 	var speed_si_total := sqrt(_v_long * _v_long + _v_lat * _v_lat)
 	var abs_kmh := speed_si_total * 3.6
 	var is_counter_cmd := (_v_lat * raw_steer < -0.5) and _v_long > 4.0
-	var ramp_in := lerpf(6.2, 3.6, clampf(abs_kmh / 240.0, 0.0, 1.0))
-	if is_counter_cmd:
-		ramp_in *= 1.65  # Snappy counter-steer response when catching a slide!
-	var steer_resp := (ramp_in if absf(raw_steer) > 0.05 else 11.5) * clampf(_steering_ratio, 0.85, 1.15)
-	_steer_input = move_toward(_steer_input, raw_steer, steer_resp * delta)
+	if analog_steer_direct and not use_external_input:
+		var direct_resp := 28.0 if not is_counter_cmd else 36.0
+		_steer_input = move_toward(_steer_input, raw_steer, direct_resp * delta)
+	else:
+		var ramp_in := lerpf(6.2, 3.6, clampf(abs_kmh / 240.0, 0.0, 1.0))
+		if is_counter_cmd:
+			ramp_in *= 1.65  # Snappy counter-steer response when catching a slide!
+		var steer_resp := (ramp_in if absf(raw_steer) > 0.05 else 11.5) * clampf(_steering_ratio, 0.85, 1.15)
+		_steer_input = move_toward(_steer_input, raw_steer, steer_resp * delta)
 
 	is_boosting = (not controls_locked) and raw_nitro and nitro_amount > 0.005 and _v_long > 4.0
 	if is_boosting:
@@ -566,13 +594,7 @@ func _physics_process(delta: float) -> void:
 	# Speed-sensitive steering lock (matches NFS:MW DoHumanSteering):
 	# - Calm, grip-planted lock across 30..220 km/h so ordinary A/D taps & S-curves never trigger unintended drift
 	# - Only open drift_lock during active handbrake slide carry, slip buildup inside a slide, or counter-steer!
-	var grip_lock := 12.6
-	if abs_kmh <= 60.0:
-		grip_lock = lerpf(17.5, 12.6, abs_kmh / 60.0)
-	elif abs_kmh <= 150.0:
-		grip_lock = lerpf(12.6, 6.2, (abs_kmh - 60.0) / 90.0)
-	else:
-		grip_lock = lerpf(6.2, 2.7, clampf((abs_kmh - 150.0) / 150.0, 0.0, 1.0))
+	var grip_lock := _compute_grip_lock_deg(abs_kmh)
 	var slip_deg_now := absf(get_slip_angle_deg())
 	var drift_lock := lerpf(32.0, 24.0, clampf(abs_kmh / 260.0, 0.0, 1.0))
 	var slide_open := 0.0
@@ -654,9 +676,11 @@ func _physics_process(delta: float) -> void:
 	# Update ground surface resistance / grip once per physics tick (smoothed for seamless curb/off-road transitions).
 	_update_ground_surface(delta)
 
-	# Sub-stepped 2-axle peak-and-drop tire physics (360 Hz at 60 Hz physics tick).
-	var sub_dt := delta / float(TIRE_SUBSTEPS)
-	for _s in range(TIRE_SUBSTEPS):
+	# Sub-stepped 2-axle peak-and-drop tire physics:
+	# Keep full 6 substeps (360 Hz) for player feel; use 2 substeps for AI cars to save mobile CPU.
+	var substeps := TIRE_SUBSTEPS if is_player else 2
+	var sub_dt := delta / float(substeps)
+	for _s in range(substeps):
 		_step_bicycle_substep(sub_dt, f_drive, raw_throttle, raw_brake, raw_ebrake, steer_rad, raw_steer)
 
 	var slip_deg := absf(get_slip_angle_deg())
@@ -1073,7 +1097,8 @@ func _update_visuals(delta: float, _throttle: float, steer: float, braking: bool
 
 
 func _update_ground_surface(delta: float) -> void:
-	_surf_query_tick = (_surf_query_tick + 1) % 3
+	var query_interval := 3 if is_player else 10
+	_surf_query_tick = (_surf_query_tick + 1) % query_interval
 	if is_on_floor() and _surf_query_tick == 0 and get_world_3d() != null:
 		var detected := ""
 		var space := get_world_3d().direct_space_state

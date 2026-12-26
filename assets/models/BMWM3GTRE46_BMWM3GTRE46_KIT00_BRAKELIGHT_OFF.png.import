@@ -3,9 +3,11 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://dyemn8kieo1bd"
-path="res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_KIT00_BRAKELIGHT_OFF.png-54f2aa6eac9492305fb67f01787dcff8.ctex"
+path.s3tc="res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_KIT00_BRAKELIGHT_OFF.png-54f2aa6eac9492305fb67f01787dcff8.s3tc.ctex"
+path.etc2="res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_KIT00_BRAKELIGHT_OFF.png-54f2aa6eac9492305fb67f01787dcff8.etc2.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "462ff19603e21eff82b44f6869d446ab"
@@ -14,11 +16,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/BMWM3GTRE46_BMWM3GTRE46_KIT00_BRAKELIGHT_OFF.png"
-dest_files=["res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_KIT00_BRAKELIGHT_OFF.png-54f2aa6eac9492305fb67f01787dcff8.ctex"]
+dest_files=["res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_KIT00_BRAKELIGHT_OFF.png-54f2aa6eac9492305fb67f01787dcff8.s3tc.ctex", "res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_KIT00_BRAKELIGHT_OFF.png-54f2aa6eac9492305fb67f01787dcff8.etc2.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7

@@ -3,9 +3,11 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://ddng1ytah3b4j"
-path="res://.godot/imported/BMWM3GTR_LICENSEPLATE.png-4e9c36be10ebaa08e99e29ac155cbd57.ctex"
+path.s3tc="res://.godot/imported/BMWM3GTR_LICENSEPLATE.png-4e9c36be10ebaa08e99e29ac155cbd57.s3tc.ctex"
+path.etc2="res://.godot/imported/BMWM3GTR_LICENSEPLATE.png-4e9c36be10ebaa08e99e29ac155cbd57.etc2.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "6d1f23bc3920ae1df6f3a12a1f7b22d7"
@@ -14,11 +16,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/BMWM3GTR_LICENSEPLATE.png"
-dest_files=["res://.godot/imported/BMWM3GTR_LICENSEPLATE.png-4e9c36be10ebaa08e99e29ac155cbd57.ctex"]
+dest_files=["res://.godot/imported/BMWM3GTR_LICENSEPLATE.png-4e9c36be10ebaa08e99e29ac155cbd57.s3tc.ctex", "res://.godot/imported/BMWM3GTR_LICENSEPLATE.png-4e9c36be10ebaa08e99e29ac155cbd57.etc2.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7

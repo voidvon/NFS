@@ -3,9 +3,11 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://bu3m0h6t32f1"
-path="res://.godot/imported/BMWM3GTR_BMWM3GTR_BADGING.png-2def60b695d318a51924217a5e67dbac.ctex"
+path.s3tc="res://.godot/imported/BMWM3GTR_BMWM3GTR_BADGING.png-2def60b695d318a51924217a5e67dbac.s3tc.ctex"
+path.etc2="res://.godot/imported/BMWM3GTR_BMWM3GTR_BADGING.png-2def60b695d318a51924217a5e67dbac.etc2.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "625ff4bcdf152489f375d55fe80435bc"
@@ -14,11 +16,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/BMWM3GTR_BMWM3GTR_BADGING.png"
-dest_files=["res://.godot/imported/BMWM3GTR_BMWM3GTR_BADGING.png-2def60b695d318a51924217a5e67dbac.ctex"]
+dest_files=["res://.godot/imported/BMWM3GTR_BMWM3GTR_BADGING.png-2def60b695d318a51924217a5e67dbac.s3tc.ctex", "res://.godot/imported/BMWM3GTR_BMWM3GTR_BADGING.png-2def60b695d318a51924217a5e67dbac.etc2.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7

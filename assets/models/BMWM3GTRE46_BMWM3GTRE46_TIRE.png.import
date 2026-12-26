@@ -3,9 +3,11 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://bcw1b2micufjd"
-path="res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_TIRE.png-9eb55bd4fc49c16bfc6e8a06f673ebf9.ctex"
+path.s3tc="res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_TIRE.png-9eb55bd4fc49c16bfc6e8a06f673ebf9.s3tc.ctex"
+path.etc2="res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_TIRE.png-9eb55bd4fc49c16bfc6e8a06f673ebf9.etc2.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "0da8fd64e08ed3c7836aab8e274ab6e6"
@@ -14,11 +16,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/BMWM3GTRE46_BMWM3GTRE46_TIRE.png"
-dest_files=["res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_TIRE.png-9eb55bd4fc49c16bfc6e8a06f673ebf9.ctex"]
+dest_files=["res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_TIRE.png-9eb55bd4fc49c16bfc6e8a06f673ebf9.s3tc.ctex", "res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_TIRE.png-9eb55bd4fc49c16bfc6e8a06f673ebf9.etc2.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7

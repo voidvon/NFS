@@ -3,9 +3,11 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://bpq5x3evnm6yi"
-path="res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_MISC.png-39a7106f0e7095529a29a1de89df0883.ctex"
+path.s3tc="res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_MISC.png-39a7106f0e7095529a29a1de89df0883.s3tc.ctex"
+path.etc2="res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_MISC.png-39a7106f0e7095529a29a1de89df0883.etc2.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "08b4863b1da6c7449f0654ca6540037a"
@@ -14,11 +16,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/BMWM3GTRE46_BMWM3GTRE46_MISC.png"
-dest_files=["res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_MISC.png-39a7106f0e7095529a29a1de89df0883.ctex"]
+dest_files=["res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_MISC.png-39a7106f0e7095529a29a1de89df0883.s3tc.ctex", "res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_MISC.png-39a7106f0e7095529a29a1de89df0883.etc2.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7

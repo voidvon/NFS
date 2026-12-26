@@ -3,9 +3,11 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://drphmxlyxab22"
-path="res://.godot/imported/BMWM3GTR_ROTOR2.png-e210aa629d2a2e16f185c239d84a609f.ctex"
+path.s3tc="res://.godot/imported/BMWM3GTR_ROTOR2.png-e210aa629d2a2e16f185c239d84a609f.s3tc.ctex"
+path.etc2="res://.godot/imported/BMWM3GTR_ROTOR2.png-e210aa629d2a2e16f185c239d84a609f.etc2.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "2ca138bcc26844ed04116d9d99f9271c"
@@ -14,11 +16,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/BMWM3GTR_ROTOR2.png"
-dest_files=["res://.godot/imported/BMWM3GTR_ROTOR2.png-e210aa629d2a2e16f185c239d84a609f.ctex"]
+dest_files=["res://.godot/imported/BMWM3GTR_ROTOR2.png-e210aa629d2a2e16f185c239d84a609f.s3tc.ctex", "res://.godot/imported/BMWM3GTR_ROTOR2.png-e210aa629d2a2e16f185c239d84a609f.etc2.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7

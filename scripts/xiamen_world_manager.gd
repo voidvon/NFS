@@ -7,8 +7,11 @@ const HEIGHTMAP_BIN_PATH: String = "res://resources/xiamen/xiamen_heightmap.bin"
 const HEIGHTMAP_META_PATH: String = "res://resources/xiamen/xiamen_heightmap.json"
 const TERRAIN_BIN_PATH: String = "res://resources/xiamen/xiamen_terrain_mesh.bin"
 const OCEAN_MASK_PATH: String = "res://resources/xiamen/xiamen_ocean_mask.png"
+const COAST_LUT_PATH: String = "res://resources/xiamen/xiamen_coast_lut.png"
 const ENV_TEX_DIR: String = "res://assets/textures/env"
 const ENV_HQ_TEX_DIR: String = "res://assets/textures/env_hq"
+const TERRAIN_TILES_X: int = 8
+const TERRAIN_TILES_Z: int = 8
 
 const TWIN_TOWER_A: Vector2 = Vector2(-2164.3, 2946.8)
 const TWIN_TOWER_B: Vector2 = Vector2(-2112.3, 3002.0)
@@ -469,25 +472,148 @@ func _init_materials() -> void:
 func _build_ocean() -> void:
 	var sea := MeshInstance3D.new()
 	sea.name = "XiamenOcean"
-	var pm := PlaneMesh.new()
-	pm.size = Vector2(18000.0, 18000.0)
-	pm.subdivide_width = 16
-	pm.subdivide_depth = 16
-	sea.mesh = pm
+	var mask_tex := _load_ocean_mask_texture()
+	var coast_lut_tex := _load_coast_lut_texture()
+	var carved_mesh := _build_carved_ocean_mesh(mask_tex)
+	if carved_mesh != null:
+		sea.mesh = carved_mesh
+		sea.position = Vector3(0.0, SEA_Y, 0.0)
+	else:
+		var pm := PlaneMesh.new()
+		pm.size = Vector2(18000.0, 18000.0)
+		pm.subdivide_width = 16
+		pm.subdivide_depth = 16
+		sea.mesh = pm
+		sea.position = Vector3(300.0, SEA_Y, 0.0)
+
 	var shader := load("res://shaders/xiamen_ocean.gdshader") as Shader
 	var sm := ShaderMaterial.new()
 	sm.shader = shader
 	sm.set_shader_parameter("mobile_low_cost", OS.has_feature("android") or OS.has_feature("ios"))
-	# Mask ocean inside dry Xiamen Island interior so deep urban underpasses (e.g. Qianpu Tunnel) stay dry.
-	var mask_tex := _load_ocean_mask_texture()
+	sm.set_shader_parameter("mask_bounds", Vector4(_hm_min_x, _hm_min_z, _hm_max_x, _hm_max_z))
+	if coast_lut_tex != null:
+		sm.set_shader_parameter("use_coast_lut", true)
+		sm.set_shader_parameter("coast_lut", coast_lut_tex)
 	if mask_tex != null:
 		sm.set_shader_parameter("use_ocean_mask", true)
 		sm.set_shader_parameter("ocean_mask", mask_tex)
-		sm.set_shader_parameter("mask_bounds", Vector4(_hm_min_x, _hm_min_z, _hm_max_x, _hm_max_z))
 	sea.material_override = sm
-	sea.position = Vector3(300.0, SEA_Y, 0.0)
 	sea.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(sea)
+
+
+func _load_coast_lut_texture() -> Texture2D:
+	if ResourceLoader.exists(COAST_LUT_PATH):
+		var t := load(COAST_LUT_PATH) as Texture2D
+		if t != null:
+			return t
+	if FileAccess.file_exists(COAST_LUT_PATH):
+		var img := Image.load_from_file(COAST_LUT_PATH)
+		if img != null and not img.is_empty():
+			img.generate_mipmaps()
+			return ImageTexture.create_from_image(img)
+	return null
+
+
+func _build_carved_ocean_mesh(mask_tex: Texture2D) -> ArrayMesh:
+	var mask_img: Image = null
+	if mask_tex != null:
+		mask_img = mask_tex.get_image()
+	if mask_img == null and FileAccess.file_exists(OCEAN_MASK_PATH):
+		mask_img = Image.load_from_file(OCEAN_MASK_PATH)
+	if mask_img == null or mask_img.is_empty():
+		return null
+	if mask_img.is_compressed():
+		mask_img.decompress()
+	var fmt := mask_img.get_format()
+	if fmt != Image.FORMAT_L8 and fmt != Image.FORMAT_RGB8 and fmt != Image.FORMAT_RGBA8:
+		mask_img.convert(Image.FORMAT_L8)
+
+	var mw := mask_img.get_width()
+	var mh := mask_img.get_height()
+	var mdata := mask_img.get_data()
+	var bpp := maxi(1, int(mdata.size() / maxi(1, mw * mh)))
+	var span_x := maxf(_hm_max_x - _hm_min_x, 1.0)
+	var span_z := maxf(_hm_max_z - _hm_min_z, 1.0)
+
+	var is_dry_at := func(wx: float, wz: float) -> bool:
+		var u := (wx - _hm_min_x) / span_x
+		var v := (wz - _hm_min_z) / span_z
+		if u < 0.0 or u > 1.0 or v < 0.0 or v > 1.0:
+			return false
+		var px := clampi(int(u * float(mw - 1)), 0, mw - 1)
+		var pz := clampi(int(v * float(mh - 1)), 0, mh - 1)
+		return mdata[(pz * mw + px) * bpp] > 127
+
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var up := Vector3.UP
+	var push_quad := func(x0: float, z0: float, x1: float, z1: float) -> void:
+		var a := Vector3(x0, 0.0, z0)
+		var b := Vector3(x1, 0.0, z0)
+		var c := Vector3(x1, 0.0, z1)
+		var d := Vector3(x0, 0.0, z1)
+		verts.append(a); verts.append(b); verts.append(c)
+		verts.append(a); verts.append(c); verts.append(d)
+		for _k in range(6):
+			norms.append(up)
+
+	# 1. Subdivided island bounding box omitting strictly-dry inland quads (keeps all coastlines & bays
+	#    intact while keeping dry Qianpu underpass 100% dry without fragment `discard`).
+	var nx := 72
+	var nz := 80
+	var dx := span_x / float(nx)
+	var dz := span_z / float(nz)
+	var pad := 45.0
+	for iz in range(nz):
+		var z0 := _hm_min_z + float(iz) * dz
+		var z1 := z0 + dz
+		var zm := (z0 + z1) * 0.5
+		for ix in range(nx):
+			var x0 := _hm_min_x + float(ix) * dx
+			var x1 := x0 + dx
+			var xm := (x0 + x1) * 0.5
+			# Only drop quad if all 9 expanded test points are strictly dry inland.
+			var all_dry: bool = (
+				is_dry_at.call(x0 - pad, z0 - pad)
+				and is_dry_at.call(xm, z0 - pad)
+				and is_dry_at.call(x1 + pad, z0 - pad)
+				and is_dry_at.call(x0 - pad, zm)
+				and is_dry_at.call(xm, zm)
+				and is_dry_at.call(x1 + pad, zm)
+				and is_dry_at.call(x0 - pad, z1 + pad)
+				and is_dry_at.call(xm, z1 + pad)
+				and is_dry_at.call(x1 + pad, z1 + pad)
+			)
+			if not all_dry:
+				push_quad.call(x0, z0, x1, z1)
+
+	# 2. Four outer ocean horizon skirts matching exact 18000x18000 bounds centered at (300, 0).
+	var ox0 := -8700.0
+	var ox1 := 9300.0
+	var oz0 := -9000.0
+	var oz1 := 9000.0
+	# North & South strips
+	var sub_out := 8
+	for i in range(sub_out):
+		var tx0 := lerpf(ox0, ox1, float(i) / float(sub_out))
+		var tx1 := lerpf(ox0, ox1, float(i + 1) / float(sub_out))
+		push_quad.call(tx0, oz0, tx1, _hm_min_z)
+		push_quad.call(tx0, _hm_max_z, tx1, oz1)
+	# West & East strips
+	for i in range(sub_out):
+		var tz0 := lerpf(_hm_min_z, _hm_max_z, float(i) / float(sub_out))
+		var tz1 := lerpf(_hm_min_z, _hm_max_z, float(i + 1) / float(sub_out))
+		push_quad.call(ox0, tz0, _hm_min_x, tz1)
+		push_quad.call(_hm_max_x, tz0, ox1, tz1)
+
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = norms
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
 
 
 func _load_ocean_mask_texture() -> Texture2D:
@@ -503,15 +629,16 @@ func _load_ocean_mask_texture() -> Texture2D:
 
 
 func _build_island_shell() -> void:
-	var mesh := _load_terrain_mesh()
-	if mesh == null:
-		push_warning("Missing Xiamen DEM terrain mesh binary; island terrain not built.")
-		return
-
-	var terrain_shader := load("res://shaders/xiamen_terrain.gdshader") as Shader
+	var is_mobile := OS.has_feature("android") or OS.has_feature("ios")
+	var terrain_shader_path := (
+		"res://shaders/xiamen_terrain_mobile.gdshader"
+		if is_mobile
+		else "res://shaders/xiamen_terrain.gdshader"
+	)
+	var terrain_shader := load(terrain_shader_path) as Shader
 	var tmat := ShaderMaterial.new()
 	tmat.shader = terrain_shader
-	tmat.set_shader_parameter("mobile_low_cost", OS.has_feature("android") or OS.has_feature("ios"))
+	tmat.set_shader_parameter("mobile_low_cost", is_mobile)
 	tmat.set_shader_parameter("tex_coastal", _load_tex("ground_grass_coastal.png"))
 	tmat.set_shader_parameter("tex_hill", _load_tex("ground_grass_hill.png"))
 	tmat.set_shader_parameter("tex_park", _load_tex("ground_grass_park.png"))
@@ -523,41 +650,54 @@ func _build_island_shell() -> void:
 		tmat.set_shader_parameter("tile_rock", 0.032)
 		tmat.set_shader_parameter("rock_tint", Color(0.92, 0.88, 0.82))
 		tmat.set_shader_parameter("rock_tint_strength", 0.30)
-	mesh.surface_set_material(0, tmat)
 
-	var mi := MeshInstance3D.new()
-	mi.name = "XiamenIslandTerrain"
-	mi.mesh = mesh
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(mi)
+	var tile_meshes := _load_terrain_tiles(tmat)
+	if tile_meshes.is_empty():
+		push_warning("Missing Xiamen DEM terrain mesh binary; island terrain not built.")
+		return
 
-	# Exact drivable terrain collider carved identically around tunnel mouths & Qianpu underpass trench.
+	# Spatial 8x8 terrain tile group preserves 100% identical geometry/normals/colors
+	# while enabling full frustum culling and broadphase-culled per-tile collision shapes.
+	var terrain_root := Node3D.new()
+	terrain_root.name = "XiamenIslandTerrain"
+	add_child(terrain_root)
+
 	var body := StaticBody3D.new()
 	body.name = "IslandGroundCollider"
 	body.set_meta("surface_type", "terrain")
 	body.set_meta("world_manager_ref", weakref(self))
-	var col := CollisionShape3D.new()
-	col.shape = mesh.create_trimesh_shape()
-	body.add_child(col)
 	add_child(body)
 
+	for i in range(tile_meshes.size()):
+		var tmesh: ArrayMesh = tile_meshes[i]
+		var mi := MeshInstance3D.new()
+		mi.name = "TerrainTile_%d" % i
+		mi.mesh = tmesh
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		terrain_root.add_child(mi)
 
-func _load_terrain_mesh() -> ArrayMesh:
+		var col := CollisionShape3D.new()
+		col.shape = tmesh.create_trimesh_shape()
+		body.add_child(col)
+
+
+func _load_terrain_tiles(tmat: Material) -> Array[ArrayMesh]:
+	var result: Array[ArrayMesh] = []
 	if not FileAccess.file_exists(TERRAIN_BIN_PATH):
-		return null
+		return result
 	var f := FileAccess.open(TERRAIN_BIN_PATH, FileAccess.READ)
 	if f == null:
-		return null
+		return result
 	var magic := f.get_buffer(4).get_string_from_ascii()
 	if magic != "XMTR":
 		f.close()
-		return null
+		return result
 	var _ver := f.get_32()
 	var num_verts := int(f.get_32())
 	var num_indices := int(f.get_32())
 	if num_verts <= 0 or num_indices <= 0:
 		f.close()
-		return null
+		return result
 
 	var pos_f := f.get_buffer(num_verts * 12).to_float32_array()
 	var nrm_f := f.get_buffer(num_verts * 12).to_float32_array()
@@ -615,17 +755,76 @@ func _load_terrain_mesh() -> ArrayMesh:
 		else:
 			_surf_grid[gi] = Color(1.0, 0.0, 0.0, 0.0)
 
+	# Partition triangles into 8x8 spatial buckets without modifying any vertex position/normal/color.
 	var indices := idx_b.to_int32_array()
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = verts
-	arrays[Mesh.ARRAY_NORMAL] = norms
-	arrays[Mesh.ARRAY_COLOR] = cols
-	arrays[Mesh.ARRAY_INDEX] = indices
+	var n_tiles := TERRAIN_TILES_X * TERRAIN_TILES_Z
+	var tile_tri_lists: Array[PackedInt32Array] = []
+	tile_tri_lists.resize(n_tiles)
+	for ti in range(n_tiles):
+		tile_tri_lists[ti] = PackedInt32Array()
 
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	return mesh
+	var inv_sx := float(TERRAIN_TILES_X) / span_x
+	var inv_sz := float(TERRAIN_TILES_Z) / span_z
+	for t in range(0, num_indices, 3):
+		var i0 := indices[t]
+		var i1 := indices[t + 1]
+		var i2 := indices[t + 2]
+		var v0 := verts[i0]
+		var v1 := verts[i1]
+		var v2 := verts[i2]
+		var cx := (v0.x + v1.x + v2.x) * 0.3333333
+		var cz := (v0.z + v1.z + v2.z) * 0.3333333
+		var tx := clampi(int((cx - _hm_min_x) * inv_sx), 0, TERRAIN_TILES_X - 1)
+		var tz := clampi(int((cz - _hm_min_z) * inv_sz), 0, TERRAIN_TILES_Z - 1)
+		var bucket := tile_tri_lists[tz * TERRAIN_TILES_X + tx]
+		bucket.append(i0)
+		bucket.append(i1)
+		bucket.append(i2)
+		tile_tri_lists[tz * TERRAIN_TILES_X + tx] = bucket
+
+	var remap := PackedInt32Array()
+	remap.resize(num_verts)
+	remap.fill(-1)
+	var touched := PackedInt32Array()
+
+	for ti in range(n_tiles):
+		var src_idx := tile_tri_lists[ti]
+		if src_idx.is_empty():
+			continue
+		var tv := PackedVector3Array()
+		var tn := PackedVector3Array()
+		var tc := PackedColorArray()
+		var tidx := PackedInt32Array()
+		tidx.resize(src_idx.size())
+		touched.clear()
+		var next_v := 0
+		for k in range(src_idx.size()):
+			var old_v := src_idx[k]
+			var new_v := remap[old_v]
+			if new_v == -1:
+				new_v = next_v
+				next_v += 1
+				remap[old_v] = new_v
+				touched.append(old_v)
+				tv.append(verts[old_v])
+				tn.append(norms[old_v])
+				tc.append(cols[old_v])
+			tidx[k] = new_v
+		for old_v in touched:
+			remap[old_v] = -1
+
+		var arrays := []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = tv
+		arrays[Mesh.ARRAY_NORMAL] = tn
+		arrays[Mesh.ARRAY_COLOR] = tc
+		arrays[Mesh.ARRAY_INDEX] = tidx
+		var tmesh := ArrayMesh.new()
+		tmesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		tmesh.surface_set_material(0, tmat)
+		result.append(tmesh)
+
+	return result
 
 
 func _build_land_features() -> void:

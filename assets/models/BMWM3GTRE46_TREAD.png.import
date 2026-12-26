@@ -3,9 +3,11 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://dbs5r1t7cag5j"
-path="res://.godot/imported/BMWM3GTRE46_TREAD.png-630ce119727548609afb117ec03acfdb.ctex"
+path.s3tc="res://.godot/imported/BMWM3GTRE46_TREAD.png-630ce119727548609afb117ec03acfdb.s3tc.ctex"
+path.etc2="res://.godot/imported/BMWM3GTRE46_TREAD.png-630ce119727548609afb117ec03acfdb.etc2.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "f58c0b4a426f5d5d399c1b68f9ac3d6e"
@@ -14,11 +16,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/BMWM3GTRE46_TREAD.png"
-dest_files=["res://.godot/imported/BMWM3GTRE46_TREAD.png-630ce119727548609afb117ec03acfdb.ctex"]
+dest_files=["res://.godot/imported/BMWM3GTRE46_TREAD.png-630ce119727548609afb117ec03acfdb.s3tc.ctex", "res://.godot/imported/BMWM3GTRE46_TREAD.png-630ce119727548609afb117ec03acfdb.etc2.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7

@@ -3,9 +3,11 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://c2wdrhwhyotxu"
-path="res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_INTERIOR.png-a995c55f0a50f8dde50f7fd677add590.ctex"
+path.s3tc="res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_INTERIOR.png-a995c55f0a50f8dde50f7fd677add590.s3tc.ctex"
+path.etc2="res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_INTERIOR.png-a995c55f0a50f8dde50f7fd677add590.etc2.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "069653d01ac1cfbc592402d4d0ce97cf"
@@ -14,11 +16,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/BMWM3GTRE46_BMWM3GTRE46_INTERIOR.png"
-dest_files=["res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_INTERIOR.png-a995c55f0a50f8dde50f7fd677add590.ctex"]
+dest_files=["res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_INTERIOR.png-a995c55f0a50f8dde50f7fd677add590.s3tc.ctex", "res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_INTERIOR.png-a995c55f0a50f8dde50f7fd677add590.etc2.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7

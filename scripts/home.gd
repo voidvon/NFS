@@ -28,7 +28,7 @@ var _car_loading_bar: ProgressBar
 
 func _ready() -> void:
 	if OS.has_feature("android") or OS.has_feature("ios"):
-		_viewport.msaa_3d = Viewport.MSAA_DISABLED
+		GameState.apply_mobile_viewport_scale(_viewport)
 	_stage = ShowroomStage.new()
 	_stage.default_yaw_deg = 136.0
 	_stage.default_pitch_deg = 13.0

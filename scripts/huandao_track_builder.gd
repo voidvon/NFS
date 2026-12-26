@@ -151,33 +151,16 @@ func get_closest_sample_index(world_pos: Vector3, hint_idx: int = -1, window: in
 	return best_idx
 
 
-func get_section_info(world_pos: Vector3) -> Dictionary:
+func get_section_info(world_pos: Vector3, hint_idx: int = -1) -> Dictionary:
 	if samples.is_empty():
 		return {}
-	# Fast stride search then refine locally
-	var n := samples.size()
-	var best_i := 0
-	var best_d2 := INF
-	for i in range(0, n, 4):
-		var s: Dictionary = samples[i]
-		var dx := world_pos.x - float(s["x"])
-		var dz := world_pos.z - float(s["z"])
-		var d2 := dx * dx + dz * dz
-		if d2 < best_d2:
-			best_d2 = d2
-			best_i = i
-	var lo := maxi(0, best_i - 5)
-	var hi := mini(n - 1, best_i + 5)
-	for i in range(lo, hi + 1):
-		var s: Dictionary = samples[i]
-		var dx := world_pos.x - float(s["x"])
-		var dz := world_pos.z - float(s["z"])
-		var d2 := dx * dx + dz * dz
-		if d2 < best_d2:
-			best_d2 = d2
-			best_i = i
+	var best_i := get_closest_sample_index(world_pos, hint_idx, 36)
 	var bs: Dictionary = samples[best_i]
+	var dx := world_pos.x - float(bs["x"])
+	var dz := world_pos.z - float(bs["z"])
+	var best_d2 := dx * dx + dz * dz
 	return {
+		"sample_idx": best_i,
 		"on_track": best_d2 <= (road_half_width + 7.5) * (road_half_width + 7.5),
 		"dist_m": sqrt(best_d2),
 		"label": str(bs.get("label", "环岛干道")),

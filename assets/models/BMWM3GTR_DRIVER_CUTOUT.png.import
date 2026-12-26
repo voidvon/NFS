@@ -3,9 +3,11 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://s15i7dqqd713"
-path="res://.godot/imported/BMWM3GTR_DRIVER_CUTOUT.png-766013f7b7e880d0ae49201a52f09467.ctex"
+path.s3tc="res://.godot/imported/BMWM3GTR_DRIVER_CUTOUT.png-766013f7b7e880d0ae49201a52f09467.s3tc.ctex"
+path.etc2="res://.godot/imported/BMWM3GTR_DRIVER_CUTOUT.png-766013f7b7e880d0ae49201a52f09467.etc2.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "68de3b0fb308c7fa848405808227bd8e"
@@ -14,11 +16,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/BMWM3GTR_DRIVER_CUTOUT.png"
-dest_files=["res://.godot/imported/BMWM3GTR_DRIVER_CUTOUT.png-766013f7b7e880d0ae49201a52f09467.ctex"]
+dest_files=["res://.godot/imported/BMWM3GTR_DRIVER_CUTOUT.png-766013f7b7e880d0ae49201a52f09467.s3tc.ctex", "res://.godot/imported/BMWM3GTR_DRIVER_CUTOUT.png-766013f7b7e880d0ae49201a52f09467.etc2.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7

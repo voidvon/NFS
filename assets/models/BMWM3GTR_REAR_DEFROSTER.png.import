@@ -3,9 +3,11 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://c8gofiom0ts3d"
-path="res://.godot/imported/BMWM3GTR_REAR_DEFROSTER.png-0354cf30fb33373506dec8b64c332a14.ctex"
+path.s3tc="res://.godot/imported/BMWM3GTR_REAR_DEFROSTER.png-0354cf30fb33373506dec8b64c332a14.s3tc.ctex"
+path.etc2="res://.godot/imported/BMWM3GTR_REAR_DEFROSTER.png-0354cf30fb33373506dec8b64c332a14.etc2.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "8600354dc14521bcc21c8adf7ce1b011"
@@ -14,11 +16,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/BMWM3GTR_REAR_DEFROSTER.png"
-dest_files=["res://.godot/imported/BMWM3GTR_REAR_DEFROSTER.png-0354cf30fb33373506dec8b64c332a14.ctex"]
+dest_files=["res://.godot/imported/BMWM3GTR_REAR_DEFROSTER.png-0354cf30fb33373506dec8b64c332a14.s3tc.ctex", "res://.godot/imported/BMWM3GTR_REAR_DEFROSTER.png-0354cf30fb33373506dec8b64c332a14.etc2.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7

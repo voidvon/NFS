@@ -11,6 +11,7 @@ var _pause_overlay: PauseOverlay
 var _touch_controls: TouchControls
 var _touch_user_enabled: bool = true
 var _touch_toggle_btn: Button
+var _control_mode_btn: Button
 var _racers: Array[Dictionary] = []
 
 var _countdown_timer: float = COUNTDOWN_SECONDS
@@ -27,6 +28,12 @@ var _physics_delta: float = 0.0167
 var _scene_ready: bool = false
 var _rpm_fill_boxes: Array[StyleBoxFlat] = []
 var _rpm_bucket: int = -1
+var _last_hud_rank: int = -1
+var _last_hud_kmh: int = -1
+var _last_hud_gear: String = ""
+var _last_hud_lap_txt: String = ""
+var _last_hud_time_txt: String = ""
+var _hud_text_accum: float = 1.0
 
 @onready var _rank_label: Label = $HUD/TopLeftPanel/VBox/RankLabel
 @onready var _lap_label: Label = $HUD/TopLeftPanel/VBox/LapLabel
@@ -163,18 +170,28 @@ func _ready() -> void:
 	_wrong_way_label.visible = false
 
 	_spawn_racers()
-	_touch_toggle_btn = Button.new()
-	_touch_toggle_btn.custom_minimum_size = Vector2(0, 28)
-	_touch_toggle_btn.pressed.connect(_toggle_touch_controls)
-	$HUD/TopRightBox.add_child(_touch_toggle_btn)
+	_control_mode_btn = Button.new()
+	_control_mode_btn.custom_minimum_size = Vector2(0, 28)
+	_control_mode_btn.pressed.connect(_toggle_control_mode)
+	$HUD/TopRightBox.add_child(_control_mode_btn)
+
+	if not GameState.is_mobile_platform():
+		_touch_toggle_btn = Button.new()
+		_touch_toggle_btn.custom_minimum_size = Vector2(0, 28)
+		_touch_toggle_btn.pressed.connect(_toggle_touch_controls)
+		$HUD/TopRightBox.add_child(_touch_toggle_btn)
 
 	_touch_controls = TouchControls.new()
 	add_child(_touch_controls)
+	_pause_overlay.bind_touch_controls(_touch_controls)
 	if _player_car != null:
 		_touch_controls.bind_car(_player_car)
 		if _touch_user_enabled:
 			_player_car.auto_accelerate = true
 	_touch_controls.visibility_toggled.connect(_on_touch_visibility_toggled)
+	if not GameState.mobile_controls_changed.is_connected(_sync_touch_controls):
+		GameState.mobile_controls_changed.connect(_sync_touch_controls)
+	_set_mouse_filter_ignore_recursive(_bottom_right_panel)
 	_sync_touch_controls()
 
 	AudioManager.play_music_mode("drive")
@@ -440,6 +457,24 @@ func _compute_player_rank() -> int:
 	return rank
 
 
+func _exit_tree() -> void:
+	if GameState.mobile_controls_changed.is_connected(_sync_touch_controls):
+		GameState.mobile_controls_changed.disconnect(_sync_touch_controls)
+
+
+func _set_mouse_filter_ignore_recursive(node: Node) -> void:
+	if node is Control:
+		(node as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for child in node.get_children():
+		_set_mouse_filter_ignore_recursive(child)
+
+
+func _toggle_control_mode() -> void:
+	AudioManager.play_ui_click()
+	GameState.toggle_mobile_control_mode()
+	_sync_touch_controls()
+
+
 func _toggle_touch_controls() -> void:
 	_touch_user_enabled = not _touch_user_enabled
 	if _player_car != null:
@@ -454,6 +489,9 @@ func _sync_touch_controls() -> void:
 		_touch_controls.set_touch_visible(show_touch)
 	if _touch_toggle_btn != null:
 		_touch_toggle_btn.text = "触控: %s (V)" % ("开" if _touch_user_enabled else "关")
+	if _control_mode_btn != null:
+		_control_mode_btn.text = "操控: %s" % GameState.get_mobile_control_mode_label()
+		_control_mode_btn.visible = _touch_user_enabled
 	_apply_hud_touch_layout(show_touch)
 
 
@@ -465,20 +503,22 @@ func _apply_hud_touch_layout(touch_on: bool) -> void:
 	if _bottom_left_panel != null:
 		_bottom_left_panel.visible = not touch_on
 	if _wrong_way_label != null:
-		_wrong_way_label.offset_top = 148.0 if touch_on else 72.0
-		_wrong_way_label.offset_bottom = 194.0 if touch_on else 118.0
+		_wrong_way_label.offset_top = 186.0 if touch_on else 72.0
+		_wrong_way_label.offset_bottom = 232.0 if touch_on else 118.0
 	if _bottom_right_panel == null:
 		return
 	if touch_on:
+		_bottom_right_panel.grow_vertical = Control.GROW_DIRECTION_END
 		_bottom_right_panel.anchor_left = 0.5
 		_bottom_right_panel.anchor_right = 0.5
 		_bottom_right_panel.anchor_top = 0.0
 		_bottom_right_panel.anchor_bottom = 0.0
 		_bottom_right_panel.offset_left = -132.0
 		_bottom_right_panel.offset_right = 132.0
-		_bottom_right_panel.offset_top = 14.0
-		_bottom_right_panel.offset_bottom = 136.0
+		_bottom_right_panel.offset_top = 48.0
+		_bottom_right_panel.offset_bottom = 178.0
 	else:
+		_bottom_right_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
 		_bottom_right_panel.anchor_left = 1.0
 		_bottom_right_panel.anchor_right = 1.0
 		_bottom_right_panel.anchor_top = 1.0
@@ -503,11 +543,13 @@ func _finish_race() -> void:
 	)
 
 
-func _update_hud(_delta: float) -> void:
+func _update_hud(delta: float) -> void:
 	if _player_car == null:
 		return
 	var rank := _compute_player_rank()
-	_rank_label.text = "%d / %d" % [rank, _racers.size()]
+	if rank != _last_hud_rank:
+		_last_hud_rank = rank
+		_rank_label.text = "%d / %d" % [rank, _racers.size()]
 
 	var p_wp := HuandaoTrackBuilder.START_SAMPLE_IDX
 	var p_s := _start_s
@@ -517,14 +559,29 @@ func _update_hud(_delta: float) -> void:
 			p_s = float(r["s_m"])
 			break
 
-	var driven_m := clampf(p_s - _start_s, 0.0, _race_length_m)
-	var pct := clampf((driven_m / _race_length_m) * 100.0, 0.0, 100.0)
-	var sec_label := str((_huandao.samples[clampi(p_wp, 0, _huandao.samples.size() - 1)] as Dictionary).get("label", "环岛干道"))
-	_lap_label.text = "进度 %.0f%% · %.2f / %.2f km" % [pct, driven_m / 1000.0, _race_length_m / 1000.0]
-	_time_label.text = "%s · %s · %d FPS" % [_format_time(_race_elapsed), sec_label, Engine.get_frames_per_second()]
+	_hud_text_accum += delta
+	if _hud_text_accum >= 0.08:
+		_hud_text_accum = 0.0
+		var driven_m := clampf(p_s - _start_s, 0.0, _race_length_m)
+		var pct := clampf((driven_m / _race_length_m) * 100.0, 0.0, 100.0)
+		var sec_label := str((_huandao.samples[clampi(p_wp, 0, _huandao.samples.size() - 1)] as Dictionary).get("label", "环岛干道"))
+		var lap_txt := "进度 %.0f%% · %.2f / %.2f km" % [pct, driven_m / 1000.0, _race_length_m / 1000.0]
+		if lap_txt != _last_hud_lap_txt:
+			_last_hud_lap_txt = lap_txt
+			_lap_label.text = lap_txt
+		var time_txt := "%s · %s · %d FPS" % [_format_time(_race_elapsed), sec_label, Engine.get_frames_per_second()]
+		if time_txt != _last_hud_time_txt:
+			_last_hud_time_txt = time_txt
+			_time_label.text = time_txt
 
-	_gear_label.text = _player_car.get_gear_label()
-	_speed_label.text = "%d" % int(round(_player_car.displayed_kmh))
+	var gear_txt := _player_car.get_gear_label()
+	if gear_txt != _last_hud_gear:
+		_last_hud_gear = gear_txt
+		_gear_label.text = gear_txt
+	var kmh_i := int(round(_player_car.displayed_kmh))
+	if kmh_i != _last_hud_kmh:
+		_last_hud_kmh = kmh_i
+		_speed_label.text = "%d" % kmh_i
 	_rpm_bar.value = _player_car.rpm_ratio * 100.0
 	_update_rpm_color(_player_car.rpm_ratio)
 	_nitro_bar.value = _player_car.nitro_amount * 100.0

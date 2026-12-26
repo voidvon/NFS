@@ -3,9 +3,11 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://crss3j0ptvjp5"
-path="res://.godot/imported/BMWM3GTR_WINDOW_LEFT_REAR.png-62752c14416ea1ae34e457a7aa07e4fa.ctex"
+path.s3tc="res://.godot/imported/BMWM3GTR_WINDOW_LEFT_REAR.png-62752c14416ea1ae34e457a7aa07e4fa.s3tc.ctex"
+path.etc2="res://.godot/imported/BMWM3GTR_WINDOW_LEFT_REAR.png-62752c14416ea1ae34e457a7aa07e4fa.etc2.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "4d04c36adfd7c6b81d31af26e31f9db5"
@@ -14,11 +16,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/BMWM3GTR_WINDOW_LEFT_REAR.png"
-dest_files=["res://.godot/imported/BMWM3GTR_WINDOW_LEFT_REAR.png-62752c14416ea1ae34e457a7aa07e4fa.ctex"]
+dest_files=["res://.godot/imported/BMWM3GTR_WINDOW_LEFT_REAR.png-62752c14416ea1ae34e457a7aa07e4fa.s3tc.ctex", "res://.godot/imported/BMWM3GTR_WINDOW_LEFT_REAR.png-62752c14416ea1ae34e457a7aa07e4fa.etc2.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7

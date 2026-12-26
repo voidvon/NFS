@@ -1,26 +1,33 @@
 class_name SkidMarkTrail
-extends MeshInstance3D
+extends MultiMeshInstance3D
 
-const MAX_QUADS: int = 560
+const MAX_QUADS_DESKTOP: int = 560
+const MAX_QUADS_MOBILE: int = 240
 const MIN_STEP_DIST: float = 0.28
 const MARK_WIDTH: float = 0.28
 const MARK_Y_OFFSET: float = 0.055
+const ZERO_XFORM: Transform3D = Transform3D(Basis(Vector3.ZERO, Vector3.ZERO, Vector3.ZERO), Vector3.ZERO)
 
-var _quads: Array[Dictionary] = []  # {"p0","p1","p2","p3","alpha"}
+var _max_quads: int = MAX_QUADS_DESKTOP
+var _head: int = 0
+var _count: int = 0
+var _alphas: PackedFloat32Array = PackedFloat32Array()
 var _has_prev: Array[bool] = [false, false]
 var _prev_pos: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 var _prev_right: Array[Vector3] = [Vector3.RIGHT, Vector3.RIGHT]
-var _array_mesh: ArrayMesh
-var _dirty: bool = false
+var _mm: MultiMesh
 
 
 func _ready() -> void:
 	top_level = true
 	global_transform = Transform3D.IDENTITY
 	cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_max_quads = MAX_QUADS_MOBILE if (OS.has_feature("android") or OS.has_feature("ios")) else MAX_QUADS_DESKTOP
 
-	_array_mesh = ArrayMesh.new()
-	mesh = _array_mesh
+	# Pre-allocated fixed-size MultiMesh ring buffer: O(1) emit, zero ArrayMesh rebuilds or GC.
+	var quad := QuadMesh.new()
+	quad.size = Vector2(1.0, 1.0)
+	quad.orientation = PlaneMesh.FACE_Y
 
 	var mat := StandardMaterial3D.new()
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -28,14 +35,32 @@ func _ready() -> void:
 	mat.albedo_color = Color.WHITE
 	mat.roughness = 0.94
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+	_mm = MultiMesh.new()
+	_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_mm.use_colors = true
+	_mm.mesh = quad
+	_mm.instance_count = _max_quads
+	_alphas.resize(_max_quads)
+	_alphas.fill(0.0)
+	for i in range(_max_quads):
+		_mm.set_instance_transform(i, ZERO_XFORM)
+		_mm.set_instance_color(i, Color(0.03, 0.03, 0.036, 0.0))
+
+	multimesh = _mm
 	material_override = mat
+	custom_aabb = AABB(Vector3(-5000.0, -100.0, -5000.0), Vector3(10000.0, 500.0, 10000.0))
 
 
 func clear_marks() -> void:
-	_quads.clear()
+	_head = 0
+	_count = 0
 	_has_prev = [false, false]
-	_array_mesh.clear_surfaces()
-	_dirty = false
+	_alphas.fill(0.0)
+	if _mm != null:
+		for i in range(_max_quads):
+			_mm.set_instance_transform(i, ZERO_XFORM)
+			_mm.set_instance_color(i, Color(0.03, 0.03, 0.036, 0.0))
 
 
 func break_trail() -> void:
@@ -46,6 +71,8 @@ func break_trail() -> void:
 func emit_wheels(
 	left_pos: Vector3, right_pos: Vector3, wheel_right: Vector3, strength: float
 ) -> void:
+	if _mm == null:
+		return
 	var positions: Array[Vector3] = [left_pos, right_pos]
 	var flat_right := Vector3(wheel_right.x, 0.0, wheel_right.z).normalized()
 	if flat_right == Vector3.ZERO:
@@ -60,7 +87,8 @@ func emit_wheels(
 			_has_prev[i] = true
 			continue
 
-		var dist := cur.distance_to(_prev_pos[i])
+		var seg := cur - _prev_pos[i]
+		var dist := seg.length()
 		if dist < MIN_STEP_DIST:
 			continue
 		# Guard against teleports (reset / home button) drawing long streaks across the map.
@@ -69,64 +97,28 @@ func emit_wheels(
 			_prev_right[i] = flat_right
 			continue
 
-		var half_w := MARK_WIDTH * 0.5
-		var p0 := _prev_pos[i] - _prev_right[i] * half_w
-		var p1 := _prev_pos[i] + _prev_right[i] * half_w
-		var p2 := cur + flat_right * half_w
-		var p3 := cur - flat_right * half_w
-		_quads.append({"p0": p0, "p1": p1, "p2": p2, "p3": p3, "alpha": alpha})
-		if _quads.size() > MAX_QUADS:
-			_quads.pop_front()
+		var mid := (_prev_pos[i] + cur) * 0.5
+		var avg_right := (_prev_right[i] + flat_right).normalized()
+		if avg_right.length_squared() < 0.001:
+			avg_right = flat_right
+		var seg_dir := seg / dist
+		var up := Vector3.UP
+		var basis := Basis(avg_right * MARK_WIDTH, up, seg_dir * dist)
+		var slot := _head
+		_mm.set_instance_transform(slot, Transform3D(basis, mid))
+		_alphas[slot] = alpha
+		_mm.set_instance_color(slot, Color(0.03, 0.03, 0.036, alpha))
+
+		_head = (_head + 1) % _max_quads
+		_count = mini(_count + 1, _max_quads)
+
+		# Smoothly fade oldest tail window in O(1) as the ring advances.
+		if _count >= _max_quads:
+			var fade_len := mini(24, _max_quads / 5)
+			for f in range(fade_len):
+				var old_idx := (_head + f) % _max_quads
+				var age_fade := clampf(float(f + 1) / float(fade_len), 0.12, 1.0)
+				_mm.set_instance_color(old_idx, Color(0.03, 0.03, 0.036, _alphas[old_idx] * age_fade))
 
 		_prev_pos[i] = cur
 		_prev_right[i] = flat_right
-		_dirty = true
-
-
-func _process(_delta: float) -> void:
-	if _dirty:
-		_rebuild_mesh()
-		_dirty = false
-
-
-func _rebuild_mesh() -> void:
-	_array_mesh.clear_surfaces()
-	var count := _quads.size()
-	if count == 0:
-		return
-
-	var verts := PackedVector3Array()
-	var normals := PackedVector3Array()
-	var colors := PackedColorArray()
-	verts.resize(count * 6)
-	normals.resize(count * 6)
-	colors.resize(count * 6)
-
-	var up := Vector3.UP
-	for i in range(count):
-		var q: Dictionary = _quads[i]
-		# Gently fade oldest 20% of ring buffer so disappearing marks never pop abruptly.
-		var age_fade := clampf(float(i + 1) / maxf(float(count) * 0.22, 1.0), 0.15, 1.0)
-		var col := Color(0.03, 0.03, 0.036, float(q["alpha"]) * age_fade)
-		var vi := i * 6
-		var p0: Vector3 = q["p0"]
-		var p1: Vector3 = q["p1"]
-		var p2: Vector3 = q["p2"]
-		var p3: Vector3 = q["p3"]
-
-		verts[vi] = p0
-		verts[vi + 1] = p1
-		verts[vi + 2] = p2
-		verts[vi + 3] = p0
-		verts[vi + 4] = p2
-		verts[vi + 5] = p3
-		for k in range(6):
-			normals[vi + k] = up
-			colors[vi + k] = col
-
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = verts
-	arrays[Mesh.ARRAY_NORMAL] = normals
-	arrays[Mesh.ARRAY_COLOR] = colors
-	_array_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)

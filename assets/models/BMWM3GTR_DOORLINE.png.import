@@ -3,9 +3,11 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://bw15v1boh3xnn"
-path="res://.godot/imported/BMWM3GTR_DOORLINE.png-1388d71efc37dcdb1d3abe62e704200c.ctex"
+path.s3tc="res://.godot/imported/BMWM3GTR_DOORLINE.png-1388d71efc37dcdb1d3abe62e704200c.s3tc.ctex"
+path.etc2="res://.godot/imported/BMWM3GTR_DOORLINE.png-1388d71efc37dcdb1d3abe62e704200c.etc2.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "344cbf48c8a24ec6089c1b0044b6a4c5"
@@ -14,11 +16,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/BMWM3GTR_DOORLINE.png"
-dest_files=["res://.godot/imported/BMWM3GTR_DOORLINE.png-1388d71efc37dcdb1d3abe62e704200c.ctex"]
+dest_files=["res://.godot/imported/BMWM3GTR_DOORLINE.png-1388d71efc37dcdb1d3abe62e704200c.s3tc.ctex", "res://.godot/imported/BMWM3GTR_DOORLINE.png-1388d71efc37dcdb1d3abe62e704200c.etc2.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7

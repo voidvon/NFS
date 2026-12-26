@@ -3,9 +3,11 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://cmftf6blq00ix"
-path="res://.godot/imported/BMWM3GTR_WINDOW_MASK.png-e55641d15c08f15fbf73067f6043b2cd.ctex"
+path.s3tc="res://.godot/imported/BMWM3GTR_WINDOW_MASK.png-e55641d15c08f15fbf73067f6043b2cd.s3tc.ctex"
+path.etc2="res://.godot/imported/BMWM3GTR_WINDOW_MASK.png-e55641d15c08f15fbf73067f6043b2cd.etc2.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "aef0c7729e1bf1bdcd8228864f7f0968"
@@ -14,11 +16,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/BMWM3GTR_WINDOW_MASK.png"
-dest_files=["res://.godot/imported/BMWM3GTR_WINDOW_MASK.png-e55641d15c08f15fbf73067f6043b2cd.ctex"]
+dest_files=["res://.godot/imported/BMWM3GTR_WINDOW_MASK.png-e55641d15c08f15fbf73067f6043b2cd.s3tc.ctex", "res://.godot/imported/BMWM3GTR_WINDOW_MASK.png-e55641d15c08f15fbf73067f6043b2cd.etc2.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7

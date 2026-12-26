@@ -3,6 +3,9 @@ extends Control
 
 signal landmark_selected(landmark_idx: int)
 
+const BAKE_MAX_DIM_DESKTOP: int = 1536
+const BAKE_MAX_DIM_MOBILE: int = 1280
+
 var world_bounds: Rect2 = Rect2(-220.0, -220.0, 440.0, 440.0)
 var track_points: PackedVector2Array = PackedVector2Array()
 var road_segments: Array[PackedVector2Array] = []
@@ -23,13 +26,24 @@ var parks: Array[PackedVector2Array] = []
 var beaches: Array[PackedVector2Array] = []
 var major_roads: Array = []  # [{"class": String, "pts": PackedVector2Array}]
 var landmarks: Array[Dictionary] = []
-var main_track_polyline: PackedVector2Array = PackedVector2Array()
+var main_track_polyline: PackedVector2Array = PackedVector2Array():
+	set(value):
+		main_track_polyline = value
+		_invalidate_map_cache()
+
+# Offscreen static map cache (bakes 12,500+ island vector vertices ONCE instead of every frame)
+var _bake_vp: SubViewport = null
+var _bake_canvas: _StaticMapBakeCanvas = null
+var _bake_dirty: bool = true
+var _bake_rebake_scheduled: bool = false
+var _bake_scale: float = 0.15
 
 
 func _ready() -> void:
 	if not full_map_mode:
 		custom_minimum_size = Vector2(180, 180)
 	clip_contents = true
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	mouse_filter = Control.MOUSE_FILTER_STOP if full_map_mode else Control.MOUSE_FILTER_IGNORE
 
 
@@ -66,12 +80,78 @@ func load_xiamen_overview(overview: Dictionary) -> void:
 	var min_z := float(b.get("min_z", -3900.0))
 	var max_z := float(b.get("max_z", 3900.0))
 	world_bounds = Rect2(min_x, min_z, max_x - min_x, max_z - min_z)
-	queue_redraw()
+	_invalidate_map_cache()
+
+
+func _invalidate_map_cache() -> void:
+	_bake_dirty = true
+	if is_inside_tree():
+		queue_redraw()
+
+
+func _ensure_baked_map() -> void:
+	if not _bake_dirty or not xiamen_mode:
+		return
+	var span_x := maxf(world_bounds.size.x, 1.0)
+	var span_z := maxf(world_bounds.size.y, 1.0)
+	var max_dim := BAKE_MAX_DIM_MOBILE if (OS.has_feature("android") or OS.has_feature("ios")) else BAKE_MAX_DIM_DESKTOP
+	_bake_scale = float(max_dim) / maxf(span_x, span_z)
+	var tex_w := clampi(int(round(span_x * _bake_scale)), 64, max_dim)
+	var tex_h := clampi(int(round(span_z * _bake_scale)), 64, max_dim)
+
+	if _bake_vp == null:
+		_bake_vp = SubViewport.new()
+		_bake_vp.name = "StaticMapCacheVP"
+		_bake_vp.disable_3d = true
+		_bake_vp.transparent_bg = true
+		_bake_vp.handle_input_locally = false
+		_bake_vp.gui_disable_input = true
+		_bake_vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
+		_bake_vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR
+		add_child(_bake_vp)
+
+		_bake_canvas = _StaticMapBakeCanvas.new(self)
+		_bake_canvas.name = "BakeCanvas"
+		_bake_vp.add_child(_bake_canvas)
+
+	_bake_vp.size = Vector2i(tex_w, tex_h)
+	_bake_canvas.position = Vector2.ZERO
+	_bake_canvas.size = Vector2(float(tex_w), float(tex_h))
+	_bake_canvas.queue_redraw()
+	_bake_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_bake_dirty = false
+	if not _bake_rebake_scheduled:
+		_bake_rebake_scheduled = true
+		call_deferred("_finish_bake_refresh")
+
+
+func _finish_bake_refresh() -> void:
+	_bake_rebake_scheduled = false
+	if is_inside_tree():
+		queue_redraw()
+
+
+func _draw_bake_canvas(canvas: Control) -> void:
+	var origin := world_bounds.position
+	var sc := _bake_scale
+	var xform := func(pt: Vector2) -> Vector2:
+		return (pt - origin) * sc
+
+	# Match exact visual line thickness on the 180x180 radar (and scale naturally in full-map mode).
+	var ref_scale := (minf(size.x, size.y) * 0.5) / maxf(radar_radius, 1.0)
+	if full_map_mode:
+		var inner := size - Vector2(56.0, 56.0)
+		ref_scale = minf(inner.x / maxf(world_bounds.size.x, 1.0), inner.y / maxf(world_bounds.size.y, 1.0))
+	var w_mult := clampf(sc / maxf(ref_scale, 0.01), 0.75, 3.0)
+	var minor_w := (1.4 if full_map_mode else 2.2) * w_mult
+	var major_w := (2.6 if full_map_mode else 3.4) * w_mult
+	_draw_xiamen_layers_on(canvas, xform, minor_w, major_w, full_map_mode, w_mult)
 
 
 func set_markers(new_markers: Array[Dictionary]) -> void:
 	markers = new_markers
-	queue_redraw()
+	if is_visible_in_tree():
+		queue_redraw()
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -187,16 +267,26 @@ func _draw_xiamen_radar() -> void:
 		heading = float(mp.get("heading", 0.0))
 		p_col = mp.get("color", p_col) as Color
 	var scale_px := (minf(size.x, size.y) * 0.5) / radar_radius
-	var xform := func(pt: Vector2) -> Vector2: return _map_radar_point(pt, center, heading, scale_px)
 
-	_draw_xiamen_layers(xform, 2.2, 3.4, false)
+	_ensure_baked_map()
+	if _bake_vp != null:
+		var tex := _bake_vp.get_texture()
+		if tex != null:
+			# Transform2D(heading, size*0.5) matches _map_radar_point pixel-for-pixel in 1 draw call.
+			draw_set_transform(size * 0.5, heading, Vector2.ONE)
+			draw_texture_rect(
+				tex,
+				Rect2((world_bounds.position - center) * scale_px, world_bounds.size * scale_px),
+				false
+			)
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	# Draw rival / non-player markers on radar before player arrow
 	for i in range(markers.size()):
 		if i == player_idx:
 			continue
 		var m: Dictionary = markers[i]
-		var rp: Vector2 = xform.call(m["pos"] as Vector2)
+		var rp: Vector2 = _map_radar_point(m["pos"] as Vector2, center, heading, scale_px)
 		var rcol: Color = m.get("color", Color(0.42, 0.80, 1.0, 0.95)) as Color
 		var rad := float(m.get("size", 4.2))
 		draw_circle(rp, rad + 1.2, Color(0.04, 0.08, 0.14, 0.85))
@@ -215,8 +305,14 @@ func _draw_xiamen_radar() -> void:
 
 func _draw_xiamen_full() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), Color(0.22, 0.56, 0.76, 0.94), true)
-	var xform := func(pt: Vector2) -> Vector2: return _map_full_point(pt)
-	_draw_xiamen_layers(xform, 1.4, 2.6, true)
+
+	_ensure_baked_map()
+	if _bake_vp != null:
+		var tex := _bake_vp.get_texture()
+		if tex != null:
+			var tl := _map_full_point(world_bounds.position)
+			var br := _map_full_point(world_bounds.end)
+			draw_texture_rect(tex, Rect2(tl, br - tl), false)
 
 	# Draw clickable landmark pins
 	var fnt := ThemeDB.fallback_font
@@ -249,25 +345,32 @@ func _draw_xiamen_full() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), Color(0.86, 0.94, 1.0, 0.75), false, 2.0)
 
 
-func _draw_xiamen_layers(xform: Callable, minor_w: float, major_w: float, is_full: bool) -> void:
+func _draw_xiamen_layers_on(
+	canvas: Control,
+	xform: Callable,
+	minor_w: float,
+	major_w: float,
+	is_full: bool,
+	w_mult: float = 1.0
+) -> void:
 	for isl in islets:
 		if isl.size() >= 3:
-			draw_colored_polygon(_map_poly(isl, xform), Color(0.76, 0.84, 0.72, 1.0))
+			canvas.draw_colored_polygon(_map_poly(isl, xform), Color(0.76, 0.84, 0.72, 1.0))
 
 	if island_polygon.size() >= 3:
 		var mapped := _map_poly(island_polygon, xform)
-		draw_colored_polygon(mapped, Color(0.92, 0.93, 0.88, 1.0))
-		draw_polyline(mapped, Color(0.32, 0.56, 0.64, 0.9), 1.5, true)
+		canvas.draw_colored_polygon(mapped, Color(0.92, 0.93, 0.88, 1.0))
+		canvas.draw_polyline(mapped, Color(0.32, 0.56, 0.64, 0.9), 1.5 * w_mult, true)
 
 	for pk in parks:
 		if pk.size() >= 3:
-			draw_colored_polygon(_map_poly(pk, xform), Color(0.60, 0.80, 0.52, 0.95))
+			canvas.draw_colored_polygon(_map_poly(pk, xform), Color(0.60, 0.80, 0.52, 0.95))
 	for bc in beaches:
 		if bc.size() >= 3:
-			draw_colored_polygon(_map_poly(bc, xform), Color(0.95, 0.86, 0.64, 0.95))
+			canvas.draw_colored_polygon(_map_poly(bc, xform), Color(0.95, 0.86, 0.64, 0.95))
 	for lk in lakes:
 		if lk.size() >= 3:
-			draw_colored_polygon(_map_poly(lk, xform), Color(0.34, 0.68, 0.86, 1.0))
+			canvas.draw_colored_polygon(_map_poly(lk, xform), Color(0.34, 0.68, 0.86, 1.0))
 
 	for r_var in major_roads:
 		var r: Dictionary = r_var
@@ -285,15 +388,16 @@ func _draw_xiamen_layers(xform: Callable, minor_w: float, major_w: float, is_ful
 			wd = major_w * 1.6
 		elif is_full:
 			wd = minor_w
-		draw_polyline(_map_poly(pts, xform), col, wd, true)
+		canvas.draw_polyline(_map_poly(pts, xform), col, wd, true)
 
 	# Flagship Huandao main sprint corridor highlight (Siming -> Software Park II)
 	if main_track_polyline.size() >= 2:
 		var mapped_main := _map_poly(main_track_polyline, xform)
-		draw_polyline(mapped_main, Color(0.05, 0.14, 0.24, 0.85), major_w + 2.6, true)
-		draw_polyline(mapped_main, Color(0.14, 0.86, 1.0, 0.98), major_w + 0.6, true)
-		draw_circle(mapped_main[0], 5.0 if is_full else 3.5, Color(0.22, 0.95, 0.56))
-		draw_circle(mapped_main[mapped_main.size() - 1], 5.0 if is_full else 3.5, Color(1.0, 0.36, 0.22))
+		canvas.draw_polyline(mapped_main, Color(0.05, 0.14, 0.24, 0.85), major_w + 2.6 * w_mult, true)
+		canvas.draw_polyline(mapped_main, Color(0.14, 0.86, 1.0, 0.98), major_w + 0.6 * w_mult, true)
+		var end_r := (5.0 if is_full else 3.5) * w_mult
+		canvas.draw_circle(mapped_main[0], end_r, Color(0.22, 0.95, 0.56))
+		canvas.draw_circle(mapped_main[mapped_main.size() - 1], end_r, Color(1.0, 0.36, 0.22))
 
 
 func _draw_arrow(mp: Vector2, heading: float, rad: float, col: Color) -> void:
@@ -324,3 +428,17 @@ func _to_vec2_array(raw_pts: Array) -> PackedVector2Array:
 		var pt: Array = raw_pts[i]
 		arr[i] = Vector2(float(pt[0]), float(pt[1]))
 	return arr
+
+
+class _StaticMapBakeCanvas:
+	extends Control
+
+	var _owner_map: HudMinimap = null
+
+	func _init(owner_map: HudMinimap) -> void:
+		_owner_map = owner_map
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func _draw() -> void:
+		if _owner_map != null:
+			_owner_map._draw_bake_canvas(self)

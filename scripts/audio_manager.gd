@@ -160,6 +160,7 @@ var _smooth_roll_lin: float = 0.0
 var _smooth_skid_lin: float = 0.0
 var _last_impact_ms: int = 0
 var _is_driving_scene: bool = false
+var _scratch_weights: PackedFloat32Array = PackedFloat32Array()
 
 
 func _ready() -> void:
@@ -429,6 +430,7 @@ func _build_layer_entries(pool: Array[AudioStreamPlayer], defs: Array) -> Array[
 		p.stream = st
 		if st != null:
 			p.play()
+			p.stream_paused = true
 		out.append({
 			"player": p,
 			"s": float(d["s"]),
@@ -452,6 +454,7 @@ func _mute_layer_entries(entries: Array[Dictionary]) -> void:
 		var p := e.get("player") as AudioStreamPlayer
 		if p != null and is_instance_valid(p):
 			p.volume_db = SILENT_DB
+			p.stream_paused = true
 
 
 func play_music_mode(mode: String) -> void:
@@ -544,9 +547,11 @@ func attach_player_car(car: Node3D, car_id: String) -> void:
 	if _roll_player.stream != null and not _roll_player.playing:
 		_roll_player.volume_db = SILENT_DB
 		_roll_player.play()
+		_roll_player.stream_paused = true
 	if _skid_player.stream != null and not _skid_player.playing:
 		_skid_player.volume_db = SILENT_DB
 		_skid_player.play()
+		_skid_player.stream_paused = true
 
 
 func detach_player_car() -> void:
@@ -590,23 +595,30 @@ func _apply_bank(entries: Array[Dictionary], fev_p: float, master_gain: float, d
 	var n := entries.size()
 	if n == 0:
 		return
-	var raw_w := PackedFloat32Array()
-	raw_w.resize(n)
+	if _scratch_weights.size() < n:
+		_scratch_weights.resize(n)
 	var sum_sq := 0.0
 	for i in range(n):
 		var e: Dictionary = entries[i]
 		var w := _fev_layer_weight(fev_p, float(e["s"]), float(e["e"]), float(e["fi"]), float(e["fo"]))
-		raw_w[i] = w
+		_scratch_weights[i] = w
 		sum_sq += w * w
 	var norm := 1.0 / maxf(sqrt(sum_sq), 0.25) if sum_sq > 0.000001 else 0.0
 	var k_pitch := 1.0 - exp(-28.0 * delta)
 	for i in range(n):
 		var e: Dictionary = entries[i]
 		var p := e["player"] as AudioStreamPlayer
-		var lin := raw_w[i] * norm * master_gain
-		p.volume_db = linear_to_db(lin) if lin > 0.002 else SILENT_DB
-		var target_pitch := clampf(fev_p / maxf(float(e["ap"]), 0.01), 0.45, 2.20)
-		p.pitch_scale = lerpf(p.pitch_scale, target_pitch, k_pitch)
+		var lin := _scratch_weights[i] * norm * master_gain
+		if lin > 0.002:
+			if p.stream_paused:
+				p.stream_paused = false
+			p.volume_db = linear_to_db(lin)
+			var target_pitch := clampf(fev_p / maxf(float(e["ap"]), 0.01), 0.45, 2.20)
+			p.pitch_scale = lerpf(p.pitch_scale, target_pitch, k_pitch)
+		else:
+			if not p.stream_paused:
+				p.volume_db = SILENT_DB
+				p.stream_paused = true
 
 
 func _process(delta: float) -> void:
@@ -621,7 +633,9 @@ func _process(delta: float) -> void:
 		_mute_layer_entries(_eng_off_entries)
 		_mute_layer_entries(_trans_entries)
 		_roll_player.volume_db = SILENT_DB
+		_roll_player.stream_paused = true
 		_skid_player.volume_db = SILENT_DB
+		_skid_player.stream_paused = true
 		if _nitro_player.playing:
 			_nitro_player.stop()
 		return
@@ -671,7 +685,13 @@ func _process(delta: float) -> void:
 		target_roll = roll_gain * 0.38
 		_roll_player.pitch_scale = lerpf(0.68, 1.38, speed_t) * (0.76 if is_offroad else 1.0)
 	_smooth_roll_lin = lerpf(_smooth_roll_lin, target_roll, 1.0 - exp(-12.0 * delta))
-	_roll_player.volume_db = linear_to_db(_smooth_roll_lin) if _smooth_roll_lin > 0.002 else SILENT_DB
+	if _smooth_roll_lin > 0.002:
+		if _roll_player.stream_paused:
+			_roll_player.stream_paused = false
+		_roll_player.volume_db = linear_to_db(_smooth_roll_lin)
+	elif not _roll_player.stream_paused:
+		_roll_player.volume_db = SILENT_DB
+		_roll_player.stream_paused = true
 
 	# Drift tire screech & hard braking squeal.
 	var target_skid := 0.0
@@ -682,7 +702,13 @@ func _process(delta: float) -> void:
 			target_skid = clampf((kmh - 36.0) / 140.0, 0.15, 0.52) * 0.65
 		_skid_player.pitch_scale = lerpf(0.86, 1.24, clampf(slip_abs / 42.0, 0.0, 1.0))
 	_smooth_skid_lin = lerpf(_smooth_skid_lin, target_skid, 1.0 - exp(-14.0 * delta))
-	_skid_player.volume_db = linear_to_db(_smooth_skid_lin) if _smooth_skid_lin > 0.002 else SILENT_DB
+	if _smooth_skid_lin > 0.002:
+		if _skid_player.stream_paused:
+			_skid_player.stream_paused = false
+		_skid_player.volume_db = linear_to_db(_smooth_skid_lin)
+	elif not _skid_player.stream_paused:
+		_skid_player.volume_db = SILENT_DB
+		_skid_player.stream_paused = true
 
 	# Nitro state machine.
 	if boosting and not _was_boosting:

@@ -14,10 +14,10 @@ const BIT_BUILDING: int = 16
 const BIT_BEACH: int = 32
 const BIT_STEEP: int = 64
 
-const REGION_CELL: float = 1000.0
-const ACTIVE_REGION_RADIUS: int = 1   # 3x3 cells (~3 km) around player
-const UNLOAD_REGION_RADIUS: int = 2   # Keep distant cells unloaded to save Web VRAM/draw calls
-const MAX_REGIONS_PER_FRAME: int = 1
+const REGION_CELL: float = 250.0
+const ACTIVE_REGION_RADIUS: int = 3   # 7x7 cells (~1.75 km) around player, fine frustum culling
+const UNLOAD_REGION_RADIUS: int = 4   # Keep distant cells unloaded to save mobile/Web VRAM & draw calls
+const MAX_REGIONS_PER_FRAME: int = 3
 
 const VIS_END_NEAR: float = 840.0
 const VIS_END_FAR: float = 950.0
@@ -192,7 +192,7 @@ func build_priority_regions(spawn_pos: Vector3) -> void:
 		for dx in range(-ACTIVE_REGION_RADIUS, ACTIVE_REGION_RADIUS + 1):
 			var rk := Vector2i(ck.x + dx, ck.y + dz)
 			if _region_data.has(rk):
-				if abs(dx) <= 1 and abs(dz) <= 1:
+				if abs(dx) <= 2 and abs(dz) <= 2:
 					_instantiate_region(rk)
 				else:
 					_region_queue.append(rk)
@@ -362,8 +362,9 @@ func _prepare_prop_material(raw_mat: Material, mid: String) -> Material:
 		m.roughness = 0.16
 		m.metallic = 0.25
 		m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	elif is_cutout_candidate and (m.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED or _tex_has_alpha(m.albedo_texture)):
-		# Strict WebGL 2 ALPHA_SCISSOR cutout: no alpha-blend sorting halos or fillrate spikes.
+	elif is_cutout_candidate and m.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+		# Respect glTF alphaMode: keep opaque trunks/pots single-sided OPAQUE for TBDR Early-Z,
+		# and use strict ALPHA_SCISSOR cutout only on actual foliage/flower alpha surfaces.
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
 		m.alpha_scissor_threshold = 0.42
 		m.cull_mode = BaseMaterial3D.CULL_DISABLED
@@ -1054,7 +1055,8 @@ func _build_trackside_props() -> void:
 		var e: Dictionary = batches[mid]
 		var xforms: Array[Transform3D] = e["xforms"]
 		var colors: Array[Color] = e["colors"]
-		_emit_proto_multimesh(_static_root, "Track_%s" % mid, mid, xforms, colors, VIS_END_NEAR, false)
+		for bi in range(xforms.size()):
+			_add_to_region(mid, xforms[bi], colors[bi])
 		total_props += xforms.size()
 	_stats["trackside"] = total_props
 
@@ -1195,7 +1197,10 @@ func _build_beach_props() -> void:
 	for mid_var in batches.keys():
 		var mid: String = str(mid_var)
 		var e: Dictionary = batches[mid]
-		_emit_proto_multimesh(_static_root, "Beach_%s" % mid, mid, e["xforms"], e["colors"], VIS_END_NEAR, false)
+		var bxforms: Array[Transform3D] = e["xforms"]
+		var bcolors: Array[Color] = e["colors"]
+		for bi in range(bxforms.size()):
+			_add_to_region(mid, bxforms[bi], bcolors[bi])
 	_stats["beach"] = total
 	_stats["beach_sets"] = beach_detail
 
@@ -1270,11 +1275,10 @@ func _build_boats() -> void:
 					speed_xf.append(Transform3D(Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3.ONE * 0.55), Vector3(lx, LAKE_Y - 0.35, lz)))
 					done += 1
 
-	var empty_cols: Array[Color] = []
-	if not fish_xf.is_empty():
-		_emit_proto_multimesh(_static_root, "Boats_Fishing", "boat_fishing", fish_xf, empty_cols, VIS_END_FAR, false)
-	if not speed_xf.is_empty():
-		_emit_proto_multimesh(_static_root, "Boats_Speedboat", "boat_speedboat", speed_xf, empty_cols, VIS_END_FAR, false)
+	for xf in fish_xf:
+		_add_to_region("boat_fishing", xf, Color.WHITE)
+	for xf in speed_xf:
+		_add_to_region("boat_speedboat", xf, Color.WHITE)
 	_stats["boats"] = fish_xf.size() + speed_xf.size()
 	if not fish_xf.is_empty():
 		_stats["sample_boat"] = [fish_xf[0].origin.x, fish_xf[0].origin.y, fish_xf[0].origin.z]
@@ -1385,18 +1389,22 @@ func _instantiate_region(rk: Vector2i) -> void:
 	_loaded_regions[rk] = node
 
 
+func _uses_instance_color(mid: String) -> bool:
+	return mid.begins_with("tree_") or mid.begins_with("bush_") or mid.begins_with("rock_") or mid == "beach_umbrella"
+
+
 func _emit_proto_multimesh(
 	parent: Node3D,
 	base_name: String,
 	mid: String,
 	xforms: Array[Transform3D],
 	colors: Array[Color],
-	vis_end: float,
+	_vis_end: float,
 	cast_shadow: bool
 ) -> void:
 	if xforms.is_empty() or not _proto_parts.has(mid):
 		return
-	var use_col := (colors.size() == xforms.size())
+	var use_col := (colors.size() == xforms.size()) and _uses_instance_color(mid)
 	var parts: Array = _proto_parts[mid]
 	for pi in range(parts.size()):
 		var p: Dictionary = parts[pi]
@@ -1406,10 +1414,7 @@ func _emit_proto_multimesh(
 		mm.use_colors = use_col
 		mm.mesh = p["mesh"] as Mesh
 		mm.instance_count = xforms.size()
-		# Compute exact world-space AABB for reliable frustum culling across Metal/Vulkan/WebGL2.
-		# Keep visibility_range_end = 0.0 because Godot measures it from the MultiMesh AABB center
-		# (which hides spanning Track_/Beach_/Boats_ batches and nearby large region cells!).
-		# Streaming + camera.far = 900m handles distance culling cleanly without popping.
+		# Tight per-250m-cell world AABB gives accurate frustum culling without altering any model geometry.
 		var c_aabb := AABB()
 		var has_aabb := false
 		for i in range(xforms.size()):
@@ -1427,7 +1432,7 @@ func _emit_proto_multimesh(
 		mmi.name = "%s_p%d" % [base_name, pi]
 		mmi.multimesh = mm
 		if has_aabb:
-			mmi.custom_aabb = c_aabb.grow(32.0)
+			mmi.custom_aabb = c_aabb.grow(16.0)
 		mmi.material_override = p["mat"] as Material
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mmi.visibility_range_end = 0.0

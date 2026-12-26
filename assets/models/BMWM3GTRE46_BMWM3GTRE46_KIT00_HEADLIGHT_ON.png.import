@@ -3,9 +3,11 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://dkgyq223vkg32"
-path="res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_KIT00_HEADLIGHT_ON.png-cc1069a6966c2119a001b1e077acfef0.ctex"
+path.s3tc="res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_KIT00_HEADLIGHT_ON.png-cc1069a6966c2119a001b1e077acfef0.s3tc.ctex"
+path.etc2="res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_KIT00_HEADLIGHT_ON.png-cc1069a6966c2119a001b1e077acfef0.etc2.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "5bcb58a62c63b0f5ebf05ddff7453c83"
@@ -14,11 +16,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/BMWM3GTRE46_BMWM3GTRE46_KIT00_HEADLIGHT_ON.png"
-dest_files=["res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_KIT00_HEADLIGHT_ON.png-cc1069a6966c2119a001b1e077acfef0.ctex"]
+dest_files=["res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_KIT00_HEADLIGHT_ON.png-cc1069a6966c2119a001b1e077acfef0.s3tc.ctex", "res://.godot/imported/BMWM3GTRE46_BMWM3GTRE46_KIT00_HEADLIGHT_ON.png-cc1069a6966c2119a001b1e077acfef0.etc2.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7

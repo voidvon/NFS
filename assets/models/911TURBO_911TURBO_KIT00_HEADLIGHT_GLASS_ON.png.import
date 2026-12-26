@@ -3,9 +3,11 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://dg4k0b15qsyrl"
-path="res://.godot/imported/911TURBO_911TURBO_KIT00_HEADLIGHT_GLASS_ON.png-976391102e8718ae1b10d7d41f9fb942.ctex"
+path.s3tc="res://.godot/imported/911TURBO_911TURBO_KIT00_HEADLIGHT_GLASS_ON.png-976391102e8718ae1b10d7d41f9fb942.s3tc.ctex"
+path.etc2="res://.godot/imported/911TURBO_911TURBO_KIT00_HEADLIGHT_GLASS_ON.png-976391102e8718ae1b10d7d41f9fb942.etc2.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "8f50621eb3cbb0f2f83c57d89b3cbc2e"
@@ -14,11 +16,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/911TURBO_911TURBO_KIT00_HEADLIGHT_GLASS_ON.png"
-dest_files=["res://.godot/imported/911TURBO_911TURBO_KIT00_HEADLIGHT_GLASS_ON.png-976391102e8718ae1b10d7d41f9fb942.ctex"]
+dest_files=["res://.godot/imported/911TURBO_911TURBO_KIT00_HEADLIGHT_GLASS_ON.png-976391102e8718ae1b10d7d41f9fb942.s3tc.ctex", "res://.godot/imported/911TURBO_911TURBO_KIT00_HEADLIGHT_GLASS_ON.png-976391102e8718ae1b10d7d41f9fb942.etc2.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7

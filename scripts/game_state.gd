@@ -3,6 +3,11 @@ extends Node
 const MODELS_DIR: String = "res://assets/models"
 const HANDLING_JSON_PATH: String = "res://resources/nfsmw_handling.json"
 const DEFAULT_CAR_ID: String = "AMG_GT_BLACK_SERIES"
+const SETTINGS_PATH: String = "user://settings.cfg"
+const CONTROL_MODE_TILT: String = "tilt"
+const CONTROL_MODE_BUTTONS: String = "buttons"
+
+signal mobile_controls_changed
 
 const SCENE_HOME: String = "res://scenes/home.tscn"
 const SCENE_GARAGE: String = "res://scenes/garage.tscn"
@@ -106,21 +111,239 @@ const CAR_META: Dictionary = {
 }
 
 var selected_car_id: String = DEFAULT_CAR_ID
+var mobile_control_mode: String = CONTROL_MODE_BUTTONS
+var tilt_sensitivity: float = 1.0
+var tilt_zero_offset_deg: float = 0.0
+var show_fps_overlay: bool = true
 var _cars: Array[Dictionary] = []
 var _handling_data: Dictionary = {}
 var _scene_cache: Dictionary = {}
 var _transition_in_progress: bool = false
+var _fps_layer: CanvasLayer = null
+var _fps_panel: PanelContainer = null
+var _fps_main_label: Label = null
+var _fps_sub_label: Label = null
+var _fps_accum_t: float = 0.0
+var _fps_accum_frames: int = 0
+var _fps_max_dt: float = 0.0
+var _fps_last_scene_name: String = ""
 
 
 func _ready() -> void:
-	if OS.has_feature("android") or OS.has_feature("ios"):
-		Engine.max_fps = 0
+	mobile_control_mode = CONTROL_MODE_TILT if is_mobile_platform() else CONTROL_MODE_BUTTONS
+	_load_user_settings()
+	if is_mobile_platform():
+		# Cap at 60 FPS on mobile to avoid menu/showroom thermal throttling before racing.
+		Engine.max_fps = 60
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+		call_deferred("apply_mobile_viewport_scale", get_viewport())
 	_register_driving_actions()
 	_load_handling_data()
 	_discover_cars()
 	if not has_car(selected_car_id) and not _cars.is_empty():
 		selected_car_id = str(_cars[0]["id"])
+	_build_fps_overlay()
+
+
+func _process(delta: float) -> void:
+	if _fps_layer == null or not show_fps_overlay:
+		return
+	_fps_accum_t += delta
+	_fps_accum_frames += 1
+	if delta > _fps_max_dt:
+		_fps_max_dt = delta
+	if _fps_accum_t < 0.25:
+		return
+	var avg_dt := _fps_accum_t / float(maxi(_fps_accum_frames, 1))
+	var fps_val := int(roundf(1.0 / maxf(avg_dt, 0.0001)))
+	var avg_ms := avg_dt * 1000.0
+	var peak_ms := _fps_max_dt * 1000.0
+	_fps_accum_t = 0.0
+	_fps_accum_frames = 0
+	_fps_max_dt = 0.0
+
+	_update_fps_overlay_dock()
+	if _fps_main_label != null:
+		_fps_main_label.text = "%d FPS · %.1fms" % [fps_val, avg_ms]
+		var col := Color(0.32, 0.96, 0.56, 1.0)
+		if fps_val < 35:
+			col = Color(1.0, 0.34, 0.26, 1.0)
+		elif fps_val < 52:
+			col = Color(1.0, 0.78, 0.24, 1.0)
+		_fps_main_label.add_theme_color_override("font_color", col)
+	if _fps_sub_label != null:
+		var vp := get_viewport()
+		var scale_3d := vp.scaling_3d_scale if vp != null else 1.0
+		var msaa_txt := "MSAA关"
+		if vp != null:
+			match vp.msaa_3d:
+				Viewport.MSAA_2X:
+					msaa_txt = "MSAA2x"
+				Viewport.MSAA_4X:
+					msaa_txt = "MSAA4x"
+				Viewport.MSAA_8X:
+					msaa_txt = "MSAA8x"
+		_fps_sub_label.text = "峰值 %.0fms · %.0f%% · %s" % [peak_ms, scale_3d * 100.0, msaa_txt]
+
+
+func set_fps_overlay_visible(on: bool) -> void:
+	show_fps_overlay = on
+	if _fps_layer != null:
+		_fps_layer.visible = on
+	_save_user_settings()
+	mobile_controls_changed.emit()
+
+
+func _build_fps_overlay() -> void:
+	_fps_layer = CanvasLayer.new()
+	_fps_layer.name = "FpsOverlay"
+	_fps_layer.layer = 95
+	_fps_layer.process_mode = Node.PROCESS_MODE_ALWAYS
+	_fps_layer.visible = show_fps_overlay
+	add_child(_fps_layer)
+
+	_fps_panel = PanelContainer.new()
+	_fps_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.03, 0.045, 0.08, 0.76)
+	sb.border_color = Color(0.45, 0.65, 0.88, 0.55)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(10)
+	sb.content_margin_left = 10.0
+	sb.content_margin_right = 10.0
+	sb.content_margin_top = 6.0
+	sb.content_margin_bottom = 6.0
+	_fps_panel.add_theme_stylebox_override("panel", sb)
+	_fps_layer.add_child(_fps_panel)
+
+	var vb := VBoxContainer.new()
+	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_theme_constant_override("separation", 1)
+	_fps_panel.add_child(vb)
+
+	_fps_main_label = Label.new()
+	_fps_main_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_fps_main_label.text = "-- FPS · --ms"
+	_fps_main_label.add_theme_font_size_override("font_size", 16)
+	_fps_main_label.add_theme_color_override("font_color", Color(0.32, 0.96, 0.56, 1.0))
+	_fps_main_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
+	_fps_main_label.add_theme_constant_override("shadow_offset_y", 1)
+	vb.add_child(_fps_main_label)
+
+	_fps_sub_label = Label.new()
+	_fps_sub_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_fps_sub_label.text = "峰值 --ms"
+	_fps_sub_label.add_theme_font_size_override("font_size", 11)
+	_fps_sub_label.add_theme_color_override("font_color", Color(0.76, 0.86, 0.96, 0.92))
+	vb.add_child(_fps_sub_label)
+	_update_fps_overlay_dock()
+
+
+func _update_fps_overlay_dock() -> void:
+	if _fps_panel == null:
+		return
+	var tree := get_tree()
+	var sc: Node = tree.current_scene if tree != null else null
+	var sc_name: String = str(sc.name) if sc != null else ""
+	if sc_name == _fps_last_scene_name:
+		return
+	_fps_last_scene_name = sc_name
+	if sc_name == "Race" or sc_name == "FreeRoam":
+		# Sit cleanly directly below TopLeftPanel (clear of minimap, reverse bar & touch zones).
+		_fps_panel.anchor_left = 0.0
+		_fps_panel.anchor_right = 0.0
+		_fps_panel.anchor_top = 0.0
+		_fps_panel.anchor_bottom = 0.0
+		_fps_panel.grow_horizontal = Control.GROW_DIRECTION_END
+		_fps_panel.offset_left = 24.0
+		_fps_panel.offset_right = 204.0
+		_fps_panel.offset_top = 178.0 if sc_name == "FreeRoam" else 148.0
+		_fps_panel.offset_bottom = _fps_panel.offset_top + 48.0
+	else:
+		# Home / Garage: sit cleanly at Top-Right clear of all menus.
+		_fps_panel.anchor_left = 1.0
+		_fps_panel.anchor_right = 1.0
+		_fps_panel.anchor_top = 0.0
+		_fps_panel.anchor_bottom = 0.0
+		_fps_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+		_fps_panel.offset_left = -204.0
+		_fps_panel.offset_right = -24.0
+		_fps_panel.offset_top = 18.0
+		_fps_panel.offset_bottom = 66.0
+
+
+func is_mobile_platform() -> bool:
+	return OS.has_feature("android") or OS.has_feature("ios")
+
+
+func set_mobile_control_mode(mode: String) -> void:
+	var norm := CONTROL_MODE_TILT if mode == CONTROL_MODE_TILT else CONTROL_MODE_BUTTONS
+	if mobile_control_mode == norm:
+		return
+	mobile_control_mode = norm
+	_save_user_settings()
+	mobile_controls_changed.emit()
+
+
+func toggle_mobile_control_mode() -> String:
+	var next_mode := CONTROL_MODE_BUTTONS if mobile_control_mode == CONTROL_MODE_TILT else CONTROL_MODE_TILT
+	set_mobile_control_mode(next_mode)
+	return mobile_control_mode
+
+
+func get_mobile_control_mode_label() -> String:
+	return "重力感应" if mobile_control_mode == CONTROL_MODE_TILT else "屏幕按键"
+
+
+func set_tilt_sensitivity(val: float) -> void:
+	var clamped := clampf(val, 0.5, 1.6)
+	if absf(tilt_sensitivity - clamped) < 0.005:
+		return
+	tilt_sensitivity = clamped
+	_save_user_settings()
+	mobile_controls_changed.emit()
+
+
+func set_tilt_zero_offset_deg(deg_val: float) -> void:
+	tilt_zero_offset_deg = clampf(deg_val, -25.0, 25.0)
+	_save_user_settings()
+	mobile_controls_changed.emit()
+
+
+func _load_user_settings() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS_PATH) != OK:
+		return
+	var default_mode := CONTROL_MODE_TILT if is_mobile_platform() else CONTROL_MODE_BUTTONS
+	var loaded_mode := str(cfg.get_value("controls", "mode", default_mode))
+	mobile_control_mode = CONTROL_MODE_TILT if loaded_mode == CONTROL_MODE_TILT else CONTROL_MODE_BUTTONS
+	tilt_sensitivity = clampf(float(cfg.get_value("controls", "tilt_sensitivity", 1.0)), 0.5, 1.6)
+	tilt_zero_offset_deg = clampf(float(cfg.get_value("controls", "tilt_zero_offset_deg", 0.0)), -25.0, 25.0)
+	show_fps_overlay = bool(cfg.get_value("display", "show_fps_overlay", true))
+
+
+func _save_user_settings() -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(SETTINGS_PATH)
+	cfg.set_value("controls", "mode", mobile_control_mode)
+	cfg.set_value("controls", "tilt_sensitivity", tilt_sensitivity)
+	cfg.set_value("controls", "tilt_zero_offset_deg", tilt_zero_offset_deg)
+	cfg.set_value("display", "show_fps_overlay", show_fps_overlay)
+	cfg.save(SETTINGS_PATH)
+
+
+## Caps mobile 3D render short edge cleanly (~720p) while leaving desktop untouched.
+func apply_mobile_viewport_scale(vp: Viewport) -> void:
+	if vp == null or not (OS.has_feature("android") or OS.has_feature("ios")):
+		return
+	var sz := Vector2i(vp.get_visible_rect().size)
+	var short_edge := mini(sz.x, sz.y)
+	var target_scale := 0.75
+	if short_edge > 720:
+		target_scale = clampf(720.0 / float(short_edge), 0.50, 0.75)
+	vp.scaling_3d_scale = target_scale
+	vp.msaa_3d = Viewport.MSAA_DISABLED
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 
 
 func _load_handling_data() -> void:
