@@ -7,6 +7,7 @@ signal restart_requested
 
 enum Page { MAIN, SETTINGS }
 
+const ICON_MAP: Texture2D = preload("res://assets/ui/home/icon_free_roam.svg")
 const ICON_GARAGE: Texture2D = preload("res://assets/ui/home/icon_garage.svg")
 const ICON_SETTINGS: Texture2D = preload("res://assets/ui/home/icon_settings.svg")
 
@@ -14,6 +15,10 @@ const ICON_SETTINGS: Texture2D = preload("res://assets/ui/home/icon_settings.svg
 @export var restart_subtitle: String = "RESTART · 重新出发"
 @export var title_text: String = "游戏暂停"
 @export var subtitle_text: String = "GAME PAUSED · 赛道驾驶已暂停"
+
+# PauseOverlay owns pause and HUD state for both map entry paths.
+var full_map := FullMapOverlay.new()
+var _map_active := false
 
 var _styles: Dictionary = {}
 var _root: Control
@@ -66,6 +71,8 @@ var _shortcuts_data: Array[Dictionary] = [
 func _ready() -> void:
 	layer = 50
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(full_map)
+	full_map.closed.connect(_on_map_closed)
 	_styles = SlideMenuKit.create_style_bundle()
 	_build_ui()
 	SlideMenuKit.rebuild_shortcuts(_shortcuts_row, _shortcuts_data)
@@ -85,6 +92,16 @@ func _exit_tree() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	var map_key: bool = event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_M
+	if _map_active:
+		if map_key or event.is_action_pressed("game_pause"):
+			full_map.close()
+			get_viewport().set_input_as_handled()
+		return
+	if map_key and _is_open and _current_page == Page.MAIN:
+		open_map()
+		get_viewport().set_input_as_handled()
+		return
 	if not event.is_action_pressed("game_pause"):
 		return
 	if _is_open:
@@ -122,7 +139,29 @@ func set_shortcuts(items: Array[Dictionary]) -> void:
 
 
 func is_open() -> bool:
-	return _is_open
+	return _is_open or _map_active
+
+
+func open_map() -> void:
+	if _map_active or (_root.visible and not _is_open):
+		return
+	_map_active = true
+	_root.hide()
+	if not _is_open:
+		get_tree().paused = true
+		_fade_bound_hud(false)
+		opened.emit()
+	full_map.open(_is_open)
+
+
+func _on_map_closed(teleported: bool) -> void:
+	_map_active = false
+	if _is_open and not teleported:
+		_root.show()
+		return
+	_close_instant()
+	_fade_bound_hud(true)
+	resumed.emit()
 
 
 func get_current_page() -> int:
@@ -137,7 +176,7 @@ func toggle() -> void:
 
 
 func open() -> void:
-	if _is_open:
+	if is_open():
 		return
 	var fresh := not _root.visible
 	_is_open = true
@@ -507,6 +546,9 @@ func _build_main_page(parent: Control) -> void:
 	_main_page.add_child(items)
 
 	var resume := _add_action_row(items, "继续游戏", "RESUME · 返回赛道驾驶", _make_play_icon(), true, close)
+	var map_entry := _add_action_row(
+		items, "全岛地图", "ISLAND MAP · 查看路网与赛事路线", _make_tex_icon(ICON_MAP, Color.WHITE), false, open_map
+	)
 	var restart := _add_action_row(
 		items, restart_label, restart_subtitle, _make_restart_icon(), false, _on_restart_pressed
 	)
@@ -535,6 +577,7 @@ func _build_main_page(parent: Control) -> void:
 	_main_nodes = [
 		header,
 		resume["btn"] as Control,
+		map_entry["btn"] as Control,
 		restart["btn"] as Control,
 		settings["btn"] as Control,
 		garage["btn"] as Control,

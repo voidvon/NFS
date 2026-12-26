@@ -8,7 +8,6 @@ var _camera: ChaseCamera
 var _pause_overlay: PauseOverlay
 var _touch_controls: TouchControls
 var _touch_user_enabled: bool = false
-var _full_map_overlay: FullMapOverlay
 var _scene_ready: bool = false
 var _track_wp_hint: int = HuandaoTrackBuilder.START_SAMPLE_IDX
 var _hud_area_accum: float = 1.0
@@ -24,7 +23,7 @@ func _ready() -> void:
 	_touch_user_enabled = GameState.is_mobile_platform()
 	if not LoadingOverlay.is_showing():
 		LoadingOverlay.show_loading(
-			"厦门岛自由模式", "正在初始化渲染环境…", 0.08, "提示：按 M 打开全岛地图 · 按 N 切换白天/日落/夜间/动态时间"
+			"厦门岛自由模式", "正在初始化渲染环境…", 0.08, "提示：暂停菜单或 M 打开全岛地图 · 按 N 切换白天/日落/夜间/动态时间"
 		)
 	else:
 		LoadingOverlay.set_progress(0.42, "正在初始化天空与光照环境…")
@@ -99,11 +98,12 @@ func _ready() -> void:
 
 	var start_xform := _huandao.get_start_transform()
 	_hud.minimap.load_xiamen_overview(_world.overview)
+	if _huandao.has_drive_area:
+		for stage in _huandao.get_map_stages():
+			_hud.minimap.open_routes.append(stage.line)
 	_hud.minimap.main_track_polyline = _huandao.route_polyline_2d
 	_hud.minimap.home_pos = Vector2(start_xform.origin.x, start_xform.origin.z)
 	_hud.minimap.radar_radius = 240.0
-
-	_build_full_map_overlay()
 
 	_player_car = ArcadeCar.new()
 	_player_car.name = "PlayerCar"
@@ -127,6 +127,8 @@ func _ready() -> void:
 	_camera.set_target(_player_car)
 
 	_pause_overlay = PauseOverlay.new()
+	_pause_overlay.full_map.waypoint_selected.connect(_jump_to_track_waypoint)
+	_pause_overlay.full_map.landmark_selected.connect(_on_landmark_selected)
 	_pause_overlay.subtitle_text = "FREE ROAM PAUSED · 厦门岛自由模式"
 	_pause_overlay.restart_label = "回到起点"
 	_pause_overlay.restart_subtitle = "TELEPORT START · 传送回演武大桥"
@@ -148,6 +150,7 @@ func _ready() -> void:
 	_pause_overlay.opened.connect(_sync_touch_controls)
 	_pause_overlay.resumed.connect(_sync_touch_controls)
 	add_child(_pause_overlay)
+	_pause_overlay.full_map.setup_map(_hud.minimap, _huandao)
 	_pause_overlay.bind_touch_controls(_touch_controls)
 	_pause_overlay.bind_hud(_hud)
 
@@ -167,22 +170,6 @@ func _ready() -> void:
 	await get_tree().process_frame
 	if is_inside_tree():
 		LoadingOverlay.finish_and_hide(0.10)
-
-
-func _build_full_map_overlay() -> void:
-	_full_map_overlay = FullMapOverlay.new()
-	_full_map_overlay.waypoint_selected.connect(_jump_to_track_waypoint)
-	_full_map_overlay.landmark_selected.connect(_on_landmark_selected)
-	_full_map_overlay.opened.connect(_sync_touch_controls)
-	_full_map_overlay.closed.connect(_sync_touch_controls)
-	add_child(_full_map_overlay)
-	_full_map_overlay.bind_hud(_hud)
-	_full_map_overlay.setup_map(_world.overview, _huandao.route_polyline_2d, _huandao.waypoints)
-
-
-func _toggle_full_map() -> void:
-	if _full_map_overlay != null:
-		_full_map_overlay.toggle()
 
 
 func _exit_tree() -> void:
@@ -231,7 +218,6 @@ func _toggle_touch_controls() -> void:
 func _sync_touch_controls() -> void:
 	var show_touch := (
 		_touch_user_enabled
-		and (_full_map_overlay == null or not _full_map_overlay.is_open())
 		and (_pause_overlay == null or not _pause_overlay.is_open())
 	)
 	if _player_car != null and _touch_user_enabled:
@@ -251,7 +237,7 @@ func _jump_to_track_waypoint(wp_idx: int) -> void:
 
 
 func _on_landmark_selected(idx: int) -> void:
-	if _player_car == null:
+	if _player_car == null or not _world.can_teleport_to(idx):
 		return
 	var xform := _world.get_teleport_transform(idx)
 	_player_car.reset_to_transform(xform)
@@ -264,7 +250,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not _scene_ready:
 		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_M:
-		_toggle_full_map()
+		_pause_overlay.open_map()
 		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_V:
 		_toggle_touch_controls()
@@ -273,10 +259,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		GameState.cycle_time_of_day()
 		return
 	if event.is_action_pressed("game_pause"):
-		if _full_map_overlay != null and _full_map_overlay.is_open():
-			_full_map_overlay.close()
-		else:
-			_pause_overlay.toggle()
+		_pause_overlay.toggle()
 	elif event.is_action_pressed("drive_camera"):
 		_camera.cycle_view()
 	elif event.is_action_pressed("drive_auto_accel") and _player_car != null:
@@ -338,8 +321,6 @@ func _update_hud(delta: float = 0.08) -> void:
 		}
 	]
 	_hud.minimap.set_markers(mk)
-	if _full_map_overlay != null and _full_map_overlay.is_open():
-		_full_map_overlay.set_markers(mk)
 
 
 func _setup_environment() -> void:

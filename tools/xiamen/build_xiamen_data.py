@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import shutil
@@ -452,6 +453,32 @@ def infer_building_style_height(tags: dict, area: float, district: str) -> Tuple
 
 def chunk_key(x: float, z: float) -> Tuple[int, int]:
     return (int(math.floor(x / CHUNK_SIZE)), int(math.floor(z / CHUNK_SIZE)))
+
+
+def build_map_roads() -> None:
+    """Bake the road centerlines without loading any chunks in the map UI."""
+    manifest = json.loads((OUT_DIR / "xiamen_manifest.json").read_text(encoding="utf-8"))
+    layers = {"local": [], "arterial": [], "express": []}
+    for chunk in manifest["chunks"]:
+        path = CHUNKS_DIR / Path(chunk["file"]).name
+        for road in json.loads(path.read_text(encoding="utf-8"))["roads"]:
+            kind = road["class"]
+            if kind in ("apron", "taxiway", "runway") or len(road["pts"]) < 2:
+                continue
+            if kind in ("motorway", "trunk"):
+                layer = "express"
+            elif kind == "primary" or road.get("stage_network"):
+                layer = "arterial"
+            else:
+                layer = "local"
+            # Keep the endpoints of each run. At full zoom a world meter is < 1 px.
+            points = rdp(road["pts"], 1.5)
+            # The active race and Free Roam replace different OSM ways at runtime.
+            layers[layer].append([road["id"], [[round(x), round(z)] for x, z in points]])
+
+    path = OUT_DIR / "xiamen_map_roads.json"
+    path.write_text(json.dumps(layers, separators=(",", ":")) + "\n", encoding="utf-8")
+    print(f"Island map: {sum(map(len, layers.values()))} roads, {path.stat().st_size} bytes")
 
 
 def main() -> int:
@@ -1049,6 +1076,7 @@ def main() -> int:
     }
     man_path = OUT_DIR / "xiamen_manifest.json"
     man_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    build_map_roads()
 
     # 6. Render crisp verification preview PNG
     W, H = 1400, 1400
@@ -1139,4 +1167,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--map-only", action="store_true", help="Rebuild just the map from existing chunks")
+    if parser.parse_args().map_only:
+        build_map_roads()
+    else:
+        raise SystemExit(main())

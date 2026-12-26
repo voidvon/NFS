@@ -3,6 +3,7 @@ extends Node3D
 
 const TRACK_JSON_PATH: String = "res://resources/xiamen/huandao_main_track.json"
 const STAGE_NETWORK_JSON_PATH: String = "res://resources/xiamen/xiamen_track_network.json"
+const DRIVE_AREA_PATH := "res://resources/xiamen/xiamen_drive_area.bin"
 const ENV_TEX_DIR: String = "res://assets/textures/env"
 const ENV_MODEL_DIR: String = "res://assets/models/env"
 const TRACK_PROP_IDS: Array[String] = [
@@ -32,8 +33,12 @@ var finish_sample_idx: int = 0
 var start_gantry_title: String = "起点 · 演武大桥（双子塔）"
 var finish_gantry_title: String = "终点 · 软件园二期"
 var stage_meta: Dictionary = {}
+var _map_stages: Array[Dictionary] = []
+var _stage_grid: Dictionary = {}  # 40 m cells. All open race roads, or just the current race.
+var stage_clear_hw := 0.0
 var stage_edges: Dictionary = {}  # Canonical direction, independent of race start and reversal.
 var is_stage_track: bool = false
+var has_drive_area := false
 var _stage_chevrons: Array = []
 
 var _mats: Dictionary = {}
@@ -412,14 +417,85 @@ func _load_data() -> void:
 		route_polyline_2d.append(Vector2(float(last["x"]), float(last["z"])))
 
 
-func _load_stage_data(stage_id: String) -> bool:
+func _cache_stage_point(point: Vector3) -> void:
+	var cell := Vector2i(floori(point.x / 40.0), floori(point.z / 40.0))
+	if not _stage_grid.has(cell):
+		_stage_grid[cell] = [] as Array[Vector3]
+	_stage_grid[cell].append(point)
+
+
+func at_open_junction(pos: Vector3, margin: float) -> bool:
+	if not has_drive_area:
+		return false
+	var radius := stage_clear_hw + margin
+	return nearest_stage_sample(pos.x, pos.z, radius).x < radius
+
+
+func nearest_stage_sample(px: float, pz: float, max_r: float) -> Vector4:
+	# Returns Vector4(min_dist, track_y, 0, 0); x >= 9999.0 if outside max_r
+	if _stage_grid.is_empty():
+		return Vector4(99999.0, 0.0, 0.0, 0.0)
+	var cx := int(floor(px / 40.0))
+	var cz := int(floor(pz / 40.0))
+	var best_d2 := max_r * max_r
+	var best_y := 0.0
+	var found := false
+	for dz in range(-1, 2):
+		for dx in range(-1, 2):
+			var k := Vector2i(cx + dx, cz + dz)
+			if not _stage_grid.has(k):
+				continue
+			var bucket: Array[Vector3] = _stage_grid[k]
+			for sp in bucket:
+				var ddx := px - sp.x
+				var ddz := pz - sp.z
+				var d2 := ddx * ddx + ddz * ddz
+				if d2 < best_d2:
+					best_d2 = d2
+					best_y = sp.y
+					found = true
+	if not found:
+		return Vector4(99999.0, 0.0, 0.0, 0.0)
+	return Vector4(sqrt(best_d2), best_y, 0.0, 0.0)
+
+
+func get_map_stages() -> Array[Dictionary]:
+	if _map_stages.is_empty():
+		_read_stage_network()
+	return _map_stages
+
+
+func _read_stage_network() -> Dictionary:
 	if not FileAccess.file_exists(STAGE_NETWORK_JSON_PATH):
 		push_warning("Missing stage track network: %s" % STAGE_NETWORK_JSON_PATH)
-		return false
+		return {}
 	var parsed = JSON.parse_string(FileAccess.get_file_as_string(STAGE_NETWORK_JSON_PATH))
 	if not (parsed is Dictionary):
-		return false
-	var stages_arr: Array = (parsed as Dictionary).get("stages", [])
+		return {}
+	# The Free Roam deck and the map both use only the timed sections.
+	_stage_grid.clear()
+	stage_clear_hw = 0.0
+	_map_stages.clear()
+	for stage in parsed.get("stages", []):
+		var line := PackedVector2Array()
+		if not is_stage_track:
+			stage_clear_hw = maxf(stage_clear_hw, stage.width_m * 0.5 + 0.8)
+		for i in range(stage.start_idx, stage.finish_idx + 1):
+			var pt: Array = stage.pts[i]
+			line.append(Vector2(pt[0], pt[2]))
+			if not is_stage_track:
+				var h := float(pt[1]) + TRACK_Y_OFFSET
+				_cache_stage_point(Vector3(pt[0], h, pt[2]))
+		_map_stages.append({
+			"id": stage.id, "title": stage.card_title, "location": stage.location,
+			"length_km": stage.length_km, "line": line,
+		})
+	return parsed
+
+
+func _load_stage_data(stage_id: String) -> bool:
+	var parsed := _read_stage_network()
+	var stages_arr: Array = parsed.get("stages", [])
 	if stages_arr.is_empty():
 		return false
 
@@ -438,6 +514,7 @@ func _load_stage_data(stage_id: String) -> bool:
 				stage_edges[edge["id"]] = edge
 				break
 	road_half_width = float(chosen.get("width_m", 13.0)) * 0.5
+	stage_clear_hw = road_half_width
 	start_sample_idx = int(chosen.get("start_idx", 12))
 	finish_sample_idx = int(chosen.get("finish_idx", 0))
 	start_gantry_title = str(chosen.get("start_title", "起点"))
@@ -461,6 +538,7 @@ func _load_stage_data(stage_id: String) -> bool:
 	for i in range(n):
 		var p: Array = raw_pts[i]
 		pos_arr[i] = Vector3(float(p[0]), float(p[1]), float(p[2]))
+		_cache_stage_point(pos_arr[i] + Vector3.UP * TRACK_Y_OFFSET)
 		is_bridge_arr[i] = 1 if (p.size() >= 4 and int(p[3]) != 0) else 0
 		surf_y_arr[i] = float(p[4]) if p.size() >= 5 else float(p[1])
 
@@ -671,6 +749,99 @@ func _init_materials() -> void:
 	_mats["lamp_bulb"] = bulb_mat
 
 
+# The same closed perimeter runs through loaded and unloaded city chunks. At a
+# junction only its outer edge gets a wall, never the seam between the two roads.
+func _append_boundary(
+	visual: SurfaceTool, walls: SurfaceTool, a: Vector3, b: Vector3, u: float, closed: bool
+) -> void:
+	var inward := Vector3.UP.cross(b - a).normalized()
+	var top := Vector3.UP * (1.43 if closed else 0.88)
+	var uv_a := Vector2(u, 0)
+	var uv_b := Vector2(u + a.distance_to(b), 0)
+	var uv_h := Vector2(0, top.y)
+	if not closed:
+		uv_a = Vector2(uv_a.x * 0.15, 1)
+		uv_b = Vector2(uv_b.x * 0.15, 1)
+		uv_h = Vector2.UP
+	_push_inward_wall_quad_uv(
+		visual, a, b, b + top, a + top, inward, uv_a, uv_b, uv_b + uv_h, uv_a + uv_h
+	)
+	# Extend the collider below the curb and above the visible panel for jumps.
+	_push_inward_wall_quad_uv(
+		walls, a - Vector3.UP, b - Vector3.UP, b + Vector3.UP * 5, a + Vector3.UP * 5,
+		inward, Vector2.ZERO, Vector2.ONE, Vector2.ONE, Vector2.ZERO
+	)
+
+
+func _build_drive_area(
+	file: FileAccess, rail: SurfaceTool, walls: SurfaceTool, blocks: SurfaceTool
+) -> bool:
+	var length := file.get_32()
+	var payload := file.get_buffer(file.get_length() - file.get_position())
+	var data := payload.decompress(length, FileAccess.COMPRESSION_DEFLATE)
+	if data.size() != length or length < 12:
+		return false
+	var vertices := data.decode_u32(0)
+	var spans := data.decode_u32(4)
+	var count := data.decode_u32(8)
+	var flags := 12 + vertices * 12
+	var indices := flags + spans
+	if spans > vertices or count % 3 != 0 or indices + count * 2 != length:
+		return false
+	var points := data.slice(12, flags).to_vector3_array()
+	for i in points.size():
+		points[i].y += TRACK_Y_OFFSET
+	var deck := SurfaceTool.new()
+	deck.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in range(indices, length, 2):
+		var point := points[data.decode_u16(i)]
+		deck.set_uv(Vector2(point.x, point.z) * 0.15)
+		deck.add_vertex(point)
+	deck.generate_normals()
+	var mesh := deck.commit()
+	var asphalt := _make_mat("road_asphalt_coastal.png", Color(0.88, 0.88, 0.88), 0.88)
+	_mats["roam_asphalt"] = asphalt
+	mesh.surface_set_material(0, asphalt)
+	var surface := MeshInstance3D.new()
+	surface.name = "OpenStageRoads"
+	surface.mesh = mesh
+	surface.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(surface)
+	_add_track_collider("OpenStageCollider", mesh, "track_asphalt")
+
+	(_mats["guardrail"] as StandardMaterial3D).cull_mode = BaseMaterial3D.CULL_DISABLED
+	var u := 0.0
+	for i in range(spans - 1):
+		var kind := data[flags + i]
+		if kind == 0:
+			continue
+		if i == 0 or data[flags + i - 1] != kind:
+			u = 0.0
+			if kind == 2:
+				# Centre the repeating signs on the whole barricade, including bends.
+				var run := 0.0
+				var j := i
+				while j < spans - 1 and data[flags + j] == 2:
+					run += points[j].distance_to(points[j + 1])
+					j += 1
+				u = -run * 0.5 + 2.0 * (maxf(1, roundf(run / 4.0)) - 1.0)
+		var a := points[i]
+		var b := points[i + 1]
+		_append_boundary(blocks if kind == 2 else rail, walls, a, b, u, kind == 2)
+		u += a.distance_to(b)
+	return true
+
+
+func _add_track_collider(body_name: String, mesh: ArrayMesh, surface: String) -> void:
+	var body := StaticBody3D.new()
+	body.name = body_name
+	body.set_meta("surface_type", surface)
+	var col := CollisionShape3D.new()
+	col.shape = mesh.create_trimesh_shape()
+	body.add_child(col)
+	add_child(body)
+
+
 func _build_road_curbs_and_colliders() -> void:
 	var road_st := SurfaceTool.new()
 	road_st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -696,7 +867,34 @@ func _build_road_curbs_and_colliders() -> void:
 	var curb_w := 1.4
 	var wall_offset := road_half_width + curb_w
 
-	var wall_col_h := 2.4 if is_stage_track else 1.4
+	var block_st := SurfaceTool.new()
+	block_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var block_mat := ShaderMaterial.new()
+	block_mat.shader = preload("res://shaders/road_closed.gdshader")
+	var race_blocks := PackedByteArray()
+	race_blocks.resize((samples.size() - 1) * 2)
+	has_drive_area = false
+	var file := FileAccess.open(DRIVE_AREA_PATH, FileAccess.READ)
+	if file and file.get_buffer(4).get_string_from_ascii() == "XDA2":
+		var header := file.get_pascal_string()
+		if is_stage_track:
+			var masks: Dictionary = JSON.parse_string(header)
+			for slot in masks.get(stage_meta.id, []):
+				if int(slot) >= 0 and int(slot) < race_blocks.size():
+					race_blocks[int(slot)] = 1
+		else:
+			has_drive_area = _build_drive_area(file, rail_st, wall_col_st, block_st)
+	if has_drive_area:
+		get_map_stages()
+	else:
+		if not is_stage_track:
+			push_error("Missing drive area. Rebuild with tools/xiamen/build_drive_area.py")
+		# Close the absolute ends only, leaving all six grid slots and the full runoff.
+		for idx in [0, samples.size() - 1]:
+			var p := get_sample_pos(idx)
+			var side := get_sample_right(idx) * wall_offset * (1.0 if idx == 0 else -1.0)
+			_append_boundary(block_st, wall_col_st, p - side, p + side, -wall_offset, true)
+	var wall_col_h := 5.0
 	for i in range(samples.size() - 1):
 		var a: Dictionary = samples[i]
 		var b: Dictionary = samples[i + 1]
@@ -783,13 +981,48 @@ func _build_road_curbs_and_colliders() -> void:
 				Vector2.DOWN
 			)
 
+			var inward_n := -(ra + rb).normalized() * side
+			# Concrete side beam underneath elevated bridge deck (ends at y=0 to avoid coplanar overlap with guardrail)
+			if is_bridge or pa.y > 0.6 or pb.y > 0.6:
+				var sk_in_a := -ra * (side * 0.25)
+				var sk_in_b := -rb * (side * 0.25)
+				_push_inward_wall_quad_uv(
+					deck_skirt_st,
+					c_out_a + Vector3(0.0, -1.1, 0.0),
+					c_out_b + Vector3(0.0, -1.1, 0.0),
+					c_out_b,
+					c_out_a,
+					-inward_n,
+					Vector2(sa * 0.08, 1.0),
+					Vector2(sb * 0.08, 1.0),
+					Vector2(sb * 0.08, 0.0),
+					Vector2(sa * 0.08, 0.0),
+				)
+				_push_inward_wall_quad_uv(
+					deck_skirt_st,
+					c_out_a + sk_in_a + Vector3(0.0, -1.1, 0.0),
+					c_out_b + sk_in_b + Vector3(0.0, -1.1, 0.0),
+					c_out_b + sk_in_b,
+					c_out_a + sk_in_a,
+					inward_n,
+					Vector2(sa * 0.08, 1.0),
+					Vector2(sb * 0.08, 1.0),
+					Vector2(sb * 0.08, 0.0),
+					Vector2(sa * 0.08, 0.0),
+				)
+			if has_drive_area:
+				continue
+			if race_blocks[2 * i + (1 if side > 0 else 0)]:
+				var start := c_out_a if side > 0 else c_out_b
+				var end := c_out_b if side > 0 else c_out_a
+				_append_boundary(block_st, wall_col_st, start, end, -0.5 * start.distance_to(end), true)
+				continue
 			# Outer low barrier visual (two separated single-sided faces: 0.10m thick, zero Z-fighting)
-			# + single-sided inward-facing collision wall (1.4m)
+			# + single-sided inward-facing collision wall
 			var w0 := c_out_a
 			var w1 := c_out_b
 			var w2 := c_out_b + Vector3(0.0, rail_h, 0.0)
 			var w3 := c_out_a + Vector3(0.0, rail_h, 0.0)
-			var inward_n := -(ra + rb).normalized() * side
 			var rail_thick_a := ra * (side * 0.10)
 			var rail_thick_b := rb * (side * 0.10)
 			_push_inward_wall_quad_uv(
@@ -829,36 +1062,8 @@ func _build_road_curbs_and_colliders() -> void:
 				Vector2.ZERO,
 			)
 
-			# Concrete side beam underneath elevated bridge deck (ends at y=0 to avoid coplanar overlap with guardrail)
-			if is_bridge or pa.y > 0.6 or pb.y > 0.6:
-				var sk_in_a := -ra * (side * 0.25)
-				var sk_in_b := -rb * (side * 0.25)
-				_push_inward_wall_quad_uv(
-					deck_skirt_st,
-					c_out_a + Vector3(0.0, -1.1, 0.0),
-					c_out_b + Vector3(0.0, -1.1, 0.0),
-					c_out_b,
-					c_out_a,
-					-inward_n,
-					Vector2(sa * 0.08, 1.0),
-					Vector2(sb * 0.08, 1.0),
-					Vector2(sb * 0.08, 0.0),
-					Vector2(sa * 0.08, 0.0),
-				)
-				_push_inward_wall_quad_uv(
-					deck_skirt_st,
-					c_out_a + sk_in_a + Vector3(0.0, -1.1, 0.0),
-					c_out_b + sk_in_b + Vector3(0.0, -1.1, 0.0),
-					c_out_b + sk_in_b,
-					c_out_a + sk_in_a,
-					inward_n,
-					Vector2(sa * 0.08, 1.0),
-					Vector2(sb * 0.08, 1.0),
-					Vector2(sb * 0.08, 0.0),
-					Vector2(sa * 0.08, 0.0),
-				)
-
 	for pair in [
+		["ClosedRoadBarriers", block_st, block_mat, false],
 		["MainRoadAsphalt", road_st, _mats["asphalt"], false],
 		["MainRoadCurbs", curb_st, _mats["curb"], false],
 		["MainRoadGuardrails", rail_st, _mats["guardrail"], false],
@@ -890,13 +1095,7 @@ func _build_road_curbs_and_colliders() -> void:
 		var cmesh := cst.commit()
 		if cmesh.get_surface_count() == 0:
 			continue
-		var body := StaticBody3D.new()
-		body.name = str(cpair[0])
-		body.set_meta("surface_type", str(cpair[2]))
-		var col := CollisionShape3D.new()
-		col.shape = cmesh.create_trimesh_shape()
-		body.add_child(col)
-		add_child(body)
+		_add_track_collider(str(cpair[0]), cmesh, str(cpair[2]))
 
 
 func _build_bridge_piers() -> void:
@@ -1619,6 +1818,8 @@ func _build_streetlamps() -> void:
 		for side_v in [-1.0, 1.0]:
 			var side: float = float(side_v)
 			var base: Vector3 = p + r * (side * (road_half_width + 1.52))
+			if at_open_junction(base, 1.0):
+				continue
 			if use_a8_lamp:
 				# streetlamp_modern.glb arms span +-Z; b_perp aligns +-Z across the road
 				lamp_xforms.append(Transform3D(b_perp.scaled(Vector3.ONE * 0.92), base))
@@ -1763,6 +1964,10 @@ func apply_time_of_day(state: Dictionary) -> void:
 	elif asphalt is StandardMaterial3D:
 		asphalt.roughness = lerpf(0.88, 0.48, sheen)
 		asphalt.metallic_specular = lerpf(0.28, 0.64, sheen)
+
+	if _mats.has("roam_asphalt"):
+		_mats["roam_asphalt"].roughness = asphalt.roughness
+		_mats["roam_asphalt"].metallic_specular = asphalt.metallic_specular
 
 	var bulb := _mats.get("lamp_bulb") as StandardMaterial3D
 	if bulb != null:
@@ -1964,7 +2169,8 @@ func _build_race_furniture() -> void:
 			for sv in sides:
 				var sd: float = float(sv)
 				var pos := p + r * (sd * (road_half_width + 2.08))
-				barrier_xforms.append(Transform3D(b_mat, pos))
+				if not at_open_junction(pos, 6.0):
+					barrier_xforms.append(Transform3D(b_mat, pos))
 
 	# Metal spectator mesh fences flanking Start & Finish gantries
 	var fence_spans := [

@@ -175,6 +175,7 @@ func _ready() -> void:
 				{"key": "WASD", "label": "驾驶"},
 				{"key": "Space", "label": "漂移"},
 				{"key": "Shift", "label": "氮气"},
+				{"key": "M", "label": "全岛地图"},
 				{"key": "C", "label": "视角"},
 				{"key": "R", "label": "复位"},
 				{"key": "N", "label": "时段"},
@@ -186,6 +187,7 @@ func _ready() -> void:
 	_pause_overlay.opened.connect(_sync_touch_controls)
 	_pause_overlay.resumed.connect(_sync_touch_controls)
 	add_child(_pause_overlay)
+	_pause_overlay.full_map.setup_map(_hud.minimap, _huandao)
 	_pause_overlay.bind_hud_nodes([_hud, _center_banner, _wrong_way_label])
 
 	_hud.pause_pressed.connect(_pause_overlay.open)
@@ -239,6 +241,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event.is_action_pressed("game_pause"):
 		_pause_overlay.toggle()
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_M:
+		_pause_overlay.open_map()
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_V:
 		_toggle_touch_controls()
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_N:

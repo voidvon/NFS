@@ -1,8 +1,6 @@
 class_name HudMinimap
 extends Control
 
-signal landmark_selected(landmark_idx: int)
-
 const BAKE_MAX_DIM_DESKTOP: int = 2048
 const BAKE_MAX_DIM_MOBILE: int = 1280
 const FADE_SHADER_PATH: String = "res://shaders/hud_minimap_fade.gdshader"
@@ -18,7 +16,6 @@ var markers: Array[Dictionary] = []
 
 # Xiamen Island coastal radar & full-map mode
 var xiamen_mode: bool = false
-var full_map_mode: bool = false
 var floating_hud_mode: bool = false:
 	set(value):
 		if floating_hud_mode == value:
@@ -36,6 +33,7 @@ var parks: Array[PackedVector2Array] = []
 var beaches: Array[PackedVector2Array] = []
 var major_roads: Array = []  # [{"class": String, "pts": PackedVector2Array}]
 var landmarks: Array[Dictionary] = []
+var open_routes: Array[PackedVector2Array] = []
 var main_track_polyline: PackedVector2Array = PackedVector2Array():
 	set(value):
 		main_track_polyline = value
@@ -57,11 +55,11 @@ var _player_overlay: _PlayerChevronOverlay = null
 
 
 func _ready() -> void:
-	if not full_map_mode and custom_minimum_size == Vector2.ZERO:
+	if custom_minimum_size == Vector2.ZERO:
 		custom_minimum_size = Vector2(236, 236) if floating_hud_mode else Vector2(180, 180)
 	clip_contents = not floating_hud_mode
 	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
-	mouse_filter = Control.MOUSE_FILTER_STOP if full_map_mode else Control.MOUSE_FILTER_IGNORE
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_sync_floating_pipeline()
 
 
@@ -255,18 +253,13 @@ func _draw_bake_canvas(canvas: Control) -> void:
 		return (pt - origin) * sc
 
 	var ref_scale := (minf(maxf(size.x, 180.0), maxf(size.y, 180.0)) * 0.5) / maxf(radar_radius, 1.0)
-	if full_map_mode:
-		var inner := size - Vector2(56.0, 56.0)
-		ref_scale = minf(inner.x / maxf(world_bounds.size.x, 1.0), inner.y / maxf(world_bounds.size.y, 1.0))
 	var w_mult := clampf(sc / maxf(ref_scale, 0.01), 0.65, 3.2)
 
-	if floating_hud_mode and not full_map_mode:
+	if floating_hud_mode:
 		_draw_floating_roads_on(canvas, xform, w_mult)
 		return
 
-	var minor_w := (1.4 if full_map_mode else 2.2) * w_mult
-	var major_w := (2.6 if full_map_mode else 3.4) * w_mult
-	_draw_xiamen_layers_on(canvas, xform, minor_w, major_w, full_map_mode, w_mult)
+	_draw_xiamen_layers_on(canvas, xform, 2.2 * w_mult, 3.4 * w_mult, w_mult)
 
 
 func set_markers(new_markers: Array[Dictionary]) -> void:
@@ -280,41 +273,12 @@ func set_markers(new_markers: Array[Dictionary]) -> void:
 		queue_redraw()
 
 
-func _gui_input(event: InputEvent) -> void:
-	if not full_map_mode or not xiamen_mode:
-		return
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		var click: Vector2 = event.position
-		var best_idx := -1
-		var best_d := 34.0
-		for i in range(landmarks.size()):
-			var lm: Dictionary = landmarks[i]
-			if str(lm.get("kind", "")) == "bg_island":
-				continue
-			var lp := _map_full_point(Vector2(float(lm["x"]), float(lm["z"])))
-			var d := lp.distance_to(click)
-			if d < best_d:
-				best_d = d
-				best_idx = i
-		if best_idx >= 0:
-			landmark_selected.emit(best_idx)
-
-
 func _map_point(p: Vector2) -> Vector2:
 	var pad := 14.0
 	var inner := size - Vector2(pad * 2.0, pad * 2.0)
 	var u := (p.x - world_bounds.position.x) / maxf(world_bounds.size.x, 1.0)
 	var v := (p.y - world_bounds.position.y) / maxf(world_bounds.size.y, 1.0)
 	return Vector2(pad + u * inner.x, pad + v * inner.y)
-
-
-func _map_full_point(p: Vector2) -> Vector2:
-	var pad := 28.0
-	var inner := size - Vector2(pad * 2.0, pad * 2.0)
-	var scale_f := minf(inner.x / maxf(world_bounds.size.x, 1.0), inner.y / maxf(world_bounds.size.y, 1.0))
-	var ox := (size.x - world_bounds.size.x * scale_f) * 0.5
-	var oy := (size.y - world_bounds.size.y * scale_f) * 0.5
-	return Vector2(ox + (p.x - world_bounds.position.x) * scale_f, oy + (p.y - world_bounds.position.y) * scale_f)
 
 
 func _map_radar_point(p: Vector2, center: Vector2, heading: float, scale_px: float, canvas_sz: Vector2 = Vector2.ZERO) -> Vector2:
@@ -352,15 +316,12 @@ func _resolve_player_marker() -> Dictionary:
 
 
 func _draw() -> void:
-	if floating_hud_mode and not full_map_mode:
+	if floating_hud_mode:
 		# Handled by _radar_vp + _radar_display (soft radial fade) + _player_overlay
 		return
 
 	if xiamen_mode:
-		if full_map_mode:
-			_draw_xiamen_full()
-		else:
-			_draw_xiamen_radar()
+		_draw_xiamen_radar()
 		return
 
 	draw_rect(Rect2(Vector2.ZERO, size), Color(0.04, 0.055, 0.09, 0.78), true)
@@ -483,22 +444,13 @@ func _draw_player_chevron_on(canvas: Control) -> void:
 
 
 func _draw_floating_roads_on(canvas: Control, xform: Callable, w_mult: float) -> void:
-	# 1. Secondary/branching city roads: sleek translucent silver-white ribbons
-	for r_var in major_roads:
-		var r: Dictionary = r_var
-		var pts: PackedVector2Array = r["pts"]
-		if pts.size() < 2:
-			continue
-		var cls := str(r["class"])
-		if cls == "runway":
-			continue
-		var mapped := _map_poly(pts, xform)
-		var base_w := (4.8 if (cls == "trunk" or cls == "motorway") else 3.2) * w_mult
-		# Soft subtle edge shadow for readability over bright terrain
-		canvas.draw_polyline(mapped, Color(0.06, 0.12, 0.18, 0.28), base_w + 2.2 * w_mult, true)
-		# Translucent frosted silver-white road ribbon
-		canvas.draw_polyline(mapped, Color(0.84, 0.89, 0.93, 0.52), base_w, true)
-		canvas.draw_polyline(mapped, Color(0.95, 0.98, 1.0, 0.26), base_w * 0.48, true)
+	# Dim city context underneath the continuously fenced driving network.
+	for road in major_roads:
+		var pts: PackedVector2Array = road.pts
+		if pts.size() >= 2 and road["class"] != "runway":
+			canvas.draw_polyline(_map_poly(pts, xform), Color(0.31, 0.40, 0.49, 0.42), 2.8 * w_mult, true)
+	for line in open_routes:
+		canvas.draw_polyline(_map_poly(line, xform), Color(0.89, 0.95, 1.0), 6.0 * w_mult, true)
 
 	# 2. Active main Huandao racing route: luminous icy-cyan glowing road ribbon (1:1 reference)
 	if main_track_polyline.size() >= 2:
@@ -555,53 +507,11 @@ func _draw_xiamen_radar() -> void:
 	draw_string(fnt, north_pt + Vector2(-4.0, 4.0), "N", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1.0, 0.42, 0.34))
 
 
-func _draw_xiamen_full() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), Color(0.22, 0.56, 0.76, 0.94), true)
-
-	_ensure_baked_map()
-	if _bake_vp != null:
-		var tex := _bake_vp.get_texture()
-		if tex != null:
-			var tl := _map_full_point(world_bounds.position)
-			var br := _map_full_point(world_bounds.end)
-			draw_texture_rect(tex, Rect2(tl, br - tl), false)
-
-	var fnt := ThemeDB.fallback_font
-	for lm in landmarks:
-		var lp := _map_full_point(Vector2(float(lm["x"]), float(lm["z"])))
-		var kind := str(lm.get("kind", ""))
-		var col := Color(0.96, 0.34, 0.24) if kind == "home" else (
-			Color(0.32, 0.56, 0.44) if kind == "bg_island" else Color(0.10, 0.28, 0.54)
-		)
-		draw_circle(lp, 6.5 if kind != "bg_island" else 4.5, col)
-		draw_circle(lp, 6.5 if kind != "bg_island" else 4.5, Color.WHITE, false, 1.5)
-		draw_string(
-			fnt,
-			lp + Vector2(9.0, 4.0),
-			str(lm.get("name", "")),
-			HORIZONTAL_ALIGNMENT_LEFT,
-			-1,
-			13,
-			Color(0.06, 0.12, 0.20, 0.92)
-		)
-
-	for m in markers:
-		var mp := _map_full_point(m["pos"] as Vector2)
-		var mcol: Color = m.get("color", Color.ORANGE) as Color
-		if (m as Dictionary).has("heading"):
-			_draw_arrow(mp, float(m.get("heading", 0.0)), 6.5, mcol)
-		else:
-			draw_circle(mp, float(m.get("size", 4.5)), mcol)
-
-	draw_rect(Rect2(Vector2.ZERO, size), Color(0.110, 0.133, 0.173, 0.28), false, 1.5)
-
-
 func _draw_xiamen_layers_on(
 	canvas: Control,
 	xform: Callable,
 	minor_w: float,
 	major_w: float,
-	is_full: bool,
 	w_mult: float = 1.0
 ) -> void:
 	for isl in islets:
@@ -637,15 +547,13 @@ func _draw_xiamen_layers_on(
 		elif cls == "runway":
 			col = Color(0.22, 0.25, 0.30, 1.0)
 			wd = major_w * 1.6
-		elif is_full:
-			wd = minor_w
 		canvas.draw_polyline(_map_poly(pts, xform), col, wd, true)
 
 	if main_track_polyline.size() >= 2:
 		var mapped_main := _map_poly(main_track_polyline, xform)
 		canvas.draw_polyline(mapped_main, Color(0.05, 0.14, 0.24, 0.85), major_w + 2.6 * w_mult, true)
 		canvas.draw_polyline(mapped_main, Color(0.14, 0.86, 1.0, 0.98), major_w + 0.6 * w_mult, true)
-		var end_r := (5.0 if is_full else 3.5) * w_mult
+		var end_r := 3.5 * w_mult
 		canvas.draw_circle(mapped_main[0], end_r, Color(0.22, 0.95, 0.56))
 		canvas.draw_circle(mapped_main[mapped_main.size() - 1], end_r, Color(1.0, 0.36, 0.22))
 

@@ -21,6 +21,7 @@ const TWIN_TOWER_B: Vector2 = Vector2(-2112.3, 3002.0)
 const GAOQI_TERM_POS: Vector2 = Vector2(220.0, -2740.0)
 const GAOQI_TERM_YAW_DEG: float = 35.0
 
+const LANDMARK_RANGE := 150.0  # World metres from a verified road centre.
 const CHUNK_SIZE: float = 500.0
 const LOAD_RADIUS: int = 2  # 5x5 active streaming window (~2.5 km)
 const UNLOAD_RADIUS: int = 3
@@ -50,14 +51,12 @@ var _is_night_mode: bool = false
 var _chunk_root: Node3D
 var _home_spawn: Transform3D = Transform3D.IDENTITY
 var _island_poly: PackedVector2Array = PackedVector2Array()
-var _major_roads: Array = []
+var _landmark_spawns: Dictionary = {}
 var _track_builder: HuandaoTrackBuilder
 var stage_scenery: StageScenery
 var _scatter: XiamenScatterManager
 var _sky_atmo: XiamenSkyAtmosphere
 var _underpass_ramps: Array[Dictionary] = []  # {a: Vector2, b: Vector2}
-var _stage_grid: Dictionary = {}  # Vector2i(cell 40m) -> Array[Vector3(x, y, z)]
-var _stage_clear_hw: float = 0.0
 var _skipped_buildings_count: int = 0
 
 # Real-world 1:2 DEM heightmap (bilinear lookup for grounding buildings, roads, trees, landmarks)
@@ -79,7 +78,6 @@ var _lake_polys_cache: Array[PackedVector2Array] = []
 func set_track_builder(track: HuandaoTrackBuilder) -> void:
 	_track_builder = track
 	_cache_underpass_ramps()
-	_cache_stage_corridor_grid()
 
 
 func get_scatter_manager() -> XiamenScatterManager:
@@ -116,9 +114,8 @@ func build_world() -> void:
 	_load_heightmap()
 	_load_metadata()
 	_cache_underpass_ramps()
-	_cache_stage_corridor_grid()
 
-	if not _stage_grid.is_empty():
+	if _track_builder != null and _track_builder.is_stage_track:
 		stage_scenery = StageScenery.new(self, _track_builder)
 
 	_chunk_root = Node3D.new()
@@ -130,6 +127,7 @@ func build_world() -> void:
 	_build_land_features()
 	_build_iconic_landmarks()
 	_compute_home_spawn()
+	_cache_landmark_spawns()
 
 	# Synchronously populate immediate spawn neighborhood so first frame is complete.
 	var start_pos := _home_spawn.origin
@@ -202,34 +200,50 @@ func get_home_spawn_transform() -> Transform3D:
 
 
 func get_teleport_transform(landmark_idx: int) -> Transform3D:
-	if landmark_idx < 0 or landmark_idx >= landmarks.size():
-		return _home_spawn
-	var lm: Dictionary = landmarks[landmark_idx]
-	if str(lm.get("kind", "")) == "bg_island":
-		return _home_spawn
-	var target := Vector2(float(lm["x"]), float(lm["z"]))
-	# Snap onto the nearest major road segment facing along the road.
-	var best_pos := Vector3(target.x, 0.25, target.y)
-	var best_fwd := Vector3(1.0, 0.0, 0.0)
-	var best_d2 := INF
-	for r_var in _major_roads:
-		var r: Dictionary = r_var
-		var pts: Array = r.get("pts", [])
-		for i in range(pts.size() - 1):
-			var p1 := Vector2(float(pts[i][0]), float(pts[i][1]))
-			var p2 := Vector2(float(pts[i + 1][0]), float(pts[i + 1][1]))
-			var seg := p2 - p1
-			var l := seg.length()
-			if l < 6.0:
-				continue
-			var mid := (p1 + p2) * 0.5
-			var d2 := mid.distance_squared_to(target)
-			if d2 < best_d2:
-				best_d2 = d2
-				best_pos = Vector3(mid.x, sample_terrain_y(mid.x, mid.y) + 0.45, mid.y)
-				best_fwd = Vector3(seg.x / l, 0.0, seg.y / l)
-	var basis := Basis.looking_at(best_fwd, Vector3.UP)
-	return Transform3D(basis, best_pos)
+	return _landmark_spawns.get(landmark_idx, _home_spawn)
+
+
+func can_teleport_to(landmark_idx: int) -> bool:
+	return _landmark_spawns.has(landmark_idx)
+
+
+func _cache_landmark_spawns() -> void:
+	_landmark_spawns.clear()
+	if not _track_builder or _track_builder.is_stage_track:
+		return
+	var deck := TriangleMesh.new()
+	if _track_builder.has_drive_area:
+		var surface: MeshInstance3D = _track_builder.get_node("OpenStageRoads")
+		deck.create_from_faces(surface.mesh.get_faces())
+	for index in landmarks.size():
+		var lm := landmarks[index]
+		if lm.kind == "bg_island":
+			continue
+		var target := Vector2(lm.x, lm.z)
+		var best := LANDMARK_RANGE * LANDMARK_RANGE
+		# Choose a real road pose. Stay clear of the barriers at dead ends.
+		var nearest := _track_builder.get_closest_sample_index(Vector3(target.x, 0, target.y))
+		var pose := _track_builder.get_sample_transform(clampi(nearest, 2, _track_builder.samples.size() - 3))
+		var d2 := target.distance_squared_to(Vector2(pose.origin.x, pose.origin.z))
+		if d2 <= best:
+			best = d2
+			_landmark_spawns[index] = pose
+		if _track_builder.has_drive_area:
+			for stage in _track_builder.get_map_stages():
+				var line: PackedVector2Array = stage.line
+				for i in range(2, line.size() - 2):
+					d2 = target.distance_squared_to(line[i])
+					if d2 >= best:
+						continue
+					var point := Vector3(line[i].x, 0, line[i].y)
+					var hit := deck.intersect_segment(point + Vector3.UP * 260, point - Vector3.UP * 12)
+					if hit.is_empty():
+						continue
+					var dir := (line[i + 1] - line[i - 1]).normalized()
+					var basis := Basis.looking_at(Vector3(dir.x, 0, dir.y), Vector3.UP)
+					_landmark_spawns[index] = Transform3D(basis, hit.position + Vector3.UP * 0.28)
+					best = d2
+		lm["can_jump"] = can_teleport_to(index)
 
 
 func sample_terrain_y(x: float, z: float) -> float:
@@ -339,12 +353,14 @@ func _load_metadata() -> void:
 		chunk_index[key] = ch
 
 	_island_poly = _to_vec2_array(overview.get("island_polygon", []))
-	_major_roads = overview.get("major_roads", [])
 	for lm_var in overview.get("landmarks", []):
 		landmarks.append(lm_var as Dictionary)
 
 
 func _compute_home_spawn() -> void:
+	if _track_builder != null:
+		_home_spawn = _track_builder.get_start_transform()
+		return
 	var hs: Dictionary = overview.get("home_spawn", {})
 	var hx := float(hs.get("x", -2279.0))
 	var hz := float(hs.get("z", 2603.0))
@@ -1111,49 +1127,8 @@ func _cache_underpass_ramps() -> void:
 				)
 
 
-func _cache_stage_corridor_grid() -> void:
-	_stage_grid.clear()
-	_stage_clear_hw = 0.0
-	if _track_builder == null or not _track_builder.is_stage_track or _track_builder.samples.is_empty():
-		return
-	_stage_clear_hw = _track_builder.road_half_width
-	for s_var in _track_builder.samples:
-		var s: Dictionary = s_var
-		var px := float(s["x"])
-		var py := float(s["y"]) + HuandaoTrackBuilder.TRACK_Y_OFFSET
-		var pz := float(s["z"])
-		var ck := Vector2i(int(floor(px / 40.0)), int(floor(pz / 40.0)))
-		if not _stage_grid.has(ck):
-			_stage_grid[ck] = [] as Array[Vector3]
-		(_stage_grid[ck] as Array[Vector3]).append(Vector3(px, py, pz))
-
-
 func _nearest_stage_sample(px: float, pz: float, max_r: float) -> Vector4:
-	# Returns Vector4(min_dist, track_y, 0, 0); x >= 9999.0 if outside max_r
-	if _stage_grid.is_empty():
-		return Vector4(99999.0, 0.0, 0.0, 0.0)
-	var cx := int(floor(px / 40.0))
-	var cz := int(floor(pz / 40.0))
-	var best_d2 := max_r * max_r
-	var best_y := 0.0
-	var found := false
-	for dz in range(-1, 2):
-		for dx in range(-1, 2):
-			var k := Vector2i(cx + dx, cz + dz)
-			if not _stage_grid.has(k):
-				continue
-			var bucket: Array[Vector3] = _stage_grid[k]
-			for sp in bucket:
-				var ddx := px - sp.x
-				var ddz := pz - sp.z
-				var d2 := ddx * ddx + ddz * ddz
-				if d2 < best_d2:
-					best_d2 = d2
-					best_y = sp.y
-					found = true
-	if not found:
-		return Vector4(99999.0, 0.0, 0.0, 0.0)
-	return Vector4(sqrt(best_d2), best_y, 0.0, 0.0)
+	return _track_builder.nearest_stage_sample(px, pz, max_r)
 
 
 func _should_skip_building(
@@ -1189,8 +1164,8 @@ func _should_skip_building(
 				if _dist_sq_pt_seg(mid, seg["a"], seg["b"]) < hw2:
 					return true
 	# 4. Belt-and-suspenders guard: skip any building overlapping the active stage highway corridor.
-	if not _stage_grid.is_empty():
-		var clear_r := _stage_clear_hw + 3.0
+	if _track_builder != null and _track_builder.stage_clear_hw > 0:
+		var clear_r := _track_builder.stage_clear_hw + 3.0
 		if _nearest_stage_sample(cx, cz, clear_r + 24.0).x < clear_r + 24.0:
 			for bp in pts:
 				if _nearest_stage_sample(bp.x, bp.y, clear_r).x < clear_r:
@@ -1614,6 +1589,11 @@ func _build_gaoqi_terminal(parent: Node3D) -> void:
 	parent.add_child(root)
 
 
+static func is_way_excluded(rid: int, excluded: Dictionary) -> bool:
+	# Chunk generation appends one or two digits when splitting an OSM way.
+	return excluded.has(rid) or excluded.has(int(rid / 10)) or excluded.has(int(rid / 100))
+
+
 func _instantiate_chunk(key: Vector2i) -> void:
 	var meta: Dictionary = chunk_index[key]
 	var data := _read_json(str(meta["file"]))
@@ -1637,11 +1617,10 @@ func _instantiate_chunk(key: Vector2i) -> void:
 	for r_var in roads:
 		var r: Dictionary = r_var
 		var rid := int(r.get("id", -1))
-		if (
-			excluded_way_ids.has(rid)
-			or excluded_way_ids.has(int(rid / 10))
-			or excluded_way_ids.has(int(rid / 100))
-		):
+		# The seamless Free Roam deck supersedes the old partial copies in city chunks.
+		if _track_builder != null and _track_builder.has_drive_area and r.get("stage_network", false):
+			continue
+		if is_way_excluded(rid, excluded_way_ids):
 			continue
 		var rclass := str(r.get("class", "secondary"))
 		var mat_key := _road_mat_key(rclass)
@@ -1653,16 +1632,16 @@ func _instantiate_chunk(key: Vector2i) -> void:
 			continue
 		var ys_raw: Array = r.get("ys", [])
 		var ys := _to_float_array(ys_raw, pts, y_base)
-		if not _stage_grid.is_empty():
+		if _track_builder != null and _track_builder.stage_clear_hw > 0:
 			# Prevent Free Roam chunk road ribbons/colliders from poking above or Z-fighting
 			# with the active stage highway deck; sink overlapping vertices cleanly below deck.
-			var clamp_r := _stage_clear_hw + width * 0.5 + 3.5
+			var clamp_r := _track_builder.stage_clear_hw + width * 0.5 + 3.5
 			var overlap_cnt := 0
 			for vi in range(pts.size()):
 				var hit := _nearest_stage_sample(pts[vi].x, pts[vi].y, clamp_r)
 				if hit.x < clamp_r:
 					overlap_cnt += 1
-					var cap_y := hit.y - y_base - 0.52
+					var cap_y := hit.y - y_base - (0.9 if _track_builder.has_drive_area else 0.52)
 					if ys[vi] > cap_y:
 						ys[vi] = cap_y
 			# If a synthetic Free Roam stage-network road is fully covered by the active stage, skip duplicating it

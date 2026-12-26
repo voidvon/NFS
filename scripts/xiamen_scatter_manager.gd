@@ -518,6 +518,11 @@ func _build_exclusion_mask() -> void:
 				pad,
 				BIT_TRACK
 			)
+		if _track.has_drive_area:
+			for stage in _track.get_map_stages():
+				var line: PackedVector2Array = stage.line
+				for i in range(1, line.size()):
+					_rasterize_segment(line[i - 1], line[i], _track.stage_clear_hw + 3.0, BIT_TRACK)
 		for pt in _portal_cache:
 			var p3: Vector3 = pt["pos"]
 			var fwd: Vector3 = pt["fwd"]
@@ -1074,7 +1079,7 @@ func _build_trackside_props() -> void:
 	rng.seed = 4096
 
 	var add_static := func(mid: String, xf: Transform3D, col: Color, audit_r: float = 0.0, audit_h: float = 6.0, audit_k: String = "prop") -> void:
-		if not _proto_parts.has(mid):
+		if not _proto_parts.has(mid) or (_track != null and _track.at_open_junction(xf.origin, 2.0)):
 			return
 		if not batches.has(mid):
 			batches[mid] = {"xforms": [] as Array[Transform3D], "colors": [] as Array[Color]}
@@ -1204,7 +1209,7 @@ func _build_beach_props() -> void:
 	rng.seed = 8192
 
 	var add_b := func(mid: String, xf: Transform3D, col: Color) -> void:
-		if not _proto_parts.has(mid):
+		if not _proto_parts.has(mid) or (_track != null and _track.at_open_junction(xf.origin, 2.0)):
 			return
 		if not batches.has(mid):
 			batches[mid] = {"xforms": [] as Array[Transform3D], "colors": [] as Array[Color]}

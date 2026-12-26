@@ -7,12 +7,11 @@ Reads:
   - resources/xiamen/xiamen_overview.json    (Xiamen Island coastline & lakes)
   - resources/xiamen/huandao_main_track.json (Yanwu Bridge deck reference)
 
-Guarantees:
-  - 100% of every stage (including start grid lead-in and finish runoff) lies on real Xiamen
-    OSM roads and bridges (ZERO synthetic protruding spurs off cliffs or into buildings).
-  - Exact bridge elevation matching Free Roam (Yanwu Bridge y=3.80m, Yundang bridges y=2.6m)
-    and dry-land elevations tightly seated on xiamen_heightmap.bin + 0.35m (grade <= 14.5%).
-  - Zero ribbon inner-edge folding (r_min >= 16.0m) and zero non-adjacent overlaps on all 8 stages.
+Geometry:
+  - Route on connected OSM ways, including grid approaches and runoff. Closed-course races can
+    reverse streets. Widening and rounding tight turns can move the centerline off the OSM way.
+  - Report horizontal offsets against the original OSM segments in real meters, before 1:2 scaling.
+  - Fit elevations to DEM and bridge references, limit grade and check ribbon folding.
   - Exports both the 15 deduplicated `shared_edges` (for Free Roam chunk & terrain alignment)
     and all 8 complete stages with `excluded_way_ids` to `resources/xiamen/xiamen_track_network.json`.
 """
@@ -404,6 +403,20 @@ def audit_and_build_chevrons(
     return metrics, chevrons
 
 
+def osm_offsets_m(xy: np.ndarray, paths: List[np.ndarray]) -> np.ndarray:
+    """Distance to traced OSM segments, never joining disjoint paths with a straight line."""
+    starts = np.vstack([p[:-1] for p in paths])
+    vectors = np.vstack([np.diff(p, axis=0) for p in paths])
+    norm_sq = np.maximum(np.sum(vectors ** 2, axis=1), 1e-12)
+    offsets = np.empty(len(xy))
+    for i in range(0, len(xy), 128):
+        delta = xy[i:i + 128, None, :] - starts
+        t = np.clip(np.sum(delta * vectors, axis=2) / norm_sq, 0.0, 1.0)
+        residual = delta - t[:, :, None] * vectors
+        offsets[i:i + 128] = np.sqrt(np.min(np.sum(residual ** 2, axis=2), axis=1))
+    return offsets / WORLD_SCALE
+
+
 def main() -> None:
     if not RAW_OSM.exists():
         raise FileNotFoundError(f"Missing OSM file: {RAW_OSM}")
@@ -577,6 +590,7 @@ def main() -> None:
                None, None, ["unclassified", "tertiary"], {"trunk", "primary"}, True),
     }
 
+    osm_paths: Dict[str, np.ndarray] = {}
     edges_raw_xy: Dict[str, np.ndarray] = {}
     edge_wids: Dict[str, Set[int]] = {}
     edge_meta: Dict[str, dict] = {}
@@ -586,6 +600,7 @@ def main() -> None:
     print("=== EXTRACTING 15 SHARED ATOMIC EDGES (ALIGNED TO FREE ROAM MAP) ===")
     for eid, (a, b, label, rkind, width_m, pref, av, phw, ahw, phill) in edge_specs.items():
         raw_xy, wids = trace_path(nodes[a], nodes[b], pref, av, phw, ahw, phill)
+        osm_paths[eid] = raw_xy
         res_xy = resample_xy(raw_xy, SAMPLE_STEP)
         edges_raw_xy[eid] = res_xy
         edge_wids[eid] = wids
@@ -890,6 +905,8 @@ def main() -> None:
         finish_idx = max(start_idx + 20, min(len(full_xy) - 8, finish_idx))
 
         metrics, chevrons = audit_and_build_chevrons(full_xy, full_y, sd["width_m"], start_idx, finish_idx)
+        legs = [sd["lead_edge"], *sd["edges"], sd["runoff_edge"]]
+        offsets = osm_offsets_m(full_xy, [osm_paths[leg[0]] for leg in legs if leg])
         if not metrics["ribbon_safe"]:
             all_safe = False
 
@@ -919,6 +936,7 @@ def main() -> None:
             f" | dy_open=[{metrics['open_dy_min']:+4.1f},{metrics['open_dy_max']:+4.1f}]m"
             f" | r_min={metrics['min_radius_m']:4.1f}m fold={metrics['folded_edges']}"
             f" | grade={metrics['max_grade_pct']:4.1f}% | {'SAFE' if metrics['ribbon_safe'] else 'WARN!'}"
+            f" | OSM offset (real m) median={np.median(offsets):.2f} p95={np.percentile(offsets, 95):.2f} max={offsets.max():.2f}"
         )
 
         # Quantize [x, y, z, is_bridge, surface_y] compactly
