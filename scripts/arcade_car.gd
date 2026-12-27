@@ -281,7 +281,6 @@ var boost_kick := 0.0
 var _headlights: Array[SpotLight3D] = []
 var _night_fx_root: Node3D
 var _night_front_flare_mat: ShaderMaterial
-var _night_rear_flare_mat: ShaderMaterial
 var _is_night_mode: bool = false
 var _lights_factor: float = 0.0
 var _rain_wetness: float = 0.0
@@ -625,7 +624,6 @@ func _setup_car() -> void:
 	_headlights.clear()
 	_night_fx_root = null
 	_night_front_flare_mat = null
-	_night_rear_flare_mat = null
 	_spray_trail = null
 	_spray_material = null
 	_smoke_trail = null
@@ -821,7 +819,7 @@ func _add_lights_and_fx(bsize: Vector3) -> void:
 			_visual_pivot.add_child(spot)
 			_headlights.append(spot)
 
-	_build_night_light_fx(bsize, half_w, front_z, rear_z)
+	_build_night_light_fx(bsize, half_w, front_z)
 
 	_collect_brake_lights(_car_visual)
 	_apply_brake_lights(false)
@@ -904,7 +902,7 @@ const LENS_CENTRES := {
 
 
 func _build_night_light_fx(
-	bsize: Vector3, half_w: float, front_z: float, rear_z: float
+	bsize: Vector3, half_w: float, front_z: float
 ) -> void:
 	_night_fx_root = Node3D.new()
 	_night_fx_root.name = "NightLightFX"
@@ -912,10 +910,8 @@ func _build_night_light_fx(
 	_visual_pivot.add_child(_night_fx_root)
 	var centres: Array = LENS_CENTRES.get(car_id, [
 		Vector3(half_w * 1.18, bsize.y * 0.46, front_z - 0.06),
-		Vector3(half_w * 1.16, bsize.y * 0.55, rear_z + 0.08)
 	])
 	_night_front_flare_mat = _add_lens_pair(centres[0], Vector2(1.88, 0.94), Vector3(1.4, 1.6, 1.9))
-	_night_rear_flare_mat = _add_lens_pair(centres[1], Vector2(1.54, 0.73), Vector3(1.0, 0.035, 0.012))
 
 
 func _add_lens_pair(centre: Vector3, size: Vector2, tint: Vector3) -> ShaderMaterial:
@@ -2187,18 +2183,18 @@ func _process(delta: float) -> void:
 		var wisp_bias := 0.35
 		if _launch_smoke_allowed and is_on_floor():
 			if on_start_grid and controls_locked and _grid_pre_spin > 0.08:
-				smoke_strength = _grid_pre_spin * 0.34
-				smoke_eject = 1.6 + _grid_pre_spin * 1.4
-				smoke_heat = 0.22 * _grid_pre_spin
-				wisp_bias = 0.78
+				smoke_strength = _grid_pre_spin * 0.40
+				smoke_eject = 1.2 + _grid_pre_spin * 1.1
+				smoke_heat = 0.24 * _grid_pre_spin
+				wisp_bias = 0.72
 			elif (not on_start_grid) and launch_wheelspin > 0.08:
-				smoke_strength = clampf(launch_wheelspin * 0.88, 0.0, 0.88)
-				smoke_eject = 2.6 + launch_wheelspin * 3.8
+				smoke_strength = clampf(launch_wheelspin * 0.92, 0.0, 0.92)
+				smoke_eject = 1.4 + launch_wheelspin * 2.2
 				smoke_heat = launch_wheelspin
-				wisp_bias = 0.32
-			# Wet roads dampen dry rubber smoke slightly so rain spray stays dominant.
+				wisp_bias = 0.34
+			# Wet roads keep subtle misty tire vapor while letting rain spray lead at speed.
 			if _rain_wetness > 0.05:
-				smoke_strength *= lerpf(1.0, 0.48, _rain_wetness)
+				smoke_strength *= lerpf(1.0, 0.68, _rain_wetness)
 		if smoke_strength > 0.03:
 			var allow_emit := true
 			if not is_player:
@@ -2207,8 +2203,8 @@ func _process(delta: float) -> void:
 					allow_emit = false
 			if allow_emit:
 				var xf_s := get_global_transform_interpolated()
-				var left_sw := xf_s * (_rear_spray_local_l + Vector3(-0.04, 0.01, 0.08))
-				var right_sw := xf_s * (_rear_spray_local_r + Vector3(0.04, 0.01, 0.08))
+				var left_sw := xf_s * (_rear_spray_local_l + Vector3(0.0, 0.01, 0.04))
+				var right_sw := xf_s * (_rear_spray_local_r + Vector3(0.0, 0.01, 0.04))
 				var car_r_s := xf_s.basis.x.normalized()
 				var road_u_s := get_floor_normal() if is_on_floor() else Vector3.UP
 				var car_f_s := get_forward_dir()
@@ -2503,8 +2499,6 @@ func _apply_brake_lights(braking: bool) -> void:
 		return
 	_brake_state_initialized = true
 	_brake_active_state = braking
-	if _night_rear_flare_mat != null:
-		_night_rear_flare_mat.set_shader_parameter("intensity", _lights_factor * (2.1 if braking else 0.84))
 	for entry in _brake_lights:
 		var kind: String = str(entry["kind"])
 		var mi := entry["mesh"] as MeshInstance3D

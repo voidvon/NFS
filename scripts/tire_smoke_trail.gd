@@ -51,29 +51,29 @@ static func _build_smoke_atlas() -> ImageTexture:
 
 	var n_warp_x := FastNoiseLite.new()
 	n_warp_x.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	n_warp_x.frequency = 0.036
+	n_warp_x.frequency = 0.026
 	n_warp_x.fractal_type = FastNoiseLite.FRACTAL_FBM
-	n_warp_x.fractal_octaves = 3
+	n_warp_x.fractal_octaves = 2
 
 	var n_warp_y := FastNoiseLite.new()
 	n_warp_y.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	n_warp_y.frequency = 0.036
+	n_warp_y.frequency = 0.026
 	n_warp_y.fractal_type = FastNoiseLite.FRACTAL_FBM
-	n_warp_y.fractal_octaves = 3
+	n_warp_y.fractal_octaves = 2
 
 	var n_billow := FastNoiseLite.new()
 	n_billow.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	n_billow.frequency = 0.052
+	n_billow.frequency = 0.042
 	n_billow.fractal_type = FastNoiseLite.FRACTAL_FBM
-	n_billow.fractal_octaves = 4
-	n_billow.fractal_gain = 0.56
+	n_billow.fractal_octaves = 3
+	n_billow.fractal_gain = 0.50
 
 	var n_detail := FastNoiseLite.new()
 	n_detail.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	n_detail.frequency = 0.135
+	n_detail.frequency = 0.092
 	n_detail.fractal_type = FastNoiseLite.FRACTAL_FBM
-	n_detail.fractal_octaves = 3
-	n_detail.fractal_gain = 0.52
+	n_detail.fractal_octaves = 2
+	n_detail.fractal_gain = 0.46
 
 	var dens_buf := PackedFloat32Array()
 	dens_buf.resize(TILE_SZ * TILE_SZ)
@@ -113,72 +113,70 @@ static func _build_smoke_atlas() -> ImageTexture:
 		dens_buf.fill(0.0)
 		height_buf.fill(0.0)
 
-		var warp_px := 18.0 if is_wisp else 14.5
+		var warp_px := 11.5 if is_wisp else 8.5
 		for ty in range(TILE_SZ):
 			var v := (float(ty) + 0.5) / float(TILE_SZ)
 			for tx in range(TILE_SZ):
 				var u := (float(tx) + 0.5) / float(TILE_SZ)
 				var raw_idx := ty * TILE_SZ + tx
 
-				# Domain warp coordinates to carve curling fluid eddies & jagged wispy filaments.
+				# Gentle fluid domain warp for soft billowing plumes (zero sharp papery jaggies).
 				var wdx := (float(wx_b[raw_idx]) / 255.0 - 0.5) * 2.0
 				var wdy := (float(wy_b[raw_idx]) / 255.0 - 0.5) * 2.0
 				var sx := clampi(tx + int(roundf(wdx * warp_px)), 0, TILE_SZ - 1)
 				var sy := clampi(ty + int(roundf(wdy * warp_px)), 0, TILE_SZ - 1)
 				var s_idx := sy * TILE_SZ + sx
 
-				# Secondary subtle swirl warp for fine curling edges.
-				var wu := clampf(u + wdx * (0.11 if is_wisp else 0.085), 0.0, 1.0)
-				var wv := clampf(v + wdy * (0.11 if is_wisp else 0.085), 0.0, 1.0)
+				var wu := clampf(u + wdx * (0.075 if is_wisp else 0.055), 0.0, 1.0)
+				var wv := clampf(v + wdy * (0.075 if is_wisp else 0.055), 0.0, 1.0)
 
 				var dx0 := (u - 0.5) * 2.0
 				var dy0 := (v - 0.5) * 2.0
 				var radial := sqrt(dx0 * dx0 + dy0 * dy0)
-				if radial >= 0.97:
+				if radial >= 0.96:
 					continue
-				var outer_cut := 1.0 - smoothstep(0.62, 0.96, radial)
+				var outer_cut := 1.0 - smoothstep(0.50, 0.95, radial)
+				outer_cut = outer_cut * outer_cut * (3.0 - 2.0 * outer_cut)
 
 				var lobe_val := 0.0
 				var lobe_peak := 0.0
 				for lb in lobes:
 					var ddx := wu - lb.x
 					var ddy := wv - lb.y
-					var d2 := (ddx * ddx + ddy * ddy) / maxf(lb.z * lb.z, 0.008)
+					var d2 := (ddx * ddx + ddy * ddy) / maxf(lb.z * lb.z, 0.01)
 					if d2 < 1.0:
 						var w := 1.0 - d2
 						var contrib := w * w * lb.w
-						lobe_val += contrib * 0.42
+						lobe_val += contrib * 0.45
 						lobe_peak = maxf(lobe_peak, contrib)
 
 				var nb := float(bl_b[s_idx]) / 255.0
 				var nd := float(dt_b[s_idx]) / 255.0
-				# Billowy ridge inversion creates crisp rounded smoke puffs with darker crevices.
 				var billow := 1.0 - absf(nb * 2.0 - 1.0)
-				var ridge := billow * 0.62 + nd * 0.38
+				var cloud_var := nb * 0.55 + billow * 0.27 + nd * 0.18
 
-				var base_shape := clampf(lobe_val * 0.68 + lobe_peak * 0.46, 0.0, 1.25)
+				var base_shape := clampf(lobe_val * 0.72 + lobe_peak * 0.42, 0.0, 1.25)
 				var carved: float
 				if is_wisp:
-					# More open negative space & elongated curling filaments.
-					carved = (base_shape * (0.35 + 1.15 * ridge) - 0.22) * outer_cut
-					carved = clampf(carved * 1.48, 0.0, 1.0)
+					carved = (base_shape * (0.45 + 0.92 * cloud_var) - 0.14) * outer_cut
+					carved = clampf(carved * 1.32, 0.0, 1.0)
 				else:
-					carved = (base_shape * (0.48 + 0.96 * ridge) - 0.14) * outer_cut
-					carved = clampf(carved * 1.38, 0.0, 1.0)
+					carved = (base_shape * (0.58 + 0.76 * cloud_var) - 0.08) * outer_cut
+					carved = clampf(carved * 1.26, 0.0, 1.0)
 
-				var density := smoothstep(0.03, 0.84, carved)
+				var density := smoothstep(0.02, 0.90, carved)
 				dens_buf[raw_idx] = density
-				# Height field combines macro lobe dome + meso billow ridges for crisp 3D normal baking.
-				height_buf[raw_idx] = density * (0.55 + 0.45 * billow) + 0.18 * nd * density
+				# Smooth low-frequency dome height field gives gaseous volume lighting without relief grain.
+				height_buf[raw_idx] = density * (0.68 + 0.32 * billow) + 0.08 * nd * density
 
-		# Bake tangent-space normal map (G, B) from height_buf via central differences.
-		var grad_scale := 3.6 if is_wisp else 4.4
+		# Bake gentle tangent-space normal map (G, B) from height_buf using 2px stride for creamy softness.
+		var grad_scale := 1.55 if is_wisp else 2.15
 		for ty in range(TILE_SZ):
-			var y_m := maxi(ty - 1, 0)
-			var y_p := mini(ty + 1, TILE_SZ - 1)
+			var y_m := maxi(ty - 2, 0)
+			var y_p := mini(ty + 2, TILE_SZ - 1)
 			for tx in range(TILE_SZ):
-				var x_m := maxi(tx - 1, 0)
-				var x_p := mini(tx + 1, TILE_SZ - 1)
+				var x_m := maxi(tx - 2, 0)
+				var x_p := mini(tx + 2, TILE_SZ - 1)
 				var raw_idx := ty * TILE_SZ + tx
 				var d := dens_buf[raw_idx]
 				var p_off := ((oy + ty) * ATLAS_SZ + ox + tx) * 4

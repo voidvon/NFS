@@ -66,30 +66,30 @@ void vertex() {
 		vec3 track_back = inst_rot[2];
 
 		// Ground-hugging wall-jet aerodynamics:
-		// Tire spins smoke out briskly along the asphalt, then air drag brakes it rapidly so the
-		// plume anchors over the start line & skid marks while curling outward and drifting upward.
-		float k_drag = mix(5.4, 3.8, role);
+		// Smoke clings tightly to the rear tire tread & skid marks as the car pulls away,
+		// staying anchored over the launch line while curling gently outward & rising as it thins.
+		float k_drag = mix(5.8, 4.2, role);
 		float drag_int = (1.0 - exp(-k_drag * clamped_age)) / k_drag;
-		float v_back = eject_speed * mix(0.68, 1.32, seed2) * mix(1.05, 0.72, role);
-		// Slight asymmetric outward curl + gentle cross-breeze breaks artificial mirror symmetry.
-		float v_out = side_sign * mix(0.32, 1.05, seed3) * mix(0.85, 1.25, role) + (seed4 - 0.5) * 0.72;
-		float breeze_lat = (0.28 + 0.22 * seed5) * clamped_age * clamped_age;
-		float v_up = mix(0.20, 0.68, role) * mix(0.75, 1.30, seed2) * (0.72 + 0.45 * spin_heat);
+		float v_back = eject_speed * mix(0.65, 1.25, seed2) * mix(1.0, 0.72, role);
+		// Keep plume aligned over the tire tracks early; only drift gently outward & with breeze as it rises.
+		float v_out = side_sign * mix(0.06, 0.30, seed3) * mix(0.80, 1.20, role) + (seed4 - 0.5) * 0.36;
+		float breeze_lat = (0.14 + 0.14 * seed5) * clamped_age * clamped_age;
+		float v_up = mix(0.18, 0.56, role) * mix(0.78, 1.25, seed2) * (0.72 + 0.42 * spin_heat);
 
-		// Size grows organically from compact tire-patch knot into airy dispersed wisp.
-		float grow = pow(t, 0.62);
-		float base_r = mix(0.11, 0.16, spin_heat) * mix(0.82, 1.24, seed3);
-		float end_r = mix(0.42, 0.76, spin_heat) * mix(0.78, 1.26, seed5) * mix(0.92, 1.18, role);
+		// Size grows organically from compact tire-patch knot into soft billowing plume.
+		float grow = pow(t, 0.58);
+		float base_r = mix(0.14, 0.21, spin_heat) * mix(0.84, 1.20, seed3);
+		float end_r = mix(0.46, 0.82, spin_heat) * mix(0.82, 1.22, seed5) * mix(0.95, 1.15, role);
 		float radius = mix(base_r, end_r, grow);
-		// Ground-effect flattening early on (wider along asphalt than tall), relaxing as it rises.
-		float aspect_x = mix(1.38, 1.08, smoothstep(0.0, 0.75, t)) * mix(0.90, 1.14, seed4);
-		float aspect_y = mix(0.78, 1.04, smoothstep(0.0, 0.75, t)) * mix(0.92, 1.10, seed2);
+		// Gentle ground-effect flattening near asphalt, rounding out as it billows upward.
+		float aspect_x = mix(1.24, 1.05, smoothstep(0.0, 0.75, t)) * mix(0.92, 1.10, seed4);
+		float aspect_y = mix(0.84, 1.04, smoothstep(0.0, 0.75, t)) * mix(0.92, 1.08, seed2);
 
-		float back_disp = 0.08 + v_back * drag_int + (seed5 - 0.5) * 0.14;
-		float lat_disp = side_sign * 0.05 + (seed4 - 0.5) * 0.14 + v_out * drag_int + breeze_lat;
+		float back_disp = 0.04 + v_back * drag_int + (seed5 - 0.5) * 0.12;
+		float lat_disp = (seed4 - 0.5) * 0.12 + v_out * drag_int + breeze_lat;
 		// Keep cloud bottom kissing the asphalt without hard-clipping halfway under the road.
-		float rise_y = 0.04 + v_up * clamped_age * (1.0 - 0.18 * t) + 0.16 * clamped_age * clamped_age;
-		float min_center_y = radius * aspect_y * 0.58 + 0.03;
+		float rise_y = 0.03 + v_up * clamped_age * (1.0 - 0.16 * t) + 0.12 * clamped_age * clamped_age;
+		float min_center_y = radius * aspect_y * 0.54 + 0.025;
 		float up_disp = max(rise_y, min_center_y);
 
 		vec3 puff_world = origin
@@ -143,19 +143,19 @@ void vertex() {
 		float tile_y = (role >= 0.5) ? 0.5 : 0.0;
 		v_atlas_uv = vec2(tile_x, tile_y) + clamp(local_uv, vec2(0.015), vec2(0.985)) * 0.5;
 
-		// Crisp emergence right off the tire tread, then progressively airy dissolution.
-		float fade_in = smoothstep(0.0, 0.11, t);
-		float fade_out = 1.0 - smoothstep(0.22, 1.0, t);
-		fade_out = fade_out * (0.55 + 0.45 * fade_out);
+		// Smooth emergence right off the tire tread, then soft airy dissolution.
+		float fade_in = smoothstep(0.0, 0.14, t);
+		float fade_out = 1.0 - smoothstep(0.20, 1.0, t);
+		fade_out = fade_out * (0.50 + 0.50 * fade_out);
 		float near_fade = smoothstep(1.35, 3.0, cam_dist);
 		float far_fade = 1.0 - smoothstep(70.0, 140.0, cam_dist);
-		float srgb_gain = OUTPUT_IS_SRGB ? 0.44 : 0.36;
-		float role_density = mix(1.0, 0.72, role);
+		float srgb_gain = OUTPUT_IS_SRGB ? 0.46 : 0.41;
+		float role_density = mix(1.0, 0.76, role);
 		v_alpha = intensity * role_density * fade_in * fade_out * near_fade * far_fade * srgb_gain;
 
-		// Dynamic wispy erosion threshold: thin fringes vanish first while turbulent tendrils linger.
-		v_erode_lo = mix(0.04, 0.48, t * t);
-		v_erode_hi = min(v_erode_lo + mix(0.58, 0.36, t), 0.99);
+		// Soft wide gaseous erosion gradient (zero hard papery cutout edges).
+		v_erode_lo = mix(0.02, 0.34, t * t);
+		v_erode_hi = min(v_erode_lo + mix(0.78, 0.58, t), 1.0);
 
 		// Smooth ground contact fade near y=0 so smoke merges seamlessly into asphalt reflections.
 		v_ground_soft = smoothstep(0.015, 0.18, vert_h);
@@ -171,30 +171,30 @@ void vertex() {
 
 void fragment() {
 	vec4 s = texture(smoke_tex, v_atlas_uv);
-	// Erode wisps organically as each puff ages instead of flatly fading an opaque circle.
+	// Soft gaseous erosion with smooth feathering so wisps melt into air instead of hard cutouts.
 	float shape = smoothstep(v_erode_lo, v_erode_hi, s.r);
-	float alpha = shape * v_alpha * mix(0.55, 1.0, v_ground_soft);
-	if (alpha < 0.008) {
+	shape = shape * (0.35 + 0.65 * shape);
+	float alpha = shape * v_alpha * mix(0.50, 1.0, v_ground_soft);
+	if (alpha < 0.006) {
 		discard;
 	}
 
-	// Reconstruct baked 3D smoke-billow normal from tangent gradients (G, B).
+	// Reconstruct gentle billowing 3D cloud normal from tangent gradients (G, B).
 	vec2 n_xy = s.gb * 2.0 - 1.0;
-	float n_z = sqrt(max(1.0 - dot(n_xy, n_xy), 0.08));
-	vec3 n_local = normalize(vec3(n_xy * 1.15, n_z));
+	float n_z = sqrt(max(1.0 - dot(n_xy, n_xy), 0.20));
+	vec3 n_local = normalize(vec3(n_xy * 0.78, n_z));
 
-	// Volumetric wrap lighting from scene sun + ambient sky + subtle rim silver-lining + asphalt AO.
-	float ndl = clamp(dot(n_local, normalize(v_light_local)) * 0.58 + 0.42, 0.0, 1.0);
+	// Soft volumetric wrap lighting (gaseous scattering, never crisp embossed relief).
+	float ndl = clamp(dot(n_local, normalize(v_light_local)) * 0.46 + 0.54, 0.0, 1.0);
 	float thickness = s.a;
-	// Thick cloud cores cast soft self-shadow; thin outer wisps catch brighter translucent rim light.
-	float self_ao = mix(0.74, 1.06, clamp(ndl * 0.82 + (1.0 - thickness) * 0.26, 0.0, 1.0));
-	float rim = (1.0 - thickness) * (0.28 + 0.72 * clamp(-v_light_local.z * 0.5 + 0.5, 0.0, 1.0));
-	float ground_ao = mix(0.68, 1.0, v_uv_y);
+	float self_ao = mix(0.84, 1.05, clamp(ndl * 0.76 + (1.0 - thickness) * 0.28, 0.0, 1.0));
+	float rim = (1.0 - thickness) * (0.24 + 0.76 * clamp(-v_light_local.z * 0.5 + 0.5, 0.0, 1.0));
+	float ground_ao = mix(0.74, 1.0, v_uv_y);
 
-	vec3 lit = mix(ground_shadow_color, v_amb_col, ground_ao * 0.85) * 0.62
-		+ v_sun_col * (0.44 * ndl * ground_ao + 0.14 * rim);
+	vec3 lit = mix(ground_shadow_color, v_amb_col, ground_ao * 0.88) * 0.64
+		+ v_sun_col * (0.42 * ndl * ground_ao + 0.14 * rim);
 	vec3 final_col = lit * self_ao + v_tail_tint * mix(0.45, 1.15, 1.0 - thickness);
 
 	ALBEDO = final_col;
-	ALPHA = min(alpha, 0.42);
+	ALPHA = min(alpha, 0.38);
 }
