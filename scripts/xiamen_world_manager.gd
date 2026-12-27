@@ -594,6 +594,16 @@ func _make_tiled_mat(
 	return m
 
 
+func _make_city_road_mat(tint: Vector3, paint_strength: float) -> ShaderMaterial:
+	var sm := ShaderMaterial.new()
+	sm.shader = preload("res://shaders/city_road.gdshader")
+	sm.set_shader_parameter("aggregate", _load_tex("road_asphalt_coastal.png"))
+	sm.set_shader_parameter("wear", _load_tex("road_asphalt_basic.png"))
+	sm.set_shader_parameter("tint", tint)
+	sm.set_shader_parameter("paint_strength", paint_strength)
+	return sm
+
+
 func _init_materials() -> void:
 	_materials["grass_park"] = _make_tiled_mat(
 		"ground_grass_park.png",
@@ -721,21 +731,12 @@ func _init_materials() -> void:
 		Vector2(0.09, 0.09)
 	)
 
-	# Distant roads stay matte even at low sun angles, like the drivable asphalt.
-	_road_mats["express"] = _make_tiled_mat(
-		"road_asphalt_express.png", Color(0.92, 0.94, 0.98), 0.92, 0.0
-	)
-	_road_mats["coastal"] = _make_tiled_mat(
-		"road_asphalt_coastal.png", Color(0.95, 0.96, 0.98), 0.93, 0.0
-	)
-	_road_mats["basic"] = _make_tiled_mat(
-		"road_asphalt_basic.png", Color(0.94, 0.94, 0.96), 0.94, 0.0
-	)
+	# Procedural markings for background city roads (zero extra textures, matched asphalt & specular).
+	_road_mats["express"] = _make_city_road_mat(Vector3(0.95, 0.97, 1.02), 0.88)
+	_road_mats["coastal"] = _make_city_road_mat(Vector3(1.00, 1.00, 1.00), 0.82)
+	_road_mats["basic"] = _make_city_road_mat(Vector3(1.04, 1.01, 0.97), 0.76)
 	_road_mats["runway"] = _make_tiled_mat("road_concrete.png", Color(0.84, 0.86, 0.88), 0.92, 0.0)
-	for rm_var in _road_mats.values():
-		var rm := rm_var as StandardMaterial3D
-		if rm != null:
-			rm.metallic_specular = 0.13
+	(_road_mats["runway"] as StandardMaterial3D).metallic_specular = 0.13
 
 	# Keep the eight window patterns in separate mipmapped layers. Only the
 	# shadow policy splits the wall geometry into two draws per city chunk.
@@ -1387,6 +1388,14 @@ func apply_time_of_day(state: Dictionary) -> void:
 	for hill in hill_materials:
 		hill.set_shader_parameter("valley_mist", mist)
 
+	var road_sheen := clampf(float(state.get("road_sheen", 0.0)), 0.0, 1.0)
+	var road_wet := clampf(float(state.get("road_wetness", 0.0)), 0.0, 1.0)
+	for rm_var in _road_mats.values():
+		var rm := rm_var as ShaderMaterial
+		if rm != null:
+			rm.set_shader_parameter("sheen", road_sheen)
+			rm.set_shader_parameter("rain_wetness", road_wet)
+
 	for bm_var in _bldg_mats.values():
 		var bm := bm_var as ShaderMaterial
 		if bm != null:
@@ -1840,9 +1849,17 @@ func _instantiate_chunk(key: Vector2i, deadline := 0) -> void:
 		for run_pair in sub_runs:
 			var r_pts: PackedVector2Array = run_pair[0]
 			var r_ys: PackedFloat32Array = run_pair[1]
-			# road_asphalt_express.png paints lane dashes horizontally along U, so swap UV axes for expressways.
+			var use_markings := mat_key != "runway"
+			var lane_mode := _city_road_lane_mode(rclass, width) if use_markings else 0.0
 			_append_road_ribbon(
-				rst, r_pts, r_ys, width, y_base, 0.08 if mat_key == "runway" else 0.05, mat_key == "express"
+				rst,
+				r_pts,
+				r_ys,
+				width,
+				y_base,
+				0.08 if mat_key == "runway" else 1.0,
+				use_markings,
+				lane_mode
 			)
 
 			if is_bridge:
@@ -2808,6 +2825,16 @@ func _road_layer_y(rclass: String, way_id: int = 0) -> float:
 			return 0.130 + micro
 
 
+func _city_road_lane_mode(rclass: String, width: float) -> float:
+	if rclass in ["trunk_link", "motorway_link"] and width < 10.0:
+		return -2.0
+	if width >= 19.5:
+		return -1.0
+	if width >= 13.8:
+		return 1.0
+	return 0.0
+
+
 func _append_road_ribbon(
 	st: SurfaceTool,
 	pts: PackedVector2Array,
@@ -2815,7 +2842,8 @@ func _append_road_ribbon(
 	width: float,
 	y_off: float,
 	uv_tile: float,
-	swap_uv: bool = false
+	use_markings: bool = false,
+	lane_mode: float = 0.0
 ) -> void:
 	# Build a continuous terrain-following miter-joined ribbon with zero corner cracks.
 	var clean := PackedVector2Array()
@@ -2830,6 +2858,7 @@ func _append_road_ribbon(
 		return
 
 	var half := width * 0.5
+	var uv2_val := Vector2(half, lane_mode)
 	var seg_normals: Array[Vector2] = []
 	seg_normals.resize(m - 1)
 	for i in range(m - 1):
@@ -2870,12 +2899,12 @@ func _append_road_ribbon(
 		var p3 := Vector3(b.x - ob.x, yb, b.y - ob.y)
 		var v0 := dist * uv_tile
 		var v1 := (dist + slen) * uv_tile
-		var u00 := Vector2(v0, 0.0) if swap_uv else Vector2(0.0, v0)
-		var u10 := Vector2(v0, 1.0) if swap_uv else Vector2(1.0, v0)
-		var u11 := Vector2(v1, 1.0) if swap_uv else Vector2(1.0, v1)
-		var u01 := Vector2(v1, 0.0) if swap_uv else Vector2(0.0, v1)
-		_push_up_tri_uv(st, p0, p1, p2, u00, u10, u11)
-		_push_up_tri_uv(st, p0, p2, p3, u00, u11, u01)
+		var u00 := Vector2(v0, 0.0) if use_markings else Vector2(0.0, v0)
+		var u10 := Vector2(v0, 1.0) if use_markings else Vector2(1.0, v0)
+		var u11 := Vector2(v1, 1.0) if use_markings else Vector2(1.0, v1)
+		var u01 := Vector2(v1, 0.0) if use_markings else Vector2(0.0, v1)
+		_push_up_tri_uv(st, p0, p1, p2, u00, u10, u11, uv2_val, use_markings)
+		_push_up_tri_uv(st, p0, p2, p3, u00, u11, u01, uv2_val, use_markings)
 		dist += slen
 
 
@@ -3154,22 +3183,42 @@ func _push_up_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, uv_scale:
 
 
 func _push_up_tri_uv(
-	st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, ua: Vector2, ub: Vector2, uc: Vector2
+	st: SurfaceTool,
+	a: Vector3,
+	b: Vector3,
+	c: Vector3,
+	ua: Vector2,
+	ub: Vector2,
+	uc: Vector2,
+	uv2_val: Vector2 = Vector2.ZERO,
+	use_uv2: bool = false
 ) -> void:
 	# Godot front-face winding is clockwise; ensure +Y upward normal.
 	var n := (c - a).cross(b - a)
 	if n.y >= 0.0:
+		if use_uv2:
+			st.set_uv2(uv2_val)
 		st.set_uv(ua)
 		st.add_vertex(a)
+		if use_uv2:
+			st.set_uv2(uv2_val)
 		st.set_uv(ub)
 		st.add_vertex(b)
+		if use_uv2:
+			st.set_uv2(uv2_val)
 		st.set_uv(uc)
 		st.add_vertex(c)
 	else:
+		if use_uv2:
+			st.set_uv2(uv2_val)
 		st.set_uv(ua)
 		st.add_vertex(a)
+		if use_uv2:
+			st.set_uv2(uv2_val)
 		st.set_uv(uc)
 		st.add_vertex(c)
+		if use_uv2:
+			st.set_uv2(uv2_val)
 		st.set_uv(ub)
 		st.add_vertex(b)
 

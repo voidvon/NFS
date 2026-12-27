@@ -3,24 +3,22 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://biatufpiyx6v4"
-path.s3tc="res://.godot/imported/sky_coastal_chn.png-97cb1e3e1af082ec080d9cbda2dff5c7.s3tc.ctex"
-path.etc2="res://.godot/imported/sky_coastal_chn.png-97cb1e3e1af082ec080d9cbda2dff5c7.etc2.ctex"
+path="res://.godot/imported/sky_coastal_chn.png-97cb1e3e1af082ec080d9cbda2dff5c7.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc", "etc2_astc"],
-"vram_texture": true
+"vram_texture": false
 }
 
 [deps]
 
 source_file="res://assets/textures/env/sky_coastal_chn.png"
-dest_files=["res://.godot/imported/sky_coastal_chn.png-97cb1e3e1af082ec080d9cbda2dff5c7.s3tc.ctex", "res://.godot/imported/sky_coastal_chn.png-97cb1e3e1af082ec080d9cbda2dff5c7.etc2.ctex"]
+dest_files=["res://.godot/imported/sky_coastal_chn.png-97cb1e3e1af082ec080d9cbda2dff5c7.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=1
 compress/high_quality=false
 compress/high_quality_mode=0
-compress/lossy_quality=0.7
+compress/lossy_quality=0.88
 compress/uastc_level=0
 compress/rdo_quality_loss=0.0
 compress/hdr_compression=1

@@ -3,26 +3,24 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://cffvv0qww1a6a"
-path.s3tc="res://.godot/imported/ground_grass_hill.png-e2f4ef620dc6ac328e98d90ccaf317ea.s3tc.ctex"
-path.etc2="res://.godot/imported/ground_grass_hill.png-e2f4ef620dc6ac328e98d90ccaf317ea.etc2.ctex"
+path="res://.godot/imported/ground_grass_hill.png-e2f4ef620dc6ac328e98d90ccaf317ea.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc", "etc2_astc"],
-"vram_texture": true
+"vram_texture": false
 }
 
 [deps]
 
 source_file="res://assets/textures/env/ground_grass_hill.png"
-dest_files=["res://.godot/imported/ground_grass_hill.png-e2f4ef620dc6ac328e98d90ccaf317ea.s3tc.ctex", "res://.godot/imported/ground_grass_hill.png-e2f4ef620dc6ac328e98d90ccaf317ea.etc2.ctex"]
+dest_files=["res://.godot/imported/ground_grass_hill.png-e2f4ef620dc6ac328e98d90ccaf317ea.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=4
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7
 compress/uastc_level=0
-compress/rdo_quality_loss=0.0
+compress/rdo_quality_loss=1.0
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0

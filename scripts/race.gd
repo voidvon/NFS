@@ -327,7 +327,8 @@ func _perform_in_place_restart() -> void:
 			car.reset_to_transform(xf)
 			car.nitro_amount = 0.0
 			car.controls_locked = true
-			car.on_start_grid = is_p
+			car.configure_start_grid(true, i)
+			car.start_countdown_sec = _countdown_timer
 			car.set_ai_pace_scales(1.0, 1.0)
 			car.set_controls(0.0, 0.0, 0.0, false, false)
 		var wp := _huandao.get_closest_sample_index(xf.origin, _start_idx, 24)
@@ -341,6 +342,7 @@ func _perform_in_place_restart() -> void:
 		r["nitro_burst_t"] = 0.0
 		r["nitro_cd"] = 0.0
 		r["stuck_t"] = 0.0
+		r["launch_delay"] = 0.0 if is_p else (0.03 + 0.024 * float((i * 3 + 1) % 5))
 
 	if _player_car != null and _world != null:
 		_world.update_streaming(_player_car.global_position)
@@ -407,13 +409,24 @@ func _process(delta: float) -> void:
 
 	if not _race_started:
 		if LoadingOverlay.is_showing():
+			for r in _racers:
+				var car := r["car"] as ArcadeCar
+				if car != null:
+					car.start_countdown_sec = COUNTDOWN_SECONDS + COUNTDOWN_PREROLL
 			return
 		var cd_dt := minf(delta, 0.05)
 		_countdown_timer -= cd_dt
-		_hud.update_start_lights(_countdown_timer)
+		for r in _racers:
+			var car := r["car"] as ArcadeCar
+			if car != null:
+				car.start_countdown_sec = _countdown_timer
+		var p_rpm := _player_car.rpm_ratio if _player_car != null else 0.0
+		var p_charge := _player_car.launch_charge if _player_car != null else 0.0
+		var manual_hint := _player_car != null and not _player_car.auto_accelerate
 		if _countdown_timer > COUNTDOWN_SECONDS:
-			pass
+			_hud.update_start_lights(_countdown_timer, p_rpm, p_charge, manual_hint, false)
 		elif _countdown_timer > 0.0:
+			_hud.update_start_lights(_countdown_timer, p_rpm, p_charge, manual_hint, false)
 			var digit := clampi(int(ceil(_countdown_timer)), 1, 3)
 			if digit != _last_countdown_digit:
 				_last_countdown_digit = digit
@@ -424,12 +437,18 @@ func _process(delta: float) -> void:
 			AudioManager.play_countdown_step(0)
 			for r in _racers:
 				var car := r["car"] as ArcadeCar
-				car.on_start_grid = false
-				car.controls_locked = false
+				if car == null:
+					continue
+				if bool(r["is_player"]) or float(r.get("launch_delay", 0.0)) <= 0.001:
+					car.trigger_grid_launch()
+					r["launch_delay"] = 0.0
+			var boosted := _player_car != null and _player_car.launch_boost_triggered
+			_hud.update_start_lights(_countdown_timer, p_rpm, p_charge, false, boosted)
 	elif not _race_finished:
 		if _countdown_timer > -COUNTDOWN_GO_HOLD:
 			_countdown_timer -= minf(delta, 0.05)
-			_hud.update_start_lights(_countdown_timer)
+			var boosted := _player_car != null and _player_car.launch_boost_triggered
+			_hud.update_start_lights(_countdown_timer, 0.0, 0.0, false, boosted)
 		_race_elapsed += delta
 		if _is_time_trial:
 			_time_trial_remaining = maxf(_time_trial_remaining - delta, 0.0)
@@ -485,6 +504,15 @@ func _physics_process(delta: float) -> void:
 					_finish_race(false)
 
 		if not bool(r["is_player"]) and _race_started:
+			var l_delay := float(r.get("launch_delay", 0.0))
+			if l_delay > 0.0:
+				l_delay = maxf(0.0, l_delay - _physics_delta)
+				r["launch_delay"] = l_delay
+				if l_delay <= 0.0:
+					car.trigger_grid_launch()
+				else:
+					car.start_countdown_sec = 0.0
+					continue
 			if bool(r["finished"]):
 				if car.current_speed_mps > 0.25:
 					car.set_controls(0.0, 0.55, 0.0, false, false)
@@ -788,8 +816,8 @@ func _spawn_racers() -> void:
 		car.set_track_builder(_huandao)
 		car.use_external_input = not is_p
 		car.controls_locked = true
-		car.on_start_grid = is_p
 		car.reset_to_transform(xf)
+		car.configure_start_grid(true, i)
 
 		var wp := _huandao.get_closest_sample_index(xf.origin, _start_idx, 24)
 		var s_m := _huandao.get_sample_distance(wp)
@@ -815,6 +843,7 @@ func _spawn_racers() -> void:
 					"target_gap_m": target_gaps[mini(i, target_gaps.size() - 1)],
 					"nitro_burst_t": 0.0,
 					"nitro_cd": 0.0,
+					"launch_delay": 0.0 if is_p else (0.03 + 0.024 * float((i * 3 + 1) % 5)),
 				}
 			)
 		)
@@ -901,6 +930,8 @@ func _apply_graphics_quality() -> void:
 				or (q == GameState.GRAPHICS_QUALITY_MEDIUM and is_p)
 			)
 			c.set_rain_spray_enabled(allow_spray)
+			var allow_smoke := (q != GameState.GRAPHICS_QUALITY_LOW) or is_p
+			c.set_launch_smoke_enabled(allow_smoke)
 
 
 func _toggle_rain_weather() -> void:

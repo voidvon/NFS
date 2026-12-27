@@ -3,11 +3,9 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://dl847bs7cr4mi"
-path.s3tc="res://.godot/imported/BMWM3GTR_CARBONFIBRE.png-951473e07219d8b3d05afd53a64a82a5.s3tc.ctex"
-path.etc2="res://.godot/imported/BMWM3GTR_CARBONFIBRE.png-951473e07219d8b3d05afd53a64a82a5.etc2.ctex"
+path="res://.godot/imported/BMWM3GTR_CARBONFIBRE.png-951473e07219d8b3d05afd53a64a82a5.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc", "etc2_astc"],
-"vram_texture": true
+"vram_texture": false
 }
 generator_parameters={
 "md5": "59466caa8971ac7070999488d783caec"
@@ -16,16 +14,16 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/BMWM3GTR_CARBONFIBRE.png"
-dest_files=["res://.godot/imported/BMWM3GTR_CARBONFIBRE.png-951473e07219d8b3d05afd53a64a82a5.s3tc.ctex", "res://.godot/imported/BMWM3GTR_CARBONFIBRE.png-951473e07219d8b3d05afd53a64a82a5.etc2.ctex"]
+dest_files=["res://.godot/imported/BMWM3GTR_CARBONFIBRE.png-951473e07219d8b3d05afd53a64a82a5.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=4
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7
 compress/uastc_level=0
-compress/rdo_quality_loss=0.0
+compress/rdo_quality_loss=1.0
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0

@@ -13,7 +13,7 @@
 - **操控物理基准**：`Need for Speed Most Wanted C/GLOBAL/attributes.bin`（NFS:MW 2005，`resources/nfsmw_handling.json`），保持 **严格仅漂移充氮气**（起始 `nitro_amount = 0.0`，无被动直行充能）。
 - **赛事规模规则**：所有竞速赛事的同场参赛车辆数量**至少为 5 辆及以上**（默认玩家 1 辆 + AI 对手 5 辆，共 6 辆，严禁少于 5 辆）。
 - **环境贴图来源**：《狂野飙车8》环境贴图（`assets/textures/env/`）。
-- **主赛道起点**：双子塔（世茂海峡大厦）下方演武大桥路段（`HuandaoTrackBuilder.START_SAMPLE_IDX = 114`）。
+- **主赛道起点**：自由模式默认出生在演武大桥贴海高架观景段（`HuandaoTrackBuilder.START_SAMPLE_IDX = 46`，可完整远眺双子塔全貌）；双子塔下方起跑门架与赛道护栏保留在 `HuandaoTrackBuilder.TWIN_TOWERS_GANTRY_IDX = 114`。
 
 ## UI 视觉风格规范
 - **全局直角风格（严禁圆角）**：项目所有 UI 界面元素——包括卡片、按钮、弹窗、缩略图框、进度条、悬浮面板与共享主题（`StyleBoxFlat`、`.tscn`、`.tres` 及自定义 `_draw()` 矩形控件）——统一采用**锐利直角（`corner_radius = 0`）**，禁止设置圆角（禁止 `set_corner_radius_all(>0)`、`corner_radius_* > 0` 或胶囊圆角条）。

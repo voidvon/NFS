@@ -513,8 +513,9 @@ def build_wenping_interchange(hmap: HeightSampler) -> List[dict]:
 
     out: List[dict] = []
 
-    # 1. Chenggong Ave Southbound (Wucun Tunnel -> Wanshishan Tunnel)
+    # 1. Chenggong Ave Southbound (Wucun Tunnel hillside -> Wanshishan Tunnel hillside)
     sb_ctrl = [
+        (-882.0, 1560.0),
         (-891.1, 1565.9),
         (-912.0, 1578.6),
         (-928.5, 1588.6),
@@ -523,9 +524,10 @@ def build_wenping_interchange(hmap: HeightSampler) -> List[dict]:
         (-988.2, 1647.1),
         (-999.2, 1667.3),
         (-1007.5, 1683.9),
+        (-1011.5, 1692.0),
     ]
-    sb_y0 = hmap.sample(*sb_ctrl[0]) + 0.12
-    sb_y1 = hmap.sample(*sb_ctrl[-1]) + 0.12
+    sb_y0 = 18.8
+    sb_y1 = 23.0
     out.append(
         make_viaduct(
             177694982,
@@ -538,8 +540,9 @@ def build_wenping_interchange(hmap: HeightSampler) -> List[dict]:
         )
     )
 
-    # 2. Chenggong Ave Northbound (Wanshishan Tunnel -> Wucun Tunnel)
+    # 2. Chenggong Ave Northbound (Wanshishan Tunnel hillside -> Wucun Tunnel hillside)
     nb_ctrl = [
+        (-1002.0, 1689.5),
         (-997.7, 1680.3),
         (-990.0, 1663.6),
         (-978.0, 1648.0),
@@ -548,9 +551,10 @@ def build_wenping_interchange(hmap: HeightSampler) -> List[dict]:
         (-924.5, 1596.1),
         (-909.8, 1586.0),
         (-887.8, 1574.1),
+        (-878.5, 1568.2),
     ]
-    nb_y0 = hmap.sample(*nb_ctrl[0]) + 0.12
-    nb_y1 = hmap.sample(*nb_ctrl[-1]) + 0.12
+    nb_y0 = 21.6
+    nb_y1 = 18.5
     out.append(
         make_viaduct(
             177694985,

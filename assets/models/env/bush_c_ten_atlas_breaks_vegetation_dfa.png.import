@@ -3,11 +3,9 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://d2wbl2meiojni"
-path.s3tc="res://.godot/imported/bush_c_ten_atlas_breaks_vegetation_dfa.png-2c11813ba9af5e76027a7a3e40b97c67.s3tc.ctex"
-path.etc2="res://.godot/imported/bush_c_ten_atlas_breaks_vegetation_dfa.png-2c11813ba9af5e76027a7a3e40b97c67.etc2.ctex"
+path="res://.godot/imported/bush_c_ten_atlas_breaks_vegetation_dfa.png-2c11813ba9af5e76027a7a3e40b97c67.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc", "etc2_astc"],
-"vram_texture": true
+"vram_texture": false
 }
 generator_parameters={
 "md5": "178eaf2860070c9a5225bb1dea4f8884"
@@ -16,16 +14,16 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/env/bush_c_ten_atlas_breaks_vegetation_dfa.png"
-dest_files=["res://.godot/imported/bush_c_ten_atlas_breaks_vegetation_dfa.png-2c11813ba9af5e76027a7a3e40b97c67.s3tc.ctex", "res://.godot/imported/bush_c_ten_atlas_breaks_vegetation_dfa.png-2c11813ba9af5e76027a7a3e40b97c67.etc2.ctex"]
+dest_files=["res://.godot/imported/bush_c_ten_atlas_breaks_vegetation_dfa.png-2c11813ba9af5e76027a7a3e40b97c67.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=4
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7
 compress/uastc_level=0
-compress/rdo_quality_loss=0.0
+compress/rdo_quality_loss=1.0
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0

@@ -630,7 +630,7 @@ def main() -> int:
     t_baicheng = tunnels[0] if len(tunnels) >= 1 else None
     t_qianpu = next((t for t in tunnels if t["tunnel_kind"] == "underpass"), None)
     waypoints = [
-        {"name": "思明起点 · 双子塔", "sample_idx": min(len(samples) - 1, 114)},
+        {"name": "思明起点 · 双子塔", "sample_idx": min(len(samples) - 1, 46)},
         {"name": "演武大桥 · 观海弯道", "sample_idx": min(len(samples) - 1, 195)},
         {"name": "白城隧道入口", "sample_idx": max(0, t_baicheng["start_idx"] - 16) if t_baicheng else 240},
         {"name": "白城隧道内部", "sample_idx": (t_baicheng["start_idx"] + t_baicheng["end_idx"]) // 2 if t_baicheng else 315},

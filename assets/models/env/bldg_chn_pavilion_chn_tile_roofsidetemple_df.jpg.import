@@ -3,11 +3,9 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://b4kbbi6t07bsi"
-path.s3tc="res://.godot/imported/bldg_chn_pavilion_chn_tile_roofsidetemple_df.jpg-1396d3336172db3756c64c1af99d3553.s3tc.ctex"
-path.etc2="res://.godot/imported/bldg_chn_pavilion_chn_tile_roofsidetemple_df.jpg-1396d3336172db3756c64c1af99d3553.etc2.ctex"
+path="res://.godot/imported/bldg_chn_pavilion_chn_tile_roofsidetemple_df.jpg-1396d3336172db3756c64c1af99d3553.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc", "etc2_astc"],
-"vram_texture": true
+"vram_texture": false
 }
 generator_parameters={
 "md5": "a751f0166594e426dd7d4c230ca2255a"
@@ -16,16 +14,16 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/env/bldg_chn_pavilion_chn_tile_roofsidetemple_df.jpg"
-dest_files=["res://.godot/imported/bldg_chn_pavilion_chn_tile_roofsidetemple_df.jpg-1396d3336172db3756c64c1af99d3553.s3tc.ctex", "res://.godot/imported/bldg_chn_pavilion_chn_tile_roofsidetemple_df.jpg-1396d3336172db3756c64c1af99d3553.etc2.ctex"]
+dest_files=["res://.godot/imported/bldg_chn_pavilion_chn_tile_roofsidetemple_df.jpg-1396d3336172db3756c64c1af99d3553.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=4
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7
 compress/uastc_level=0
-compress/rdo_quality_loss=0.0
+compress/rdo_quality_loss=1.0
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0

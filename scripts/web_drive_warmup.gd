@@ -166,6 +166,24 @@ static func _material_samples(
 			spray_sample.position = Vector3(0, 0, -12)
 			root.add_child(spray_sample)
 			break
+	for car in track.light_cars:
+		if is_instance_valid(car) and car._launch_smoke_allowed and car._smoke_trail and car._smoke_material:
+			var smoke_mm := MultiMesh.new()
+			smoke_mm.transform_format = MultiMesh.TRANSFORM_3D
+			smoke_mm.use_colors = true
+			smoke_mm.use_custom_data = true
+			smoke_mm.mesh = quad
+			smoke_mm.instance_count = 1
+			smoke_mm.set_instance_transform(0, Transform3D.IDENTITY)
+			smoke_mm.set_instance_color(0, Color(0.8, 0.6, 0.5, 1.0))
+			smoke_mm.set_instance_custom_data(0, Color(0.0, 0.8, 3.0, 0.5))
+			var smoke_sample := MultiMeshInstance3D.new()
+			smoke_sample.multimesh = smoke_mm
+			smoke_sample.material_override = car._smoke_material
+			smoke_sample.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			smoke_sample.position = Vector3(0, 0, -12)
+			root.add_child(smoke_sample)
+			break
 
 	# Use the same materials and instanced path as the streamed models, without
 	# loading extra assets or constructing the distant regions themselves.

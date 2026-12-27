@@ -26,7 +26,7 @@
     "hangar": 401,
     "coastal_stucco": 62
   },
-  "total_chunk_bytes": 1836454,
+  "total_chunk_bytes": 1836629,
   "overview_file": "res://resources/xiamen/xiamen_overview.json",
   "chunks": [
     {
@@ -420,10 +420,10 @@
       "cx": -3,
       "cz": 3,
       "file": "res://resources/xiamen/chunks/chunk_-3_3.json",
-      "roads": 12,
+      "roads": 13,
       "buildings": 0,
       "land": 2,
-      "bytes": 4869
+      "bytes": 5733
     },
     {
       "cx": -3,
@@ -555,10 +555,10 @@
       "cx": -2,
       "cz": 3,
       "file": "res://resources/xiamen/chunks/chunk_-2_3.json",
-      "roads": 11,
+      "roads": 10,
       "buildings": 0,
       "land": 1,
-      "bytes": 7273
+      "bytes": 6584
     },
     {
       "cx": -2,

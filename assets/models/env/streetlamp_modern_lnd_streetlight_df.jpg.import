@@ -3,11 +3,9 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://csf7u11vub7wv"
-path.s3tc="res://.godot/imported/streetlamp_modern_lnd_streetlight_df.jpg-dcacf296996042c102cdeaff7b953134.s3tc.ctex"
-path.etc2="res://.godot/imported/streetlamp_modern_lnd_streetlight_df.jpg-dcacf296996042c102cdeaff7b953134.etc2.ctex"
+path="res://.godot/imported/streetlamp_modern_lnd_streetlight_df.jpg-dcacf296996042c102cdeaff7b953134.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc", "etc2_astc"],
-"vram_texture": true
+"vram_texture": false
 }
 generator_parameters={
 "md5": "b055de70c452ebf4fb2d10c338ae3ab8"
@@ -16,16 +14,16 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/env/streetlamp_modern_lnd_streetlight_df.jpg"
-dest_files=["res://.godot/imported/streetlamp_modern_lnd_streetlight_df.jpg-dcacf296996042c102cdeaff7b953134.s3tc.ctex", "res://.godot/imported/streetlamp_modern_lnd_streetlight_df.jpg-dcacf296996042c102cdeaff7b953134.etc2.ctex"]
+dest_files=["res://.godot/imported/streetlamp_modern_lnd_streetlight_df.jpg-dcacf296996042c102cdeaff7b953134.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=4
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7
 compress/uastc_level=0
-compress/rdo_quality_loss=0.0
+compress/rdo_quality_loss=1.0
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0

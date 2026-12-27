@@ -3,11 +3,9 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://qkv8phkd4sku"
-path.s3tc="res://.godot/imported/997S_ROTOR2.png-009de888012625050bda74e4eaf58dde.s3tc.ctex"
-path.etc2="res://.godot/imported/997S_ROTOR2.png-009de888012625050bda74e4eaf58dde.etc2.ctex"
+path="res://.godot/imported/997S_ROTOR2.png-009de888012625050bda74e4eaf58dde.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc", "etc2_astc"],
-"vram_texture": true
+"vram_texture": false
 }
 generator_parameters={
 "md5": "2ca138bcc26844ed04116d9d99f9271c"
@@ -16,16 +14,16 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/997S_ROTOR2.png"
-dest_files=["res://.godot/imported/997S_ROTOR2.png-009de888012625050bda74e4eaf58dde.s3tc.ctex", "res://.godot/imported/997S_ROTOR2.png-009de888012625050bda74e4eaf58dde.etc2.ctex"]
+dest_files=["res://.godot/imported/997S_ROTOR2.png-009de888012625050bda74e4eaf58dde.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=4
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7
 compress/uastc_level=0
-compress/rdo_quality_loss=0.0
+compress/rdo_quality_loss=1.0
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0

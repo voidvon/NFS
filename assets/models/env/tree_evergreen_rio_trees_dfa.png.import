@@ -3,11 +3,9 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://cdtk1liu4davt"
-path.s3tc="res://.godot/imported/tree_evergreen_rio_trees_dfa.png-7099f15d6fd224413cf532028c898891.s3tc.ctex"
-path.etc2="res://.godot/imported/tree_evergreen_rio_trees_dfa.png-7099f15d6fd224413cf532028c898891.etc2.ctex"
+path="res://.godot/imported/tree_evergreen_rio_trees_dfa.png-7099f15d6fd224413cf532028c898891.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc", "etc2_astc"],
-"vram_texture": true
+"vram_texture": false
 }
 generator_parameters={
 "md5": "eb5f3aefb774169892385e32b11210de"
@@ -16,16 +14,16 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/env/tree_evergreen_rio_trees_dfa.png"
-dest_files=["res://.godot/imported/tree_evergreen_rio_trees_dfa.png-7099f15d6fd224413cf532028c898891.s3tc.ctex", "res://.godot/imported/tree_evergreen_rio_trees_dfa.png-7099f15d6fd224413cf532028c898891.etc2.ctex"]
+dest_files=["res://.godot/imported/tree_evergreen_rio_trees_dfa.png-7099f15d6fd224413cf532028c898891.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=4
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7
 compress/uastc_level=0
-compress/rdo_quality_loss=0.0
+compress/rdo_quality_loss=1.0
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0

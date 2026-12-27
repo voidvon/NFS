@@ -11,6 +11,7 @@ extends CharacterBody3D
 # - DriftController (`0xf6060..0xf6e4e`): 0.75s arming window, continuous slide hold, smooth grip regain
 # - Engine (`0xe65d0`) & Nitro (`0xef600`) with strict drift-only nitro recharge
 const TireSprayTrailScript := preload("res://scripts/tire_spray_trail.gd")
+const TireSmokeTrailScript := preload("res://scripts/tire_smoke_trail.gd")
 const WORLD_SPEED_DIVISOR: float = 1.45
 const TIRE_SUBSTEPS: int = 4
 const GRAVITY: float = 28.0
@@ -49,6 +50,7 @@ const SURFACE_PARAMS: Dictionary = {
 
 signal impact_occurred(intensity: float)
 signal shifted_gear(new_gear: int)
+signal backfire_popped(strength: float)
 
 @export var car_id: String = "FERRARI_488_CHALLENGE_EVO"
 @export var is_player: bool = true
@@ -202,6 +204,7 @@ var _track_hint_idx: int = -1
 # Sprung body relative to the grounded collider: pitch (rad), heave (m), roll (rad).
 var _body_pose := Vector3.ZERO
 var _body_rate := Vector3.ZERO
+var _ground_pitch_rad: float = 0.0
 var _wheel_ray := PhysicsRayQueryParameters3D.new()
 var _smooth_accel_si: float = 0.0
 var _tw_chassis_pitch_damping: float = 0.70
@@ -209,6 +212,33 @@ var _impact_cooldown := 0.0
 var impact_pulse := 0.0
 var launch_pulse := 0.0
 var on_start_grid := false
+var start_countdown_sec: float = -1.0
+var grid_rev_limiter: float = 0.0
+var launch_wheelspin: float = 0.0
+var launch_charge: float = 0.0
+var launch_quality: float = 0.0
+var launch_boost_triggered: bool = false
+var backfire_flash: float = 0.0
+var _grid_slot_idx: int = 0
+var _grid_phase_seed: float = 0.0
+var _grid_time: float = 0.0
+var _grid_prev_throttle: float = 0.0
+var _grid_lunge_z: float = 0.0
+var _grid_lunge_vel: float = 0.0
+var _grid_pre_spin: float = 0.0
+var _grid_backfire_cd: float = 0.0
+var _launch_boost_timer: float = 0.0
+var _launch_boost_dur: float = 0.0
+var _launch_spin_timer: float = 0.0
+var _launch_spin_dur: float = 0.0
+var _launch_spin_peak: float = 0.0
+var _launch_smoke_allowed: bool = true
+var _smoke_trail: TireSmokeTrail = null
+var _smoke_material: ShaderMaterial = null
+var _smoke_sun_dir: Vector3 = Vector3(0.45, 0.72, 0.52)
+var _smoke_sun_col: Color = Color(1.0, 0.95, 0.86)
+var _smoke_amb_col: Color = Color(0.62, 0.68, 0.76)
+var _smoke_shadow_col: Color = Color(0.24, 0.27, 0.32)
 var _surf_extra_drag: float = 0.0
 var _surf_roll_decel: float = 0.0
 var _surf_grip_mult: float = 1.0
@@ -348,6 +378,11 @@ func get_camera_anchor() -> Vector3:
 	return global_position + Vector3(0.0, _body_pose.y * 0.5, 0.0)
 
 
+## Smooth road slope pitch under the car (+ uphill, - downhill) without accel/brake dive.
+func get_road_pitch_rad() -> float:
+	return _ground_pitch_rad
+
+
 func get_max_speed_kmh() -> float:
 	return _top_speed_kph
 
@@ -404,6 +439,76 @@ func add_ai_nitro(amount: float) -> void:
 	nitro_amount = clampf(nitro_amount + amount, 0.0, 1.0)
 
 
+func configure_start_grid(active: bool, slot_index: int = 0) -> void:
+	on_start_grid = active
+	_grid_slot_idx = maxi(slot_index, 0)
+	_grid_phase_seed = fposmod(float(_grid_slot_idx) * 0.371 + 0.13, 1.0)
+	_grid_time = 0.0
+	_grid_prev_throttle = 0.0
+	_grid_lunge_z = 0.0
+	_grid_lunge_vel = 0.0
+	_grid_pre_spin = 0.0
+	_grid_backfire_cd = 0.0
+	grid_rev_limiter = 0.0
+	launch_wheelspin = 0.0
+	launch_charge = 0.0
+	launch_quality = 0.0
+	launch_boost_triggered = false
+	backfire_flash = 0.0
+	_launch_boost_timer = 0.0
+	_launch_boost_dur = 0.0
+	_launch_spin_timer = 0.0
+	_launch_spin_dur = 0.0
+	_launch_spin_peak = 0.0
+	if active:
+		start_countdown_sec = 3.28
+	else:
+		start_countdown_sec = -1.0
+
+
+func trigger_grid_launch() -> void:
+	var charge := clampf(launch_charge, 0.0, 1.0)
+	on_start_grid = false
+	controls_locked = false
+	start_countdown_sec = 0.0
+	grid_rev_limiter = 0.0
+	_grid_pre_spin = 0.0
+	launch_quality = charge
+	launch_boost_triggered = charge >= 0.72
+
+	var engaged := (not is_player) or auto_accelerate or (Input.get_action_strength("drive_accel") > 0.08)
+	if engaged:
+		_launch_boost_dur = lerpf(0.30, 0.92, charge)
+		_launch_boost_timer = _launch_boost_dur
+		_launch_spin_dur = lerpf(0.42, 0.96, charge)
+		_launch_spin_timer = _launch_spin_dur
+		_launch_spin_peak = lerpf(0.38, 1.0, charge)
+		launch_wheelspin = _launch_spin_peak
+		launch_pulse = maxf(launch_pulse, lerpf(0.75, 1.38, charge))
+		_body_rate.x += lerpf(0.62, 1.26, charge)
+		_body_rate.y -= lerpf(0.06, 0.14, charge)
+		_body_rate.z -= lerpf(0.24, 0.48, charge)
+		_grid_lunge_vel += lerpf(0.32, 0.68, charge)
+		if charge >= 0.35:
+			backfire_flash = maxf(backfire_flash, lerpf(0.55, 1.0, charge))
+			if is_player:
+				backfire_popped.emit(clampf(charge, 0.45, 1.0))
+	else:
+		# Manual-gas player hasn't pressed throttle yet: hold a short grace window so pressing W right after GO still kicks cleanly.
+		_launch_boost_dur = 0.35
+		_launch_boost_timer = 0.0
+		_launch_spin_dur = 0.45
+		_launch_spin_timer = 0.0
+		_launch_spin_peak = lerpf(0.30, 0.60, charge)
+		launch_wheelspin = 0.0
+
+
+func set_launch_smoke_enabled(enabled: bool) -> void:
+	_launch_smoke_allowed = enabled
+	if not enabled and _smoke_trail != null:
+		_smoke_trail.clear_smoke()
+
+
 func reset_to_transform(xf: Transform3D) -> void:
 	global_transform = xf
 	_heading_rad = xf.basis.get_euler().y
@@ -453,10 +558,30 @@ func reset_to_transform(xf: Transform3D) -> void:
 	velocity = Vector3.ZERO
 	_body_pose = Vector3.ZERO
 	_body_rate = Vector3.ZERO
+	var xf_fwd := -xf.basis.z
+	var xf_horiz := sqrt(xf_fwd.x * xf_fwd.x + xf_fwd.z * xf_fwd.z)
+	_ground_pitch_rad = clampf(atan2(xf_fwd.y, maxf(xf_horiz, 0.01)), -0.35, 0.35)
 	_smooth_accel_si = 0.0
 	_impact_cooldown = 0.0
 	impact_pulse = 0.0
 	launch_pulse = 0.0
+	grid_rev_limiter = 0.0
+	launch_wheelspin = 0.0
+	launch_charge = 0.0
+	launch_quality = 0.0
+	launch_boost_triggered = false
+	backfire_flash = 0.0
+	_grid_time = 0.0
+	_grid_prev_throttle = 0.0
+	_grid_lunge_z = 0.0
+	_grid_lunge_vel = 0.0
+	_grid_pre_spin = 0.0
+	_grid_backfire_cd = 0.0
+	_launch_boost_timer = 0.0
+	_launch_boost_dur = 0.0
+	_launch_spin_timer = 0.0
+	_launch_spin_dur = 0.0
+	_launch_spin_peak = 0.0
 	boost_power = 0.0
 	boost_kick = 0.0
 	for flame in _nitro_flames:
@@ -476,6 +601,8 @@ func reset_to_transform(xf: Transform3D) -> void:
 		_skid_marks.clear_marks()
 	if _spray_trail != null:
 		_spray_trail.clear_spray()
+	if _smoke_trail != null:
+		_smoke_trail.clear_smoke()
 	_in_tunnel_spray_dry = false
 	reset_physics_interpolation()
 
@@ -501,6 +628,8 @@ func _setup_car() -> void:
 	_night_rear_flare_mat = null
 	_spray_trail = null
 	_spray_material = null
+	_smoke_trail = null
+	_smoke_material = null
 	_in_tunnel_spray_dry = false
 	_is_night_mode = GameState.is_night_mode()
 	_lights_factor = 1.0 if _is_night_mode else 0.0
@@ -740,6 +869,13 @@ func _build_tire_spray_fx(bsize: Vector3) -> void:
 	_spray_material = _spray_trail.spray_material
 	_spray_trail.set_spray_color(_spray_color)
 
+	_smoke_trail = TireSmokeTrailScript.new()
+	_smoke_trail.name = "RearTireLaunchSmoke"
+	_smoke_trail.configure(is_player)
+	add_child(_smoke_trail)
+	_smoke_material = _smoke_trail.smoke_material
+	_smoke_trail.set_lighting(_smoke_sun_dir, _smoke_sun_col, _smoke_amb_col, _smoke_shadow_col)
+
 
 func set_rain_spray_enabled(enabled: bool) -> void:
 	_spray_allowed = enabled
@@ -822,6 +958,29 @@ func apply_time_of_day(state: Dictionary) -> void:
 	_spray_color = Color(0.74, 0.79, 0.84).lerp(Color(0.24, 0.30, 0.40), nf)
 	if _spray_trail != null:
 		_spray_trail.set_spray_color(_spray_color)
+	var light_rot_deg: Vector3 = state.get("light_rot_deg", Vector3(-38.0, -25.0, 0.0)) as Vector3
+	var sun_basis := Basis.from_euler(
+		Vector3(deg_to_rad(light_rot_deg.x), deg_to_rad(light_rot_deg.y), deg_to_rad(light_rot_deg.z))
+	)
+	_smoke_sun_dir = sun_basis.z.normalized()
+	var sc_raw: Color = state.get("light_color", Color(1.0, 0.96, 0.88)) as Color
+	var s_energy := clampf(float(state.get("light_energy", 1.0)), 0.15, 1.35)
+	var rain_mute := lerpf(1.0, 0.52, wet)
+	_smoke_sun_col = Color(
+		clampf(sc_raw.r * s_energy * rain_mute, 0.10, 1.15),
+		clampf(sc_raw.g * s_energy * rain_mute, 0.10, 1.15),
+		clampf(sc_raw.b * s_energy * rain_mute, 0.12, 1.15)
+	)
+	var amb_raw: Color = state.get("ambient_color", Color(0.68, 0.75, 0.84)) as Color
+	var amb_e := clampf(float(state.get("ambient_energy", 0.80)), 0.25, 1.10)
+	_smoke_amb_col = Color(
+		clampf(lerpf(amb_raw.r, 0.78, 0.28) * amb_e, 0.14, 0.92),
+		clampf(lerpf(amb_raw.g, 0.80, 0.28) * amb_e, 0.16, 0.94),
+		clampf(lerpf(amb_raw.b, 0.84, 0.28) * amb_e, 0.20, 0.98)
+	).lerp(Color(0.26, 0.31, 0.42), nf * 0.65)
+	_smoke_shadow_col = _smoke_amb_col * lerpf(0.42, 0.34, nf)
+	if _smoke_trail != null:
+		_smoke_trail.set_lighting(_smoke_sun_dir, _smoke_sun_col, _smoke_amb_col, _smoke_shadow_col)
 	if _car_visual != null and is_instance_valid(_car_visual):
 		CarPaintEnhancer.set_rain_wetness(_car_visual, wet)
 
@@ -1212,12 +1371,47 @@ func _physics_process(delta: float) -> void:
 
 	# 5. Ground surface & Gear / RPM update (`0xe6900`)
 	_update_ground_surface(delta)
+	_grid_backfire_cd = maxf(0.0, _grid_backfire_cd - delta)
+	backfire_flash = maxf(0.0, backfire_flash - delta * 6.5)
 	current_throttle = eff_throttle
-	# The clutch stays open on the grid. Revving drives the audio and body only.
-	if on_start_grid and controls_locked:
-		current_throttle = 1.0 if auto_accelerate else Input.get_action_strength("drive_accel")
+	var grid_staging := on_start_grid and controls_locked
+	if grid_staging:
+		_grid_time += delta
+		var staged_th := _compute_grid_staging_throttle()
+		current_throttle = staged_th
+		# High-RPM throttle lift triggers a crisp exhaust backfire pop (authentic supercar rev blip).
+		var th_drop := _grid_prev_throttle - staged_th
+		if th_drop > 0.14 and rpm_ratio > 0.50 and _grid_backfire_cd <= 0.0:
+			backfire_flash = maxf(backfire_flash, clampf(0.48 + rpm_ratio * 0.52, 0.50, 1.0))
+			_grid_backfire_cd = 0.24
+			if is_player:
+				backfire_popped.emit(clampf(rpm_ratio, 0.45, 1.0))
+	else:
+		grid_rev_limiter = move_toward(grid_rev_limiter, 0.0, delta * 9.0)
+		_grid_pre_spin = move_toward(_grid_pre_spin, 0.0, delta * 8.0)
+
+	# Release post-GO launch wheelspin & launch-control boost window.
+	if _launch_boost_timer > 0.0:
+		if eff_throttle > 0.10 and not _is_reversing:
+			_launch_boost_timer = maxf(0.0, _launch_boost_timer - delta)
+		else:
+			_launch_boost_timer = maxf(0.0, _launch_boost_timer - delta * 3.0)
+	if _launch_spin_timer > 0.0:
+		var spd_kph_now := maxf(_v_long * 3.6, 0.0)
+		if eff_throttle > 0.10 and not _is_reversing and spd_kph_now < 56.0:
+			_launch_spin_timer = maxf(0.0, _launch_spin_timer - delta)
+			var u_spin := _launch_spin_timer / maxf(_launch_spin_dur, 0.05)
+			var spd_fade := 1.0 - smoothstep(26.0, 56.0, spd_kph_now)
+			launch_wheelspin = _launch_spin_peak * u_spin * (0.45 + 0.55 * u_spin) * spd_fade
+		else:
+			_launch_spin_timer = 0.0
+			launch_wheelspin = move_toward(launch_wheelspin, 0.0, delta * 8.0)
+	elif not grid_staging:
+		launch_wheelspin = move_toward(launch_wheelspin, 0.0, delta * 8.0)
+
 	is_braking = (
-		(eff_brake > 0.08 and (absf(_v_long) > 0.15 or holding_stop))
+		grid_staging
+		or (eff_brake > 0.08 and (absf(_v_long) > 0.15 or holding_stop))
 		or (raw_throttle > 0.08 and _v_long < -0.15)
 	)
 	_update_gearbox_and_rpm(delta)
@@ -1253,8 +1447,12 @@ func _physics_process(delta: float) -> void:
 				f_drive = -minf(norm_scaled_load, 1.0) * _mass_kg * rev_accel_mps2 * eff_throttle
 		else:
 			var rev_off_mult := _tw_reverse_off_accel_scale if (auto_accelerate and _v_long < -0.15) else 1.0
+			var launch_mult := 1.0
+			if _launch_boost_timer > 0.0 and _launch_boost_dur > 0.01:
+				var u_lb := clampf(_launch_boost_timer / _launch_boost_dur, 0.0, 1.0)
+				launch_mult = 1.0 + 0.22 * launch_quality * (u_lb * u_lb * (3.0 - 2.0 * u_lb))
 			var v_kph_q := maxf(_v_long * 3.6, 0.0) / maxf(eff_speed_scale, 0.1)
-			var acc_kph_s := _sample_nfs17_accel_kph_s(v_kph_q) * eff_accel_scale * rev_off_mult
+			var acc_kph_s := _sample_nfs17_accel_kph_s(v_kph_q) * eff_accel_scale * rev_off_mult * launch_mult
 			f_drive = minf(norm_scaled_load, 1.0) * _mass_kg * (acc_kph_s / 3.6) * eff_throttle
 
 	# Gentle mountain grade gravity component (uphill works harder, downhill gains momentum)
@@ -1294,8 +1492,14 @@ func _physics_process(delta: float) -> void:
 		_apply_nfs17_drift_assist(delta)
 
 	if grounded and eff_throttle > 0.1 and prev_v_long < 0.3 and _v_long >= 0.3:
-		launch_pulse = 1.0
+		launch_pulse = maxf(launch_pulse, 1.0)
 		_body_rate.x += 0.42
+		# Manual-gas player who pressed throttle right after GO still gets a crisp mini wheelspin kick.
+		if _launch_spin_timer <= 0.0 and _launch_spin_peak > 0.05:
+			_launch_spin_dur = 0.48
+			_launch_spin_timer = _launch_spin_dur
+			launch_wheelspin = _launch_spin_peak
+			_launch_spin_peak = 0.0
 	_forward_accel_si = (_v_long - prev_v_long) / maxf(delta, 0.001)
 
 	var slip_deg_post := get_slip_angle_deg()
@@ -1335,19 +1539,77 @@ func _physics_process(delta: float) -> void:
 	current_speed_mps = speed_si_end / WORLD_SPEED_DIVISOR
 	displayed_kmh = speed_si_end * 3.6
 
-	# Rear-tire skid marks during active drift or hard braking
+	# Rear-tire skid marks during active drift, hard braking, or launch wheelspin
 	if _skid_marks != null:
 		var hard_brake_skid := eff_brake > 0.6 and speed_si_end > 8.0
-		if is_on_floor() and (is_drifting or hard_brake_skid):
+		var launch_skid := (not grid_staging) and launch_wheelspin > 0.22 and _v_long > 0.30
+		if is_on_floor() and (is_drifting or hard_brake_skid or launch_skid):
 			var rear_center := global_position - fwd * (_car_half_len * 0.62)
 			var rear_l := rear_center - right * (_car_half_width * 0.78)
 			var rear_r := rear_center + right * (_car_half_width * 0.78)
-			var mark_strength := 0.80 if hard_brake_skid else clampf(maxf(drift_factor * 0.85, (slip_abs_post - 6.0) / 20.0), 0.22, 1.0)
+			var mark_strength := 0.80 if hard_brake_skid else (
+				clampf(launch_wheelspin * 0.92, 0.26, 0.92) if launch_skid
+				else clampf(maxf(drift_factor * 0.85, (slip_abs_post - 6.0) / 20.0), 0.22, 1.0)
+			)
 			_skid_marks.emit_wheels(rear_l, rear_r, right, mark_strength)
 		else:
 			_skid_marks.break_trail()
 
 	_update_visuals(delta, _steer_input, is_braking, slip_deg_post)
+	_grid_prev_throttle = current_throttle
+
+
+static func _bell_pulse(x: float, center: float, half_w: float) -> float:
+	var u := clampf(1.0 - absf(x - center) / maxf(half_w, 0.01), 0.0, 1.0)
+	return u * u * (3.0 - 2.0 * u)
+
+
+## Generates rhythmic NFS17-style start-grid revving ("3 -> 2 -> 1 -> GO!"):
+## - Auto-accelerate player: crisp 3-beat staging blips locking into redline launch control on "1".
+## - Manual-gas player: immediate 1:1 live revving when pressing W/Up; subtle warm-up blips if untouched.
+## - AI opponents: staggered individual rev personalities so the whole grid feels alive and eager to bolt.
+func _compute_grid_staging_throttle() -> float:
+	var t := start_countdown_sec
+	if t > 3.02:
+		return 0.08
+	if is_player:
+		var manual_gas := 0.0 if use_external_input else Input.get_action_strength("drive_accel")
+		if auto_accelerate:
+			if t > 2.04:
+				# "3": punchy first rev blip & lift
+				return 0.14 + 0.68 * _bell_pulse(t, 2.60, 0.34)
+			elif t > 1.02:
+				# "2": deeper second rev & crisp partial lift
+				return 0.28 + 0.68 * _bell_pulse(t, 1.58, 0.40)
+			else:
+				# "1": full-throttle launch-control hold into GO!
+				var ramp := clampf((1.02 - t) / 0.16, 0.0, 1.0)
+				return lerpf(0.55, 1.0, ramp)
+		if manual_gas > 0.05:
+			return manual_gas
+		# Gentle untouched idle staging blips so the car still breathes eagerly on the grid;
+		# pressing W/Up immediately surges into full redline Launch Control.
+		if t > 2.04:
+			return 0.10 + 0.44 * _bell_pulse(t, 2.60, 0.30)
+		elif t > 1.02:
+			return 0.18 + 0.50 * _bell_pulse(t, 1.56, 0.34)
+		else:
+			return 0.54 + 0.08 * sin(_grid_time * 13.0)
+
+	# Staggered AI rev choreography based on grid slot seed (5 distinct personalities).
+	var p := _grid_phase_seed
+	var shift3 := lerpf(-0.18, 0.16, p)
+	var shift2 := lerpf(-0.16, 0.18, fposmod(p * 1.73 + 0.29, 1.0))
+	var aggro := lerpf(0.76, 1.0, fposmod(p * 2.41 + 0.17, 1.0))
+	if t > 2.00:
+		return 0.12 + 0.72 * aggro * _bell_pulse(t, 2.58 + shift3, 0.30)
+	elif t > 0.96:
+		var b1 := _bell_pulse(t, 1.62 + shift2, 0.30)
+		var b2 := _bell_pulse(t, 1.18 + shift2 * 0.5, 0.18) * (0.75 if (_grid_slot_idx % 2 == 0) else 0.0)
+		return 0.22 + 0.76 * aggro * maxf(b1, b2)
+	else:
+		var hold_ramp := clampf((0.96 - t) / 0.18, 0.0, 1.0)
+		return lerpf(0.45, lerpf(0.84, 1.0, aggro), hold_ramp)
 
 
 func _update_gearbox_and_rpm(delta: float) -> void:
@@ -1356,6 +1618,45 @@ func _update_gearbox_and_rpm(delta: float) -> void:
 		is_shifting = _shift_timer > 0.0
 	else:
 		is_shifting = false
+
+	if on_start_grid and controls_locked:
+		current_gear = 1
+		var target_r := clampf(current_throttle * 0.96, 0.0, 0.98)
+		var cur_r := clampf((current_rpm - _idle_rpm) / maxf(redline_rpm - _idle_rpm, 1.0), 0.0, 1.0)
+		var rate := 14.5 if target_r > cur_r else 5.6
+		cur_r = lerpf(cur_r, target_r, 1.0 - exp(-rate * delta))
+
+		# Launch-control rev limiter bounce near redline (drives NFS17 *_limiter.wav + periodic backfire pops).
+		var on_limiter := current_throttle > 0.76 and cur_r > 0.79
+		if on_limiter:
+			var lim_hz := 14.5 + _grid_phase_seed * 3.5
+			var cyc := fposmod(_grid_time * lim_hz, 1.0)
+			var bounce := -0.055 * (1.0 - cyc) if cyc < 0.38 else 0.030 * ((cyc - 0.38) / 0.62)
+			cur_r = clampf(0.895 + bounce, 0.82, 0.97)
+			grid_rev_limiter = move_toward(grid_rev_limiter, 1.0, delta * 12.0)
+			if cyc < 0.12 and _grid_backfire_cd <= 0.0:
+				backfire_flash = maxf(backfire_flash, lerpf(0.42, 0.82, fposmod(_grid_time * 3.7 + _grid_phase_seed, 1.0)))
+				_grid_backfire_cd = 0.28 + 0.16 * fposmod(_grid_time * 1.9 + _grid_phase_seed, 1.0)
+		else:
+			grid_rev_limiter = move_toward(grid_rev_limiter, 0.0, delta * 11.0)
+
+		# Subtle rear-tire strain creep when pinned high during the final second before GO!
+		var want_prespin := (
+			start_countdown_sec <= 1.25
+			and current_throttle > 0.74
+			and cur_r > 0.72
+		)
+		_grid_pre_spin = move_toward(_grid_pre_spin, (1.0 if want_prespin else 0.0), delta * 6.5)
+
+		# Track live launch charge (peaks cleanly in the sweet/redline launch-control band).
+		var raw_charge := clampf((cur_r - 0.22) / 0.66, 0.0, 1.0)
+		if on_limiter:
+			raw_charge = maxf(raw_charge, 0.95)
+		launch_charge = lerpf(launch_charge, raw_charge, 1.0 - exp(-10.0 * delta))
+
+		current_rpm = lerpf(_idle_rpm, redline_rpm, cur_r)
+		rpm_ratio = cur_r
+		return
 
 	if _is_reversing or (_v_long < -0.35 and current_gear < 0):
 		current_gear = -1
@@ -1386,7 +1687,7 @@ func _update_gearbox_and_rpm(delta: float) -> void:
 	var g_frac := clampf((v_kph - lo_kph) / maxf(hi_kph - lo_kph, 10.0), 0.0, 1.0)
 	var target_rpm := lerpf(_idle_rpm + (redline_rpm - _idle_rpm) * (0.0 if current_gear == 1 else 0.36), redline_rpm, g_frac)
 	if current_gear == 1:
-		var launch_rpm := 0.56 if on_start_grid else 0.35
+		var launch_rpm := maxf(0.35, 0.35 + 0.42 * launch_wheelspin)
 		target_rpm = maxf(target_rpm, lerpf(_idle_rpm, redline_rpm, launch_rpm * current_throttle))
 	current_rpm = lerpf(current_rpm, target_rpm, 1.0 - exp(-16.0 * delta))
 	rpm_ratio = clampf((current_rpm - _idle_rpm) / maxf(redline_rpm - _idle_rpm, 1.0), 0.0, 1.0)
@@ -1763,15 +2064,50 @@ func _update_visuals(delta: float, steer: float, braking: bool, slip_deg: float)
 	if _visual_pivot == null:
 		return
 	var goal := _sample_suspension()
+	if is_on_floor():
+		_ground_pitch_rad = lerpf(_ground_pitch_rad, goal.x, 1.0 - exp(-14.0 * delta))
+	else:
+		_ground_pitch_rad = lerpf(_ground_pitch_rad, 0.0, 1.0 - exp(-2.0 * delta))
 	# NFS17 ChassisPitchDamping (0.70) & ChassisRollDamping (0.85-0.95): taut, planted supercar
 	# body motion with critically damped suspension and zero artificial engine vibration jitter.
 	_smooth_accel_si = lerpf(_smooth_accel_si, _forward_accel_si, 1.0 - exp(-10.0 * delta))
 	var pitch_scale := lerpf(1.0, 0.55, _tw_chassis_pitch_damping)
 	goal.x += clampf(_smooth_accel_si * 0.0028 * pitch_scale, -0.032, 0.026)
-	goal.y -= 0.008 * launch_pulse
+	goal.y -= 0.011 * launch_pulse
 	var speed_norm := clampf(current_speed_mps / 30.0, 0.0, 1.0)
 	var roll_scale := lerpf(1.0, 0.35, _chassis_roll_damping)
 	goal.z += (-steer * 0.055 * speed_norm - clampf(_v_lat / 18.0, -0.45, 0.45) * 0.036) * roll_scale
+
+	# Start-grid eager launch-control body dynamics: brake-stand squat, longitudinal engine torque
+	# rock, subtle forward lunge against held brakes, and crisp redline tremor (zero collider drift).
+	var grid_staging := on_start_grid and controls_locked
+	var target_lunge_z := 0.0
+	var grid_vibe_y := 0.0
+	var grid_vibe_roll := 0.0
+	if grid_staging:
+		var d_th := current_throttle - _grid_prev_throttle
+		if d_th > 0.015:
+			_body_rate.x += d_th * 1.72
+			_body_rate.z -= d_th * 1.05
+			_grid_lunge_vel -= d_th * 1.18
+		elif d_th < -0.015:
+			_body_rate.x += d_th * 0.96
+			_body_rate.z -= d_th * 0.50
+			_grid_lunge_vel -= d_th * 0.48
+
+		var hold_load := clampf(current_throttle * (0.42 + 0.58 * rpm_ratio), 0.0, 1.0)
+		var strain_wave := sin(_grid_time * (12.5 + _grid_phase_seed * 3.5))
+		var lim_pulse := grid_rev_limiter * (0.65 * sin(_grid_time * (28.0 + _grid_phase_seed * 6.0)) + 0.35 * strain_wave)
+		goal.x += hold_load * 0.040 + 0.0085 * lim_pulse
+		goal.y -= hold_load * 0.020
+		goal.z -= hold_load * 0.016 + 0.0060 * lim_pulse
+		target_lunge_z = -(hold_load * 0.125 + 0.022 * lim_pulse)
+
+		var vibe_amp := clampf((rpm_ratio - 0.30) / 0.70, 0.0, 1.0) * (0.0026 + 0.0024 * grid_rev_limiter)
+		var vibe_ph := _grid_time * (48.0 + _grid_phase_seed * 14.0)
+		grid_vibe_y = sin(vibe_ph) * vibe_amp
+		grid_vibe_roll = cos(vibe_ph * 0.73) * vibe_amp * 1.45
+
 	# Critically/over-damped suspension spring (zeta ~ 1.08): smooth response, zero ringing.
 	var steps := maxi(1, ceili(delta * 120.0))
 	var dt := delta / steps
@@ -1780,14 +2116,19 @@ func _update_visuals(delta: float, steer: float, braking: bool, slip_deg: float)
 		var damp := Vector3(24.0, 26.0, 24.0)
 		_body_rate += ((goal - _body_pose) * stiff - _body_rate * damp) * dt
 		_body_pose += _body_rate * dt
+		_grid_lunge_vel += ((target_lunge_z - _grid_lunge_z) * 145.0 - _grid_lunge_vel * 22.0) * dt
+		_grid_lunge_z += _grid_lunge_vel * dt
 	_body_pose.y = clampf(_body_pose.y, -0.08, 0.08)
-	_visual_pivot.position.y = _body_pose.y
-	_visual_pivot.rotation = Vector3(_body_pose.x, 0.0, _body_pose.z)
+	_grid_lunge_z = clampf(_grid_lunge_z, -0.16, 0.04)
+	_visual_pivot.position.y = _body_pose.y + grid_vibe_y
+	_visual_pivot.position.z = _grid_lunge_z
+	_visual_pivot.rotation = Vector3(_body_pose.x, 0.0, _body_pose.z + grid_vibe_roll)
 
 	if is_inside_tree():
 		_apply_brake_lights(braking)
 
-	# NFS17 RaycastWheel visual update (`0x11b490`): blends front wheel steering with drift counter-steer!
+	# NFS17 RaycastWheel visual update (`0x11b490`): blends front wheel steering with drift counter-steer
+	# + NFS17 launch wheelspin (extra rear angular velocity during standing-start bite & final pre-GO strain).
 	if not _wheel_rigs.is_empty():
 		var world_v_long := _v_long / WORLD_SPEED_DIVISOR
 		var vis_steer_deg := lerpf(
@@ -1797,6 +2138,13 @@ func _update_visuals(delta: float, steer: float, braking: bool, slip_deg: float)
 		)
 		var vis_steer_rad := deg_to_rad(vis_steer_deg)
 		var wheel_blend := 1.0 - exp(-26.0 * delta)
+		var extra_rear_spin := 0.0
+		if grid_staging and _grid_pre_spin > 0.02:
+			# Pulsing tire creep against held brakes right before GO!
+			var creep_wave := 0.45 + 0.55 * maxf(sin(_grid_time * 18.0 + _grid_phase_seed * TAU), 0.0)
+			extra_rear_spin = _grid_pre_spin * creep_wave * 9.5
+		elif launch_wheelspin > 0.02:
+			extra_rear_spin = launch_wheelspin * 28.0
 		for wr in _wheel_rigs:
 			var hub: Vector3 = wr["hub"]
 			var raw_travel := clampf(wr.road_y - (_visual_pivot.transform * hub).y + hub.y, -0.055, 0.065)
@@ -1805,20 +2153,80 @@ func _update_visuals(delta: float, steer: float, braking: bool, slip_deg: float)
 			(wr["steer_pivot"] as Node3D).position = hub + Vector3.UP * smooth_travel
 			var rad := maxf(float(wr["radius"]), 0.22)
 			var spin_p: Node3D = wr["spin_pivot"] as Node3D
-			spin_p.rotation.x = fmod(spin_p.rotation.x - (world_v_long * delta / rad), TAU)
-			if bool(wr["is_front"]):
+			var is_front := bool(wr["is_front"])
+			var spin_step := (world_v_long * delta / rad) + (0.0 if is_front else extra_rear_spin * delta)
+			spin_p.rotation.x = fmod(spin_p.rotation.x - spin_step, TAU)
+			if is_front:
 				(wr["steer_pivot"] as Node3D).rotation.y = vis_steer_rad
 
+	var show_nitro := boost_power > 0.0
+	var show_backfire := (not show_nitro) and backfire_flash > 0.02
 	for flame in _nitro_flames:
-		flame.visible = boost_power > 0.0
-	if boost_power > 0.0:
+		flame.visible = show_nitro or show_backfire
+	if show_nitro:
 		_jet_phase = fmod(_jet_phase + delta * 42.0, TAU * 100.0)
 		var jet_length := 0.72 + 0.42 * speed_norm + 0.46 * boost_kick + 0.055 * sin(_jet_phase)
+		_jet_material.set_shader_parameter("heat_mix", 0.0)
 		_jet_material.set_shader_parameter("power", boost_power)
 		_jet_material.set_shader_parameter("phase", _jet_phase)
 		_jet_material.set_shader_parameter("jet_length", maxf(0.12, jet_length * boost_power))
+	elif show_backfire:
+		_jet_phase = fmod(_jet_phase + delta * 68.0, TAU * 100.0)
+		var pop_len := lerpf(0.24, 0.56, backfire_flash) + 0.04 * sin(_jet_phase)
+		_jet_material.set_shader_parameter("heat_mix", 1.0)
+		_jet_material.set_shader_parameter("power", clampf(backfire_flash * 1.15, 0.0, 1.0))
+		_jet_material.set_shader_parameter("phase", _jet_phase)
+		_jet_material.set_shader_parameter("jet_length", pop_len)
 
 func _process(delta: float) -> void:
+	if _smoke_trail != null and (_smoke_trail.visible or _grid_pre_spin > 0.04 or launch_wheelspin > 0.06):
+		_smoke_trail.advance_time(delta)
+		var smoke_strength := 0.0
+		var smoke_eject := 2.0
+		var smoke_heat := 0.0
+		var wisp_bias := 0.35
+		if _launch_smoke_allowed and is_on_floor():
+			if on_start_grid and controls_locked and _grid_pre_spin > 0.08:
+				smoke_strength = _grid_pre_spin * 0.34
+				smoke_eject = 1.6 + _grid_pre_spin * 1.4
+				smoke_heat = 0.22 * _grid_pre_spin
+				wisp_bias = 0.78
+			elif (not on_start_grid) and launch_wheelspin > 0.08:
+				smoke_strength = clampf(launch_wheelspin * 0.88, 0.0, 0.88)
+				smoke_eject = 2.6 + launch_wheelspin * 3.8
+				smoke_heat = launch_wheelspin
+				wisp_bias = 0.32
+			# Wet roads dampen dry rubber smoke slightly so rain spray stays dominant.
+			if _rain_wetness > 0.05:
+				smoke_strength *= lerpf(1.0, 0.48, _rain_wetness)
+		if smoke_strength > 0.03:
+			var allow_emit := true
+			if not is_player:
+				var cam_s := get_viewport().get_camera_3d()
+				if cam_s != null and global_position.distance_squared_to(cam_s.global_position) > 4200.0:
+					allow_emit = false
+			if allow_emit:
+				var xf_s := get_global_transform_interpolated()
+				var left_sw := xf_s * (_rear_spray_local_l + Vector3(-0.04, 0.01, 0.08))
+				var right_sw := xf_s * (_rear_spray_local_r + Vector3(0.04, 0.01, 0.08))
+				var car_r_s := xf_s.basis.x.normalized()
+				var road_u_s := get_floor_normal() if is_on_floor() else Vector3.UP
+				var car_f_s := get_forward_dir()
+				var tail_s := 0.30 * _lights_factor + (0.72 if _brake_active_state else 0.0)
+				_smoke_trail.emit_launch_smoke(
+					delta,
+					left_sw,
+					right_sw,
+					car_r_s,
+					road_u_s,
+					car_f_s,
+					smoke_strength,
+					smoke_eject,
+					clampf(tail_s, 0.0, 1.0),
+					smoke_heat,
+					wisp_bias
+				)
+
 	if _spray_trail == null:
 		return
 	if _rain_wetness <= 0.05 and not _spray_trail.visible:

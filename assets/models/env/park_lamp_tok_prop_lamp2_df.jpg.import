@@ -3,11 +3,9 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://b0wfl8gl5t7bb"
-path.s3tc="res://.godot/imported/park_lamp_tok_prop_lamp2_df.jpg-ad3eba6ddf7153982167f4795010361b.s3tc.ctex"
-path.etc2="res://.godot/imported/park_lamp_tok_prop_lamp2_df.jpg-ad3eba6ddf7153982167f4795010361b.etc2.ctex"
+path="res://.godot/imported/park_lamp_tok_prop_lamp2_df.jpg-ad3eba6ddf7153982167f4795010361b.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc", "etc2_astc"],
-"vram_texture": true
+"vram_texture": false
 }
 generator_parameters={
 "md5": "1debac127f0cf5d33a3158cd1b361411"
@@ -16,16 +14,16 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/env/park_lamp_tok_prop_lamp2_df.jpg"
-dest_files=["res://.godot/imported/park_lamp_tok_prop_lamp2_df.jpg-ad3eba6ddf7153982167f4795010361b.s3tc.ctex", "res://.godot/imported/park_lamp_tok_prop_lamp2_df.jpg-ad3eba6ddf7153982167f4795010361b.etc2.ctex"]
+dest_files=["res://.godot/imported/park_lamp_tok_prop_lamp2_df.jpg-ad3eba6ddf7153982167f4795010361b.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=4
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7
 compress/uastc_level=0
-compress/rdo_quality_loss=0.0
+compress/rdo_quality_loss=1.0
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0

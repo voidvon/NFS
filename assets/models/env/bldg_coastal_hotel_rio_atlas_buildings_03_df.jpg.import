@@ -3,11 +3,9 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://btpue4110xjpg"
-path.s3tc="res://.godot/imported/bldg_coastal_hotel_rio_atlas_buildings_03_df.jpg-2d70b989c7a755a5d851c6e38cde4add.s3tc.ctex"
-path.etc2="res://.godot/imported/bldg_coastal_hotel_rio_atlas_buildings_03_df.jpg-2d70b989c7a755a5d851c6e38cde4add.etc2.ctex"
+path="res://.godot/imported/bldg_coastal_hotel_rio_atlas_buildings_03_df.jpg-2d70b989c7a755a5d851c6e38cde4add.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc", "etc2_astc"],
-"vram_texture": true
+"vram_texture": false
 }
 generator_parameters={
 "md5": "7de2fe1ccab9886a375d462e7477c62a"
@@ -16,16 +14,16 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/env/bldg_coastal_hotel_rio_atlas_buildings_03_df.jpg"
-dest_files=["res://.godot/imported/bldg_coastal_hotel_rio_atlas_buildings_03_df.jpg-2d70b989c7a755a5d851c6e38cde4add.s3tc.ctex", "res://.godot/imported/bldg_coastal_hotel_rio_atlas_buildings_03_df.jpg-2d70b989c7a755a5d851c6e38cde4add.etc2.ctex"]
+dest_files=["res://.godot/imported/bldg_coastal_hotel_rio_atlas_buildings_03_df.jpg-2d70b989c7a755a5d851c6e38cde4add.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=4
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7
 compress/uastc_level=0
-compress/rdo_quality_loss=0.0
+compress/rdo_quality_loss=1.0
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0

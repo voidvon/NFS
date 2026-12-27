@@ -353,7 +353,7 @@ func _teleport_home_from_pause() -> void:
 	LoadingOverlay.play_quick_wipe(
 		"TELEPORT START · 传送回起点",
 		"演武大桥起点",
-		"双子塔下演武大桥 · 车辆归位",
+		"演武大桥观景段 · 远眺双子塔归位",
 		func() -> void:
 			if _pause_overlay != null:
 				_pause_overlay.close_instant_for_restart()

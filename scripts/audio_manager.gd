@@ -27,6 +27,7 @@ const ENGINE_BANK_DEFS: Dictionary = {
 		# mer_sls_amg_10.fev (0..8000 RPM param, MaxRPM=7050)
 		"p_min": 0.130,
 		"p_max": 0.870,
+		"limiter": "engines/amg/slsamg_limiter.wav",
 		"on": [
 			{"wav": "engines/amg/slsamg_idle.wav", "s": 0.000, "e": 0.235, "ap": 0.13968, "fi": 0.000, "fo": 0.250},
 			{"wav": "engines/amg/slsamg_onverylow.wav", "s": 0.175, "e": 0.343, "ap": 0.34951, "fi": 0.320, "fo": 0.233},
@@ -46,6 +47,7 @@ const ENGINE_BANK_DEFS: Dictionary = {
 		# bmw_m3_gts_10.fev (0..10000 RPM param, active onhigh ends at 0.688)
 		"p_min": 0.085,
 		"p_max": 0.665,
+		"limiter": "engines/m3/m3_limiter.wav",
 		"on": [
 			{"wav": "engines/m3/m3_onidle.wav", "s": 0.000, "e": 0.224, "ap": 0.17831, "fi": 0.000, "fo": 0.247},
 			{"wav": "engines/m3/m3_onverylow_1.wav", "s": 0.169, "e": 0.312, "ap": 0.25453, "fi": 0.386, "fo": 0.309},
@@ -67,6 +69,7 @@ const ENGINE_BANK_DEFS: Dictionary = {
 		# por_gt3_rs_10.fev (0..10000 RPM param, MaxRPM=8150)
 		"p_min": 0.095,
 		"p_max": 0.815,
+		"limiter": "engines/porsche/gt3rs_onlimiter.wav",
 		"on": [
 			{"wav": "engines/porsche/gt3rs_onverylow.wav", "s": 0.000, "e": 0.260, "ap": 0.16709, "fi": 0.000, "fo": 0.190},
 			{"wav": "engines/porsche/gt3rs_onlow.wav", "s": 0.210, "e": 0.484, "ap": 0.29993, "fi": 0.220, "fo": 0.326},
@@ -128,6 +131,7 @@ var _drive_loops_loaded: bool = false
 var _eng_on_pool: Array[AudioStreamPlayer] = []
 var _eng_off_pool: Array[AudioStreamPlayer] = []
 var _trans_pool: Array[AudioStreamPlayer] = []
+var _eng_limiter_player: AudioStreamPlayer
 var _eng_on_entries: Array[Dictionary] = []  # {player, s, e, ap, fi, fo}
 var _eng_off_entries: Array[Dictionary] = []
 var _trans_entries: Array[Dictionary] = []
@@ -153,10 +157,12 @@ var _was_nitro_full: bool = false
 var _shift_dip_timer: float = 0.0
 var _smooth_rpm_r: float = 0.0
 var _smooth_throttle: float = 0.0
+var _smooth_limiter: float = 0.0
 var _smooth_boost_gain: float = 1.0
 var _smooth_roll_lin: float = 0.0
 var _smooth_skid_lin: float = 0.0
 var _last_impact_ms: int = 0
+var _last_backfire_ms: int = 0
 var _is_driving_scene: bool = false
 var _scratch_weights: PackedFloat32Array = PackedFloat32Array()
 var _music_lpf: AudioEffectLowPassFilter = null
@@ -195,6 +201,9 @@ func _exit_tree() -> void:
 	if _nitro_player != null:
 		_nitro_player.stop()
 		_nitro_player.stream = null
+	if _eng_limiter_player != null:
+		_eng_limiter_player.stop()
+		_eng_limiter_player.stream = null
 	for p in _eng_on_pool:
 		p.stop()
 		p.stream = null
@@ -281,6 +290,11 @@ func _setup_players() -> void:
 	_nitro_player.bus = BUS_SFX
 	_nitro_player.volume_db = -4.0
 	add_child(_nitro_player)
+
+	_eng_limiter_player = AudioStreamPlayer.new()
+	_eng_limiter_player.bus = BUS_ENGINE
+	_eng_limiter_player.volume_db = SILENT_DB
+	add_child(_eng_limiter_player)
 
 	for _i in range(6):
 		var op := AudioStreamPlayer.new()
@@ -391,6 +405,7 @@ func preload_drive_audio_async(car_id: String, on_progress: Callable = Callable(
 		"sfx/nitro_loop.wav",
 		"sfx/nitro_on.wav",
 		"sfx/nitro_off.wav",
+		"sfx/bottom_out_1.wav",
 		"sfx/cutscene_out.wav",
 		"ui/ui_btn_generic_01.wav",
 		"ui/ui_generic_continue.wav",
@@ -409,6 +424,9 @@ func preload_drive_audio_async(car_id: String, on_progress: Callable = Callable(
 		var w := str((d as Dictionary)["wav"])
 		if not paths.has(w):
 			paths.append(w)
+	var lim_wav := str(eng_def.get("limiter", ""))
+	if not lim_wav.is_empty() and not paths.has(lim_wav):
+		paths.append(lim_wav)
 	for d in trans_def["layers"] as Array:
 		var w := str((d as Dictionary)["wav"])
 		if not paths.has(w):
@@ -563,6 +581,7 @@ func attach_player_car(car: Node3D, car_id: String) -> void:
 	_shift_dip_timer = 0.0
 	_smooth_rpm_r = 0.0
 	_smooth_throttle = 0.0
+	_smooth_limiter = 0.0
 	_smooth_boost_gain = 1.0
 	_smooth_roll_lin = 0.0
 	_smooth_skid_lin = 0.0
@@ -572,6 +591,8 @@ func attach_player_car(car: Node3D, car_id: String) -> void:
 		_car.connect("impact_occurred", _on_car_impact)
 	if _car.has_signal("shifted_gear"):
 		_car.connect("shifted_gear", _on_car_shift)
+	if _car.has_signal("backfire_popped"):
+		_car.connect("backfire_popped", _on_car_backfire)
 
 	var cfg: Dictionary = CAR_ENGINE_BANKS.get(car_id, CAR_ENGINE_BANKS["FERRARI_488_CHALLENGE_EVO"])
 	var eng_def: Dictionary = ENGINE_BANK_DEFS[str(cfg["bank"])]
@@ -585,6 +606,15 @@ func attach_player_car(car: Node3D, car_id: String) -> void:
 	_eng_on_entries = _build_layer_entries(_eng_on_pool, eng_def["on"] as Array)
 	_eng_off_entries = _build_layer_entries(_eng_off_pool, eng_def["off"] as Array)
 	_trans_entries = _build_layer_entries(_trans_pool, trans_def["layers"] as Array)
+	if _eng_limiter_player != null:
+		_eng_limiter_player.stop()
+		_eng_limiter_player.volume_db = SILENT_DB
+		var lim_path := str(eng_def.get("limiter", ""))
+		var lim_st := _load_wav_loop(lim_path) if not lim_path.is_empty() else null
+		_eng_limiter_player.stream = lim_st
+		if lim_st != null:
+			_eng_limiter_player.play()
+			_eng_limiter_player.stream_paused = true
 
 	if not _drive_loops_loaded:
 		_ensure_drive_loops_assigned()
@@ -605,11 +635,17 @@ func detach_player_car() -> void:
 			_car.disconnect("impact_occurred", _on_car_impact)
 		if _car.has_signal("shifted_gear") and _car.is_connected("shifted_gear", _on_car_shift):
 			_car.disconnect("shifted_gear", _on_car_shift)
+		if _car.has_signal("backfire_popped") and _car.is_connected("backfire_popped", _on_car_backfire):
+			_car.disconnect("backfire_popped", _on_car_backfire)
 	_car = null
 	_attached_car_id = ""
 	_clear_layer_entries(_eng_on_entries)
 	_clear_layer_entries(_eng_off_entries)
 	_clear_layer_entries(_trans_entries)
+	if _eng_limiter_player != null:
+		_eng_limiter_player.stop()
+		_eng_limiter_player.volume_db = SILENT_DB
+		_eng_limiter_player.stream = null
 	if _roll_player != null:
 		_roll_player.stop()
 	if _skid_player != null:
@@ -692,6 +728,9 @@ func _process(delta: float) -> void:
 		_mute_layer_entries(_eng_on_entries)
 		_mute_layer_entries(_eng_off_entries)
 		_mute_layer_entries(_trans_entries)
+		if _eng_limiter_player != null:
+			_eng_limiter_player.volume_db = SILENT_DB
+			_eng_limiter_player.stream_paused = true
 		_roll_player.volume_db = SILENT_DB
 		_roll_player.stream_paused = true
 		_skid_player.volume_db = SILENT_DB
@@ -703,6 +742,9 @@ func _process(delta: float) -> void:
 	var rpm_raw: float = clampf(float(_car.get("rpm_ratio")), 0.0, 1.0)
 	var kmh: float = float(_car.get("displayed_kmh"))
 	var throttle_raw: float = clampf(float(_car.get("current_throttle")), 0.0, 1.0)
+	var on_grid: bool = bool(_car.get("on_start_grid"))
+	var rev_lim_raw: float = clampf(float(_car.get("grid_rev_limiter")), 0.0, 1.0)
+	var launch_spin: float = clampf(float(_car.get("launch_wheelspin")), 0.0, 1.0)
 	var drifting: bool = bool(_car.get("is_drifting"))
 	var braking: bool = bool(_car.get("is_braking"))
 	var boosting: bool = bool(_car.get("is_boosting"))
@@ -711,24 +753,40 @@ func _process(delta: float) -> void:
 	var slip_abs: float = absf(float(_car.call("get_slip_angle_deg")))
 	var grounded: bool = (_car as CharacterBody3D).is_on_floor() if _car is CharacterBody3D else true
 
-	# Gentle smoothing eliminates 1-frame jitter without dulling shift response.
-	_smooth_rpm_r = lerpf(_smooth_rpm_r, rpm_raw, 1.0 - exp(-22.0 * delta))
-	_smooth_throttle = lerpf(_smooth_throttle, throttle_raw, 1.0 - exp(-12.0 * delta))
+	# Crisp throttle/RPM tracking on the start grid makes every rev blip & drop punchy.
+	var rpm_rate := 30.0 if on_grid else 22.0
+	var th_rate := 18.0 if on_grid else 12.0
+	_smooth_rpm_r = lerpf(_smooth_rpm_r, rpm_raw, 1.0 - exp(-rpm_rate * delta))
+	_smooth_throttle = lerpf(_smooth_throttle, throttle_raw, 1.0 - exp(-th_rate * delta))
+	_smooth_limiter = lerpf(_smooth_limiter, rev_lim_raw, 1.0 - exp(-18.0 * delta))
 
 	var shift_dip := 1.0
 	if _shift_dip_timer > 0.0:
 		_shift_dip_timer = maxf(0.0, _shift_dip_timer - delta)
 		var dt_u := 1.0 - (_shift_dip_timer / 0.075)
 		shift_dip = lerpf(0.55, 1.0, dt_u * dt_u)
-	var target_boost := 1.12 if boosting else 1.0
+	var target_boost := 1.12 if boosting else (1.06 if on_grid else 1.0)
 	_smooth_boost_gain = lerpf(_smooth_boost_gain, target_boost, 1.0 - exp(-10.0 * delta))
 
 	# Equal-power ON-load / OFF-load crossfade locked to the exact FEV RPM parameter.
 	var eng_fev_p := lerpf(_eng_bank_p_min, _eng_bank_p_max, _smooth_rpm_r)
-	var on_gain := sin(_smooth_throttle * PI * 0.5) * 0.95 * shift_dip * _smooth_boost_gain
+	var lim_dip := 1.0 - 0.16 * _smooth_limiter
+	var on_gain := sin(_smooth_throttle * PI * 0.5) * 0.95 * shift_dip * _smooth_boost_gain * lim_dip
 	var off_gain := cos(_smooth_throttle * PI * 0.5) * 0.72 * shift_dip
 	_apply_bank(_eng_on_entries, eng_fev_p, on_gain, delta)
 	_apply_bank(_eng_off_entries, eng_fev_p, off_gain, delta)
+
+	# Authentic NFS17 engine rev-limiter layer when pinned in launch control on the starting grid.
+	if _eng_limiter_player != null and _eng_limiter_player.stream != null:
+		var lim_lin := _smooth_limiter * 0.58
+		if lim_lin > 0.008:
+			if _eng_limiter_player.stream_paused:
+				_eng_limiter_player.stream_paused = false
+			_eng_limiter_player.volume_db = linear_to_db(lim_lin)
+			_eng_limiter_player.pitch_scale = lerpf(0.95, 1.06, _smooth_rpm_r)
+		elif not _eng_limiter_player.stream_paused:
+			_eng_limiter_player.volume_db = SILENT_DB
+			_eng_limiter_player.stream_paused = true
 
 	# Transmission whine aligned to transmission.fev (smoothly ramps in with speed).
 	var speed_t := clampf(kmh / 260.0, 0.0, 1.0)
@@ -753,14 +811,19 @@ func _process(delta: float) -> void:
 		_roll_player.volume_db = SILENT_DB
 		_roll_player.stream_paused = true
 
-	# Drift tire screech & hard braking squeal.
+	# Drift tire screech, hard braking squeal, and standing-start launch wheelspin bite.
 	var target_skid := 0.0
-	if grounded and kmh > 18.0:
-		if drifting:
-			target_skid = clampf((slip_abs - 5.0) / 26.0, 0.16, 1.0) * clampf(kmh / 90.0, 0.35, 1.0) * 0.65
-		elif braking and kmh > 36.0:
-			target_skid = clampf((kmh - 36.0) / 140.0, 0.15, 0.52) * 0.65
-		_skid_player.pitch_scale = lerpf(0.86, 1.24, clampf(slip_abs / 42.0, 0.0, 1.0))
+	if grounded:
+		if (not on_grid) and launch_spin > 0.08:
+			target_skid = maxf(target_skid, launch_spin * 0.58)
+			_skid_player.pitch_scale = lerpf(0.92, 1.14, clampf(kmh / 50.0, 0.0, 1.0))
+		if kmh > 18.0:
+			if drifting:
+				target_skid = maxf(target_skid, clampf((slip_abs - 5.0) / 26.0, 0.16, 1.0) * clampf(kmh / 90.0, 0.35, 1.0) * 0.65)
+				_skid_player.pitch_scale = lerpf(0.86, 1.24, clampf(slip_abs / 42.0, 0.0, 1.0))
+			elif braking and kmh > 36.0:
+				target_skid = maxf(target_skid, clampf((kmh - 36.0) / 140.0, 0.15, 0.52) * 0.65)
+				_skid_player.pitch_scale = lerpf(0.86, 1.18, clampf(kmh / 180.0, 0.0, 1.0))
 	_smooth_skid_lin = lerpf(_smooth_skid_lin, target_skid, 1.0 - exp(-14.0 * delta))
 	if _smooth_skid_lin > 0.002:
 		if _skid_player.stream_paused:
@@ -788,6 +851,16 @@ func _process(delta: float) -> void:
 
 func _on_car_shift(_new_gear: int) -> void:
 	_shift_dip_timer = 0.075
+
+
+func _on_car_backfire(strength: float) -> void:
+	var now := Time.get_ticks_msec()
+	if now - _last_backfire_ms < 190:
+		return
+	_last_backfire_ms = now
+	# Crisp muted exhaust crackle built exclusively from NFS17 sfx assets.
+	var vol := lerpf(-17.5, -12.5, clampf(strength, 0.0, 1.0))
+	_play_sfx("sfx/bottom_out_1.wav", vol, randf_range(1.42, 1.66))
 
 
 func _on_car_impact(intensity: float) -> void:

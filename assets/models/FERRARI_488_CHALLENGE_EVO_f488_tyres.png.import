@@ -3,11 +3,9 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://bs4pul2cjof0q"
-path.s3tc="res://.godot/imported/FERRARI_488_CHALLENGE_EVO_f488_tyres.png-5c5c5e5db6b31fe4ab12b5c77ba06515.s3tc.ctex"
-path.etc2="res://.godot/imported/FERRARI_488_CHALLENGE_EVO_f488_tyres.png-5c5c5e5db6b31fe4ab12b5c77ba06515.etc2.ctex"
+path="res://.godot/imported/FERRARI_488_CHALLENGE_EVO_f488_tyres.png-5c5c5e5db6b31fe4ab12b5c77ba06515.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc", "etc2_astc"],
-"vram_texture": true
+"vram_texture": false
 }
 generator_parameters={
 "md5": "c111f686f9263a948a74a0165f3f4f1d"
@@ -16,16 +14,16 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/FERRARI_488_CHALLENGE_EVO_f488_tyres.png"
-dest_files=["res://.godot/imported/FERRARI_488_CHALLENGE_EVO_f488_tyres.png-5c5c5e5db6b31fe4ab12b5c77ba06515.s3tc.ctex", "res://.godot/imported/FERRARI_488_CHALLENGE_EVO_f488_tyres.png-5c5c5e5db6b31fe4ab12b5c77ba06515.etc2.ctex"]
+dest_files=["res://.godot/imported/FERRARI_488_CHALLENGE_EVO_f488_tyres.png-5c5c5e5db6b31fe4ab12b5c77ba06515.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=4
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7
 compress/uastc_level=0
-compress/rdo_quality_loss=0.0
+compress/rdo_quality_loss=1.0
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0

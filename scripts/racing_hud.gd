@@ -55,6 +55,10 @@ var _pause_down: bool = false
 var _pulse_time: float = 0.0
 var _boost_alpha := 0.0
 var _start_seconds := -2.0
+var _start_launch_rpm := 0.0
+var _start_launch_charge := 0.0
+var _start_manual_hint := false
+var _start_launch_boosted := false
 
 
 func _ready() -> void:
@@ -206,8 +210,18 @@ func _process(delta: float) -> void:
 		queue_redraw()
 
 
-func update_start_lights(seconds: float) -> void:
+func update_start_lights(
+	seconds: float,
+	p_launch_rpm: float = 0.0,
+	p_launch_charge: float = 0.0,
+	p_manual_hint: bool = false,
+	p_launch_boosted: bool = false
+) -> void:
 	_start_seconds = seconds
+	_start_launch_rpm = clampf(p_launch_rpm, 0.0, 1.0)
+	_start_launch_charge = clampf(p_launch_charge, 0.0, 1.0)
+	_start_manual_hint = p_manual_hint
+	_start_launch_boosted = p_launch_boosted
 	queue_redraw()
 
 
@@ -265,19 +279,35 @@ func _draw_start_lights(s: float) -> void:
 		lit_count = 0
 	elif is_go:
 		signal_col = Color(0.18, 0.98, 0.82, 1.0)
-		eyebrow_text = "全速起跑  ·  FULL THROTTLE"
+		eyebrow_text = (
+			"弹射起步  ·  PERFECT LAUNCH"
+			if _start_launch_boosted
+			else "全速起跑  ·  FULL THROTTLE"
+		)
 		lit_count = 3
 	elif digit == 3:
 		signal_col = Color(1.0, 0.24, 0.16, 1.0)
-		eyebrow_text = "准备发车  ·  READY"
+		eyebrow_text = (
+			"按住 W 轰油蓄力  ·  HOLD GAS"
+			if (_start_manual_hint and _start_launch_charge < 0.70)
+			else "准备发车  ·  READY"
+		)
 		lit_count = 1
 	elif digit == 2:
 		signal_col = Color(1.0, 0.56, 0.10, 1.0)
-		eyebrow_text = "拉高转速  ·  SET"
+		eyebrow_text = (
+			"按住 W 拉高转速  ·  REV UP"
+			if (_start_manual_hint and _start_launch_charge < 0.70)
+			else "拉高转速  ·  SET"
+		)
 		lit_count = 2
 	else:
 		signal_col = Color(1.0, 0.80, 0.14, 1.0)
-		eyebrow_text = "即将起跑  ·  LAUNCH"
+		eyebrow_text = (
+			"弹射就绪  ·  LAUNCH READY"
+			if _start_launch_charge >= 0.72
+			else "即将起跑  ·  LAUNCH"
+		)
 		lit_count = 3
 
 	var kick := 0.0 if is_preroll else exp((-5.5 if is_go else -10.5) * age)
@@ -300,7 +330,7 @@ func _draw_start_lights(s: float) -> void:
 		_draw_h_gradient_rect(w - side_w, w, 0.0, h, c_fl0, c_fl)
 
 	# 2. Feathered Smoked-Glass Callout Ribbon (NFS17 hud/messaging_bg aesthetic, strict 0px corners)
-	var ribbon_half_h := (71.0 + (6.0 * go_expand)) * s
+	var ribbon_half_h := (75.0 + (6.0 * go_expand)) * s
 	var y_top := cy - ribbon_half_h
 	var y_bot := cy + ribbon_half_h
 	var half_w := (375.0 + 165.0 * go_expand) * s * lerpf(0.18, 1.0, open_t)
@@ -476,7 +506,7 @@ func _draw_start_lights(s: float) -> void:
 	var seg_gap := (9.0 + 8.0 * go_expand) * s
 	var total_seg_w := seg_w * 3.0 + seg_gap * 2.0
 	var seg_x0 := cx - total_seg_w * 0.5
-	var seg_y := y_bot - 17.0 * s
+	var seg_y := y_bot - 21.0 * s
 	var border_w := maxf(1.2 * s, 1.0)
 
 	for i in range(3):
@@ -502,12 +532,44 @@ func _draw_start_lights(s: float) -> void:
 			draw_rect(r, Color(0.84, 0.90, 0.96, 0.14 * band_alpha), true)
 			draw_rect(r, Color(0.88, 0.93, 0.98, 0.34 * band_alpha), false, border_w)
 
+	# Crisp 0px-corner Launch RPM Telemetry Track right beneath the 3-segment lights (during 3-2-1).
+	if not is_preroll and not is_go:
+		var rpm_h := maxf(3.6 * s, 2.5)
+		var rpm_y := seg_y + seg_h + 4.0 * s
+		var sweet_x0 := seg_x0 + total_seg_w * 0.72
+		var sweet_w := total_seg_w * 0.28
+		var in_sweet := _start_launch_charge >= 0.72
+		# Base track + golden launch sweet-spot target zone (strictly 0px corners).
+		draw_rect(Rect2(seg_x0, rpm_y, total_seg_w, rpm_h), Color(0.84, 0.90, 0.96, 0.14 * band_alpha), true)
+		draw_rect(Rect2(sweet_x0, rpm_y, sweet_w, rpm_h), Color(1.0, 0.82, 0.18, (0.34 if in_sweet else 0.20) * band_alpha), true)
+		var fill_w := total_seg_w * clampf(_start_launch_rpm, 0.0, 1.0)
+		if fill_w > 1.0:
+			var c_left := Color(0.92, 0.96, 1.0, 0.90 * band_alpha)
+			var c_right := (
+				Color(0.24, 1.0, 0.84, 0.98 * band_alpha)
+				if in_sweet
+				else Color(signal_col.r, signal_col.g, signal_col.b, 0.95 * band_alpha)
+			)
+			_draw_h_gradient_rect(seg_x0, seg_x0 + fill_w, rpm_y, rpm_y + rpm_h, c_left, c_right)
+			var tip_w := maxf(2.2 * s, 1.5)
+			draw_rect(
+				Rect2(maxf(seg_x0, seg_x0 + fill_w - tip_w), rpm_y - 0.8 * s, tip_w, rpm_h + 1.6 * s),
+				Color(1.0, 1.0, 1.0, 0.96 * band_alpha),
+				true
+			)
+		# Crisp 0px vertical threshold tick marking the 72% launch-control sweet zone entry.
+		draw_rect(
+			Rect2(sweet_x0 - 0.8 * s, rpm_y - 1.5 * s, maxf(1.6 * s, 1.0), rpm_h + 3.0 * s),
+			Color(1.0, 0.92, 0.56, 0.88 * band_alpha),
+			true
+		)
+
 	# Precision 1-second beat-sweep progress hairline flush along bottom edge (telegraphs next tick/GO!)
 	if not is_preroll and not is_go:
 		var remain := clampf(1.0 - age, 0.0, 1.0)
 		var sweep_half := total_seg_w * 0.5 * remain
 		if sweep_half > 1.0:
-			var sw_h := maxf(2.4 * s, 1.6)
+			var sw_h := maxf(2.0 * s, 1.4)
 			draw_rect(
 				Rect2(cx - sweep_half, y_bot - sw_h, sweep_half * 2.0, sw_h),
 				Color(signal_col.r, signal_col.g, signal_col.b, 0.88 * band_alpha),

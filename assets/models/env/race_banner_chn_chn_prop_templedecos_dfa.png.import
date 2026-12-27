@@ -3,11 +3,9 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://bs0gjx8fvhea7"
-path.s3tc="res://.godot/imported/race_banner_chn_chn_prop_templedecos_dfa.png-eacd69c13ac908a3a9bb4b2a00a28c5d.s3tc.ctex"
-path.etc2="res://.godot/imported/race_banner_chn_chn_prop_templedecos_dfa.png-eacd69c13ac908a3a9bb4b2a00a28c5d.etc2.ctex"
+path="res://.godot/imported/race_banner_chn_chn_prop_templedecos_dfa.png-eacd69c13ac908a3a9bb4b2a00a28c5d.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc", "etc2_astc"],
-"vram_texture": true
+"vram_texture": false
 }
 generator_parameters={
 "md5": "94d95ee41b8fcee5d17b029a1d64f754"
@@ -16,16 +14,16 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/env/race_banner_chn_chn_prop_templedecos_dfa.png"
-dest_files=["res://.godot/imported/race_banner_chn_chn_prop_templedecos_dfa.png-eacd69c13ac908a3a9bb4b2a00a28c5d.s3tc.ctex", "res://.godot/imported/race_banner_chn_chn_prop_templedecos_dfa.png-eacd69c13ac908a3a9bb4b2a00a28c5d.etc2.ctex"]
+dest_files=["res://.godot/imported/race_banner_chn_chn_prop_templedecos_dfa.png-eacd69c13ac908a3a9bb4b2a00a28c5d.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=4
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7
 compress/uastc_level=0
-compress/rdo_quality_loss=0.0
+compress/rdo_quality_loss=1.0
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0

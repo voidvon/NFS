@@ -4,6 +4,7 @@ render_mode unshaded, blend_add, cull_disabled, depth_draw_never, fog_disabled, 
 uniform float power : hint_range(0.0, 1.0);
 uniform float jet_length = 1.0;
 uniform float phase;
+uniform float heat_mix : hint_range(0.0, 1.0) = 0.0;
 varying float side;
 
 void vertex() {
@@ -33,8 +34,15 @@ void fragment() {
 	float aura = exp(-0.24 * dist*dist);
 	float core = exp(-2.2 * dist*dist) * (1.0 - smoothstep(0.0, 0.72, t));
 	vec3 blue = mix(vec3(0.01, 0.15, 1.0), vec3(0.27, 0.015, 0.93), t);
-	vec3 plume = blue * aura + vec3(0.05, 0.68, 1.0) * exp(-dist*dist);
-	plume += vec3(1.2, 1.75, 2.0) * core;
-	ALBEDO = plume * base * tail + vec3(0.03, 0.38, 1.0) * glow * 0.60;
+	vec3 plume_nitro = blue * aura + vec3(0.05, 0.68, 1.0) * exp(-dist*dist) + vec3(1.2, 1.75, 2.0) * core;
+	vec3 glow_nitro = vec3(0.03, 0.38, 1.0) * glow * 0.60;
+
+	vec3 fire_outer = mix(vec3(1.0, 0.32, 0.04), vec3(0.92, 0.10, 0.01), t);
+	vec3 plume_fire = fire_outer * aura + vec3(1.0, 0.70, 0.16) * exp(-dist*dist) + vec3(2.1, 1.68, 1.10) * core;
+	vec3 glow_fire = vec3(1.0, 0.44, 0.08) * glow * 0.78;
+
+	vec3 plume = mix(plume_nitro, plume_fire, heat_mix);
+	vec3 base_glow = mix(glow_nitro, glow_fire, heat_mix);
+	ALBEDO = plume * base * tail + base_glow;
 	ALPHA = power;
 }

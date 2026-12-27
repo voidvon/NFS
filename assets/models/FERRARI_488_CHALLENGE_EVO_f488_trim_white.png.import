@@ -3,11 +3,9 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://d2a5f4nfclt75"
-path.s3tc="res://.godot/imported/FERRARI_488_CHALLENGE_EVO_f488_trim_white.png-8b9813d7fc9e52314099be9e1a661003.s3tc.ctex"
-path.etc2="res://.godot/imported/FERRARI_488_CHALLENGE_EVO_f488_trim_white.png-8b9813d7fc9e52314099be9e1a661003.etc2.ctex"
+path="res://.godot/imported/FERRARI_488_CHALLENGE_EVO_f488_trim_white.png-8b9813d7fc9e52314099be9e1a661003.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc", "etc2_astc"],
-"vram_texture": true
+"vram_texture": false
 }
 generator_parameters={
 "md5": "38c0fd661c4675fb820af84dfdfd6bde"
@@ -16,16 +14,16 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/models/FERRARI_488_CHALLENGE_EVO_f488_trim_white.png"
-dest_files=["res://.godot/imported/FERRARI_488_CHALLENGE_EVO_f488_trim_white.png-8b9813d7fc9e52314099be9e1a661003.s3tc.ctex", "res://.godot/imported/FERRARI_488_CHALLENGE_EVO_f488_trim_white.png-8b9813d7fc9e52314099be9e1a661003.etc2.ctex"]
+dest_files=["res://.godot/imported/FERRARI_488_CHALLENGE_EVO_f488_trim_white.png-8b9813d7fc9e52314099be9e1a661003.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=4
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7
 compress/uastc_level=0
-compress/rdo_quality_loss=0.0
+compress/rdo_quality_loss=1.0
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0

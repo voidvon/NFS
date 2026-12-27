@@ -14,7 +14,8 @@ const TRACK_PROP_IDS: Array[String] = [
 ]
 const SEA_Y: float = -1.6
 const TRACK_Y_OFFSET: float = 0.18  # Keeps main corridor cleanly above all city road layers
-const START_SAMPLE_IDX: int = 114
+const START_SAMPLE_IDX: int = 46  # Yanwu Bridge scenic start (full Twin Towers view ahead)
+const TWIN_TOWERS_GANTRY_IDX: int = 114  # Twin Towers plaza gantry & race furniture (clear of overpass)
 const FINISH_SAMPLE_IDX_OFFSET: int = 16
 const TUNNEL_CLEAR_HEIGHT: float = 7.4
 const TUNNEL_ARCH_SEGS: int = 8
@@ -35,6 +36,9 @@ var finish_gantry_title: String = "终点 · 软件园二期"
 var stage_meta: Dictionary = {}
 var _map_stages: Array[Dictionary] = []
 var _stage_grid: Dictionary = {}  # 40 m cells. All open race roads, or just the current race.
+var _free_roam_routes: Array[PackedVector3Array] = []
+var _free_roam_route_hws: Array[PackedFloat32Array] = []
+var _free_roam_route_grid: Dictionary = {}  # 40 m cells -> PackedInt32Array of (route_idx << 16) | pt_idx
 var stage_clear_hw := 0.0
 var stage_edges: Dictionary = {}  # Canonical direction, independent of race start and reversal.
 var is_stage_track: bool = false
@@ -556,27 +560,299 @@ func _read_stage_network() -> Dictionary:
 		return {}
 	# The Free Roam deck and the map both use only the timed sections.
 	_stage_grid.clear()
+	_free_roam_routes.clear()
+	_free_roam_route_hws.clear()
+	_free_roam_route_grid.clear()
 	stage_clear_hw = 0.0
 	_map_stages.clear()
 	for stage in parsed.get("stages", []):
 		var line := PackedVector2Array()
 		var hws := PackedFloat32Array()
+		var route_pts := PackedVector3Array()
 		var stage_fb_hw := float(stage.get("width_m", 13.0)) * 0.5
 		if not is_stage_track:
 			stage_clear_hw = maxf(stage_clear_hw, stage_fb_hw + 0.8)
-		for i in range(stage.start_idx, stage.finish_idx + 1):
+		var r_idx := _free_roam_routes.size()
+		var s_start := int(stage.start_idx)
+		var s_end := int(stage.finish_idx)
+		for i in range(s_start, s_end + 1):
 			var pt: Array = stage.pts[i]
 			var pt_hw := float(pt[5]) if pt.size() >= 6 else stage_fb_hw
 			line.append(Vector2(pt[0], pt[2]))
 			hws.append(pt_hw)
 			if not is_stage_track:
 				var h := float(pt[1]) + TRACK_Y_OFFSET
-				_cache_stage_point(Vector3(pt[0], h, pt[2]), pt_hw)
+				var p3 := Vector3(pt[0], h, pt[2])
+				var local_i := route_pts.size()
+				route_pts.append(p3)
+				_cache_stage_point(p3, pt_hw)
+				if (local_i & 1) == 0 or i == s_end:
+					var cell := Vector2i(floori(p3.x / 40.0), floori(p3.z / 40.0))
+					var bucket: PackedInt32Array = _free_roam_route_grid.get(cell, PackedInt32Array())
+					bucket.append((r_idx << 16) | local_i)
+					_free_roam_route_grid[cell] = bucket
+		if not is_stage_track and route_pts.size() >= 2:
+			_free_roam_routes.append(route_pts)
+			_free_roam_route_hws.append(hws)
 		_map_stages.append({
 			"id": stage.id, "title": stage.card_title, "location": stage.location,
 			"length_km": stage.length_km, "line": line, "hws": hws,
 		})
 	return parsed
+
+
+## Queries continuous road elevation slope ahead of `world_pos` along `heading_xz`.
+## Works on the active track (`samples`) AND on all 8 open Free Roam mountain/branch routes.
+func query_road_slope_lookahead(
+	world_pos: Vector3,
+	heading_xz: Vector3,
+	near_dist: float,
+	far_dist: float,
+	hint_idx: int = -1
+) -> Dictionary:
+	var fwd := Vector3(heading_xz.x, 0.0, heading_xz.z)
+	if fwd.length_squared() < 1e-4:
+		return {"valid": false}
+	fwd = fwd.normalized()
+
+	var main_res := _query_samples_slope_lookahead(world_pos, fwd, near_dist, far_dist, hint_idx)
+	if is_stage_track:
+		return main_res
+	if bool(main_res.get("valid", false)) and float(main_res.get("align_abs", 0.0)) >= 0.65:
+		return main_res
+
+	var roam_res := _query_free_roam_route_slope_lookahead(world_pos, fwd, near_dist, far_dist)
+	if bool(roam_res.get("valid", false)):
+		if not bool(main_res.get("valid", false)):
+			return roam_res
+		if float(roam_res.get("align_abs", 0.0)) > float(main_res.get("align_abs", 0.0)) + 0.08:
+			return roam_res
+		if float(roam_res.get("dist_sq", INF)) < float(main_res.get("dist_sq", INF)):
+			return roam_res
+	return main_res
+
+
+func _query_samples_slope_lookahead(
+	world_pos: Vector3, fwd: Vector3, near_dist: float, far_dist: float, hint_idx: int
+) -> Dictionary:
+	var n := samples.size()
+	if n < 2:
+		return {"valid": false}
+	var idx := get_closest_sample_index(world_pos, hint_idx, 28)
+	var cur_p := get_sample_pos(idx)
+	var dx := world_pos.x - cur_p.x
+	var dz := world_pos.z - cur_p.z
+	var d2 := dx * dx + dz * dz
+	var max_r := maxf(get_sample_half_width(idx) + 11.0, 22.0)
+	if d2 > max_r * max_r or absf(world_pos.y - cur_p.y) > 6.5:
+		return {"valid": false}
+
+	var road_fwd := get_sample_fwd(idx)
+	var align := fwd.dot(road_fwd)
+	var dir_sign := 1 if align >= 0.0 else -1
+	var start_p := _project_onto_samples(world_pos, idx, dir_sign)
+	var near_res := _march_samples_point(idx, start_p, dir_sign, near_dist)
+	var far_res := _march_samples_point(idx, start_p, dir_sign, far_dist)
+	var near_slope := _calc_slope_rad(start_p, near_res["pos"] as Vector3, float(near_res["horiz"]), near_res["tan"] as Vector3)
+	var far_slope := _calc_slope_rad(start_p, far_res["pos"] as Vector3, float(far_res["horiz"]), far_res["tan"] as Vector3)
+	return {
+		"valid": true,
+		"near_slope_rad": near_slope,
+		"far_slope_rad": far_slope,
+		"align_abs": absf(align),
+		"dist_sq": d2,
+		"cur_y": start_p.y,
+	}
+
+
+func _project_onto_samples(world_pos: Vector3, idx: int, dir_sign: int) -> Vector3:
+	var n := samples.size()
+	var p0 := get_sample_pos(idx)
+	var nxt := idx + dir_sign
+	if is_stage_track:
+		nxt = clampi(nxt, 0, n - 1)
+	else:
+		nxt = posmod(nxt, n)
+	var p1 := get_sample_pos(nxt)
+	var seg_xz := Vector2(p1.x - p0.x, p1.z - p0.z)
+	var seg_len2 := seg_xz.length_squared()
+	if seg_len2 < 1e-4:
+		return p0
+	var t := clampf(Vector2(world_pos.x - p0.x, world_pos.z - p0.z).dot(seg_xz) / seg_len2, 0.0, 1.0)
+	return p0.lerp(p1, t)
+
+
+func _march_samples_point(start_idx: int, start_p: Vector3, dir_sign: int, target_dist: float) -> Dictionary:
+	var n := samples.size()
+	var prev_p := start_p
+	var cur_i := start_idx
+	var acc := 0.0
+	var last_tan := Vector3.ZERO
+	for _step in range(48):
+		var nxt_i := cur_i + dir_sign
+		if is_stage_track:
+			if nxt_i < 0 or nxt_i >= n:
+				break
+		else:
+			nxt_i = posmod(nxt_i, n)
+		var nxt_p := get_sample_pos(nxt_i)
+		var seg_h := Vector2(nxt_p.x - prev_p.x, nxt_p.z - prev_p.z).length()
+		if seg_h > 1e-4:
+			last_tan = nxt_p - prev_p
+			if acc + seg_h >= target_dist:
+				var frac := clampf((target_dist - acc) / seg_h, 0.0, 1.0)
+				return {"pos": prev_p.lerp(nxt_p, frac), "horiz": target_dist, "tan": last_tan}
+			acc += seg_h
+		prev_p = nxt_p
+		cur_i = nxt_i
+	if last_tan.length_squared() < 1e-6:
+		var back_i := clampi(cur_i - dir_sign, 0, n - 1) if is_stage_track else posmod(cur_i - dir_sign, n)
+		last_tan = get_sample_pos(cur_i) - get_sample_pos(back_i)
+	return {"pos": prev_p, "horiz": acc, "tan": last_tan}
+
+
+func _query_free_roam_route_slope_lookahead(
+	world_pos: Vector3, fwd: Vector3, near_dist: float, far_dist: float
+) -> Dictionary:
+	if _free_roam_route_grid.is_empty():
+		return {"valid": false}
+	var cx := floori(world_pos.x / 40.0)
+	var cz := floori(world_pos.z / 40.0)
+	var best_r := -1
+	var best_i := -1
+	var best_score := INF
+	var best_d2 := INF
+	var best_align := 0.0
+
+	for dz in range(-1, 2):
+		for dx in range(-1, 2):
+			var k := Vector2i(cx + dx, cz + dz)
+			if not _free_roam_route_grid.has(k):
+				continue
+			var bucket: PackedInt32Array = _free_roam_route_grid[k]
+			for packed in bucket:
+				var r_idx := packed >> 16
+				var p_idx := packed & 0xFFFF
+				var route: PackedVector3Array = _free_roam_routes[r_idx]
+				var p := route[p_idx]
+				var ddx := world_pos.x - p.x
+				var ddz := world_pos.z - p.z
+				var d2 := ddx * ddx + ddz * ddz
+				var hw := _free_roam_route_hws[r_idx][p_idx]
+				var max_r := maxf(hw + 10.0, 20.0)
+				if d2 > max_r * max_r:
+					continue
+				var dy := world_pos.y - p.y
+				if absf(dy) > 6.5:
+					continue
+				var p_prev := route[maxi(0, p_idx - 1)]
+				var p_next := route[mini(route.size() - 1, p_idx + 1)]
+				var tan_xz := Vector3(p_next.x - p_prev.x, 0.0, p_next.z - p_prev.z)
+				if tan_xz.length_squared() < 1e-4:
+					continue
+				tan_xz = tan_xz.normalized()
+				var align := fwd.dot(tan_xz)
+				var abs_align := absf(align)
+				if abs_align < 0.25:
+					continue
+				var score := d2 + dy * dy * 4.0 + (1.0 - abs_align) * 140.0
+				if score < best_score:
+					best_score = score
+					best_r = r_idx
+					best_i = p_idx
+					best_d2 = d2
+					best_align = align
+
+	if best_r < 0:
+		return {"valid": false}
+
+	var route: PackedVector3Array = _free_roam_routes[best_r]
+	var rn := route.size()
+	var lo := maxi(0, best_i - 2)
+	var hi := mini(rn - 1, best_i + 2)
+	var refined_i := best_i
+	var refined_d2 := INF
+	for i in range(lo, hi + 1):
+		var rp := route[i]
+		var rdx := world_pos.x - rp.x
+		var rdz := world_pos.z - rp.z
+		var rdy := world_pos.y - rp.y
+		var rd2 := rdx * rdx + rdz * rdz + rdy * rdy * 4.0
+		if rd2 < refined_d2:
+			refined_d2 = rd2
+			refined_i = i
+	best_i = refined_i
+	best_d2 = Vector2(world_pos.x - route[best_i].x, world_pos.z - route[best_i].z).length_squared()
+
+	var p_prev := route[maxi(0, best_i - 1)]
+	var p_next := route[mini(rn - 1, best_i + 1)]
+	var rtan := Vector3(p_next.x - p_prev.x, 0.0, p_next.z - p_prev.z)
+	if rtan.length_squared() > 1e-4:
+		best_align = fwd.dot(rtan.normalized())
+	var dir_sign := 1 if best_align >= 0.0 else -1
+
+	var start_p := route[best_i]
+	var nxt_i := clampi(best_i + dir_sign, 0, rn - 1)
+	if nxt_i != best_i:
+		var seg_xz := Vector2(route[nxt_i].x - start_p.x, route[nxt_i].z - start_p.z)
+		var seg_len2 := seg_xz.length_squared()
+		if seg_len2 > 1e-4:
+			var t := clampf(
+				Vector2(world_pos.x - start_p.x, world_pos.z - start_p.z).dot(seg_xz) / seg_len2,
+				0.0,
+				1.0
+			)
+			start_p = start_p.lerp(route[nxt_i], t)
+
+	var near_res := _march_route_point(route, best_i, start_p, dir_sign, near_dist)
+	var far_res := _march_route_point(route, best_i, start_p, dir_sign, far_dist)
+	var near_slope := _calc_slope_rad(start_p, near_res["pos"] as Vector3, float(near_res["horiz"]), near_res["tan"] as Vector3)
+	var far_slope := _calc_slope_rad(start_p, far_res["pos"] as Vector3, float(far_res["horiz"]), far_res["tan"] as Vector3)
+	return {
+		"valid": true,
+		"near_slope_rad": near_slope,
+		"far_slope_rad": far_slope,
+		"align_abs": absf(best_align),
+		"dist_sq": best_d2,
+		"cur_y": start_p.y,
+	}
+
+
+func _march_route_point(
+	route: PackedVector3Array, start_idx: int, start_p: Vector3, dir_sign: int, target_dist: float
+) -> Dictionary:
+	var n := route.size()
+	var prev_p := start_p
+	var cur_i := start_idx
+	var acc := 0.0
+	var last_tan := Vector3.ZERO
+	for _step in range(48):
+		var nxt_i := cur_i + dir_sign
+		if nxt_i < 0 or nxt_i >= n:
+			break
+		var nxt_p := route[nxt_i]
+		var seg_h := Vector2(nxt_p.x - prev_p.x, nxt_p.z - prev_p.z).length()
+		if seg_h > 1e-4:
+			last_tan = nxt_p - prev_p
+			if acc + seg_h >= target_dist:
+				var frac := clampf((target_dist - acc) / seg_h, 0.0, 1.0)
+				return {"pos": prev_p.lerp(nxt_p, frac), "horiz": target_dist, "tan": last_tan}
+			acc += seg_h
+		prev_p = nxt_p
+		cur_i = nxt_i
+	if last_tan.length_squared() < 1e-6:
+		var back_i := clampi(cur_i - dir_sign, 0, n - 1)
+		last_tan = route[cur_i] - route[back_i]
+	return {"pos": prev_p, "horiz": acc, "tan": last_tan}
+
+
+static func _calc_slope_rad(start_p: Vector3, end_p: Vector3, horiz: float, fallback_tan: Vector3) -> float:
+	if horiz >= 2.5:
+		return atan2(end_p.y - start_p.y, horiz)
+	var th := sqrt(fallback_tan.x * fallback_tan.x + fallback_tan.z * fallback_tan.z)
+	if th >= 0.5:
+		return atan2(fallback_tan.y, th)
+	return 0.0
 
 
 func _load_stage_data(stage_id: String) -> bool:
@@ -741,12 +1017,11 @@ func _make_mat(
 	return m
 
 
-func _roam_asphalt(ring: bool) -> ShaderMaterial:
+func _roam_asphalt() -> ShaderMaterial:
 	var mat := ShaderMaterial.new()
 	mat.shader = preload("res://shaders/roam_asphalt.gdshader")
-	mat.set_shader_parameter("ring_road", ring)
-	mat.set_shader_parameter("asphalt", _load_tex("road_asphalt_express.png" if ring else "road_asphalt_coastal.png"))
-	mat.set_shader_parameter("tint", Color(0.95, 0.96, 0.98) if ring else Color(0.88, 0.88, 0.88))
+	mat.set_shader_parameter("aggregate", _load_tex("road_asphalt_coastal.png"))
+	mat.set_shader_parameter("wear", _load_tex("road_asphalt_basic.png"))
 	return mat
 
 
@@ -889,7 +1164,11 @@ func _append_boundary(
 
 
 func _build_drive_area(
-	file: FileAccess, rail: SurfaceTool, walls: SurfaceTool, blocks: SurfaceTool
+	file: FileAccess,
+	rail: SurfaceTool,
+	walls: SurfaceTool,
+	blocks: SurfaceTool,
+	has_markings: bool
 ) -> bool:
 	var length := file.get_32()
 	var payload := file.get_buffer(file.get_length() - file.get_position())
@@ -901,21 +1180,46 @@ func _build_drive_area(
 	var count := data.decode_u32(8)
 	var flags := 12 + vertices * 12
 	var indices := flags + spans
-	if spans > vertices or count % 3 != 0 or indices + count * 2 != length:
+	var marks_off := indices + count * 2
+	var expected_len := marks_off + (vertices * 9 if has_markings else 0)
+	if spans > vertices or count % 3 != 0 or expected_len != length:
 		return false
 	var points := data.slice(12, flags).to_vector3_array()
 	for i in points.size():
 		points[i].y += TRACK_Y_OFFSET
+	var mark_s := PackedFloat32Array()
+	var vn_off := 0
+	var hw_off := 0
+	var ls_off := 0
+	var mk_off := 0
+	if has_markings:
+		mark_s = data.slice(marks_off, marks_off + vertices * 4).to_float32_array()
+		vn_off = marks_off + vertices * 4
+		hw_off = vn_off + vertices * 2
+		ls_off = hw_off + vertices
+		mk_off = ls_off + vertices
 	var deck := SurfaceTool.new()
 	deck.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for i in range(indices, length, 2):
-		var point := points[data.decode_u16(i)]
-		deck.set_uv(Vector2(point.x, point.z) * 0.15)
+	for i in range(indices, marks_off, 2):
+		var vi := data.decode_u16(i)
+		var point := points[vi]
+		if has_markings:
+			var v_n := float(data.decode_s16(vn_off + vi * 2)) / 4096.0
+			var v_hw := 4.0 + float(data[hw_off + vi]) * 0.05
+			var v_ls := float(data.decode_s8(ls_off + vi)) / 127.0
+			var v_mk := float(data[mk_off + vi]) / 255.0
+			deck.set_uv(Vector2(mark_s[vi], v_n))
+			deck.set_uv2(Vector2(v_hw, v_ls))
+			deck.set_color(Color(0.0, 0.0, 0.0, v_mk))
+		else:
+			deck.set_uv(Vector2(point.x, point.z) * 0.15)
+			deck.set_uv2(Vector2(6.5, 0.0))
+			deck.set_color(Color(0.0, 0.0, 0.0, 0.0))
 		deck.add_vertex(point)
 	deck.generate_normals()
 	deck.index()
 	var mesh := deck.commit()
-	var asphalt := _roam_asphalt(false)
+	var asphalt := _roam_asphalt()
 	_road_materials.append(asphalt)
 	mesh.surface_set_material(0, asphalt)
 	var surface := MeshInstance3D.new()
@@ -1093,7 +1397,8 @@ func _build_road_curbs_and_colliders() -> void:
 	_race_blocks.clear()
 	has_drive_area = false
 	var file := FileAccess.open(DRIVE_AREA_PATH, FileAccess.READ)
-	if file and file.get_buffer(4).get_string_from_ascii() == "XDA2":
+	var magic := file.get_buffer(4).get_string_from_ascii() if file else ""
+	if file and (magic == "XDA3" or magic == "XDA2"):
 		var header := file.get_pascal_string()
 		if is_stage_track:
 			_race_blocks.resize((samples.size() - 1) * 2)
@@ -1102,7 +1407,7 @@ func _build_road_curbs_and_colliders() -> void:
 				if int(slot) >= 0 and int(slot) < _race_blocks.size():
 					_race_blocks[int(slot)] = 1
 		else:
-			has_drive_area = _build_drive_area(file, rail_st, wall_col_st, block_st)
+			has_drive_area = _build_drive_area(file, rail_st, wall_col_st, block_st, magic == "XDA3")
 	if has_drive_area:
 		get_map_stages()
 	else:
@@ -2595,7 +2900,7 @@ func _build_race_furniture() -> void:
 	var finish_idx := get_finish_sample_index()
 	# Concrete red/white chevron barriers along outer shoulders of key corners & start/finish corridors
 	var barrier_spans := [
-		[START_SAMPLE_IDX - 14, START_SAMPLE_IDX + 16, 0, 12.0],  # Start grid both sides
+		[TWIN_TOWERS_GANTRY_IDX - 14, TWIN_TOWERS_GANTRY_IDX + 16, 0, 12.0],  # Twin Towers corridor both sides
 		[178, 214, 1, 12.5],  # Yanwu Bridge sea-side sweeping curve
 		[392, 424, 0, 13.0],  # Zengcuo'an open sprint
 		[855, 912, 1, 13.0],  # Huandao East coastal curve 1
@@ -2632,7 +2937,7 @@ func _build_race_furniture() -> void:
 
 	# Metal spectator mesh fences flanking Start & Finish gantries
 	var fence_spans := [
-		[START_SAMPLE_IDX - 6, START_SAMPLE_IDX + 8],
+		[TWIN_TOWERS_GANTRY_IDX - 6, TWIN_TOWERS_GANTRY_IDX + 8],
 		[finish_idx - 8, finish_idx + 4],
 	]
 	for fspan_var in fence_spans:
@@ -2658,8 +2963,8 @@ func _build_race_furniture() -> void:
 
 	# Festive vertical banners framing Start, Yanwu Curve, Huandao East Showcase & Finish
 	for b_idx_var in [
-		START_SAMPLE_IDX - 4,
-		START_SAMPLE_IDX + 4,
+		TWIN_TOWERS_GANTRY_IDX - 4,
+		TWIN_TOWERS_GANTRY_IDX + 4,
 		195,
 		895,
 		finish_idx - 4,
@@ -2684,7 +2989,8 @@ func _build_race_furniture() -> void:
 
 
 func _build_start_and_finish_gantries() -> void:
-	_add_gantry(get_start_sample_index(), start_gantry_title, _mats["start_banner"])
+	var start_gantry_idx := get_start_sample_index() if is_stage_track else TWIN_TOWERS_GANTRY_IDX
+	_add_gantry(start_gantry_idx, start_gantry_title, _mats["start_banner"])
 	_add_gantry(get_finish_sample_index(), finish_gantry_title, _mats["finish_banner"])
 
 

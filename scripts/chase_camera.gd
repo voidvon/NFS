@@ -7,6 +7,13 @@ extends Camera3D
 # - Dynamic FOV (50 -> 75 deg + 8 deg Nitro)
 # - Authentic accel pull (+0.50m), brake push (-0.45m), gear-shift punch (-0.60m), nitro pull (+0.31m)
 # - Lateral cornering sway (max 0.47m @ 11 m/s lateral speed) applied to LookFrom & LookAt
+const DOWNHILL_PITCH_PERCENT: float = 1.08
+const DOWNHILL_PITCH_MIN_RAD: float = -0.314159  # -18 deg cap for steep mountain grades
+const UPHILL_PITCH_MAX_RAD: float = 0.191986  # +11 deg cap for steep climbs
+const DOWNHILL_EXTRA_LIFT_M: float = 0.28  # Extra chase height at -10 deg grade so roof clears road
+const DOWNHILL_EXTRA_LIFT_MAX_M: float = 0.38
+const DOWNHILL_PITCH_RESPONSE_MULT: float = 1.40
+
 var target: ArcadeCar
 var view_mode: int = 0
 
@@ -25,8 +32,10 @@ var _smooth_nitro_z: float = 0.0
 var _smooth_roll: float = 0.0
 var _smooth_speed_frac_sq: float = 0.0
 var _smooth_fov: float = 50.0
+var _smooth_grid_tension: float = 0.0
 var _was_shifting: bool = false
 var _reverse_timer: float = 0.0
+var _probe_ray := PhysicsRayQueryParameters3D.new()
 # NFS17 CameraShakeEffect (`0x92aa0..0x93360`): Hermite-eased waypoint shake (ONLY on Nitro & Impact)
 var _shake_elapsed: float = 0.0
 var _shake_duration: float = 0.065
@@ -78,6 +87,7 @@ func _build_presets() -> void:
 			"fov_high": fov_hi,
 			"fov_nitro": fov_nos,
 			"tilt_deg": 1.8,
+			"downhill_lift_scale": 1.0,
 			"is_hood": false,
 		},
 		{
@@ -93,6 +103,7 @@ func _build_presets() -> void:
 			"fov_high": fov_hi + 2.0,
 			"fov_nitro": fov_nos,
 			"tilt_deg": 2.2,
+			"downhill_lift_scale": 0.75,
 			"is_hood": false,
 		},
 		{
@@ -141,7 +152,8 @@ func cycle_view() -> int:
 	GameState.set_camera_view_mode(view_mode)
 	if _initialized and target != null and is_instance_valid(target):
 		var preset: Dictionary = _presets[view_mode]
-		var pose := _compute_pose(preset, _cam_yaw, _smooth_lat, _smooth_long_z + _smooth_nitro_z, 0.0)
+		_smooth_pitch = _compute_goal_pitch(target.get_local_velocity_si().length(), bool(preset["is_hood"]))
+		var pose := _compute_pose(preset, _cam_yaw, _smooth_lat, _smooth_long_z + _smooth_nitro_z, _smooth_speed_frac_sq)
 		look_at_from_position(pose["pos"], pose["look"], Vector3.UP)
 		reset_physics_interpolation()
 	return view_mode
@@ -163,13 +175,14 @@ func snap_immediately() -> void:
 	_smooth_anchor_y = target.get_camera_anchor().y
 	_prev_anchor_y = _smooth_anchor_y
 	_smooth_anchor_vy = 0.0
-	_smooth_pitch = 0.0
+	_smooth_pitch = _compute_goal_pitch(0.0, bool(preset["is_hood"]))
 	_smooth_lat = 0.0
 	_smooth_long_z = 0.0
 	_target_long_z = 0.0
 	_smooth_nitro_z = 0.0
 	_smooth_roll = 0.0
 	_smooth_speed_frac_sq = 0.0
+	_smooth_grid_tension = 0.0
 	_was_shifting = false
 	_reverse_timer = 0.0
 	_shake_elapsed = 0.0
@@ -200,11 +213,15 @@ static func _slerp_dir_xz(a: Vector3, b: Vector3, w: float) -> Vector3:
 
 
 func _sample_nfs17_shake(delta: float, is_hood: bool) -> Vector3:
-	# NFS17 CameraShakeEffect (`0x92aa0..0x93360`): zero shake during normal driving/launch;
-	# smooth cubic-Hermite eased micro-shake ONLY on active Nitro and collisions.
+	# NFS17 CameraShakeEffect (`0x92aa0..0x93360`): zero shake during normal driving;
+	# smooth cubic-Hermite eased micro-shake on active Nitro, collisions, and start-grid high-RPM staging.
 	var nitro_amp := target.boost_power * 0.0055
 	var impact_amp := target.impact_pulse * 0.055
-	var amp := maxf(nitro_amp, impact_amp)
+	var grid_amp := 0.0
+	if target.on_start_grid and target.controls_locked:
+		var high_rev := clampf((target.rpm_ratio - 0.58) / 0.42, 0.0, 1.0)
+		grid_amp = high_rev * 0.0014 + target.grid_rev_limiter * 0.0012
+	var amp := maxf(maxf(nitro_amp, impact_amp), grid_amp)
 	if is_hood:
 		amp *= 0.25
 	if amp < 0.0002:
@@ -229,39 +246,156 @@ func _sample_nfs17_shake(delta: float, is_hood: bool) -> Vector3:
 	return target.get_right_dir() * off.x + Vector3.UP * off.y
 
 
-func _update_nfs17_pitch(delta: float, spd_si: float) -> void:
-	# NFS17 ChaseCameraController Pitch Look-Ahead (`0x957a0`):
-	# Smoothly anticipates upcoming road grade (0.75s lookahead, max 65m) at PitchSpeed=3.0
-	# so hill climbs and descents glide cleanly instead of reacting to local surface bumps.
-	var goal_pitch := 0.0
+func _sample_raycast_slope_lookahead(view_fwd: Vector3, local_slope: float) -> Dictionary:
+	if target == null or target.get_world_3d() == null:
+		return {"valid": false}
+	var space := target.get_world_3d().direct_space_state
+	if space == null:
+		return {"valid": false}
+	_probe_ray.exclude = [target.get_rid()]
+	var origin := target.global_position
+	var on_paved := target.current_surface_type in [
+		"track_asphalt", "bridge_concrete", "runway_concrete", "city_asphalt", "curb"
+	]
+	var prev_y := origin.y
+	var prev_d := 0.0
+	var est_tan := clampf(tan(local_slope), -0.35, 0.35)
+	var near_slope := local_slope
+	var far_slope := local_slope
+	var hits := 0
+	var probe_dists := [12.0, 26.0]
+	for pi in range(probe_dists.size()):
+		var d: float = probe_dists[pi]
+		var step_d := d - prev_d
+		var pred_y := prev_y + est_tan * step_d
+		var xz := origin + view_fwd * d
+		_probe_ray.from = Vector3(xz.x, pred_y + 3.5, xz.z)
+		_probe_ray.to = Vector3(xz.x, pred_y - maxf(6.5, step_d * 0.45), xz.z)
+		var hit := space.intersect_ray(_probe_ray)
+		if hit.is_empty():
+			continue
+		var col: Object = hit.get("collider")
+		if col == null or col is ArcadeCar:
+			continue
+		var hit_n: Vector3 = hit.get("normal", Vector3.UP)
+		if hit_n.y < 0.65:
+			continue
+		var st := str(col.get_meta("surface_type", ""))
+		if st == "wall":
+			continue
+		var hit_pos: Vector3 = hit.get("position", xz)
+		var chord := atan2(hit_pos.y - origin.y, d)
+		# Ignore cliff/rock dropoffs when driving on paved mountain roads without spline coverage.
+		if on_paved and st == "terrain" and absf(chord - local_slope) > deg_to_rad(14.0):
+			continue
+		if hits == 0:
+			near_slope = chord
+			far_slope = chord
+		else:
+			far_slope = chord
+		est_tan = clampf((hit_pos.y - prev_y) / maxf(step_d, 1.0), -0.36, 0.36)
+		prev_y = hit_pos.y
+		prev_d = d
+		hits += 1
+	if hits == 0:
+		return {"valid": false}
+	return {"valid": true, "near_slope_rad": near_slope, "far_slope_rad": far_slope}
+
+
+func _compute_goal_pitch(spd_si: float, is_hood: bool) -> float:
+	# Hybrid NFS17 Pitch Look-Ahead (`0x957a0`) + Free Roam stage-network & terrain fallback:
+	# - Looks ahead 0.75s (16..65m) on both main tracks and all 8 open mountain/branch routes.
+	# - Falls back to local 4-wheel road pitch + chained raycast probes off-network.
+	# - Asymmetric response: uphill preserves NFS17 0.60x framing; downhill tracks 1.08x so
+	#   the camera lifts cleanly over the roof/spoiler on steep -10 deg Xiamen mountain descents.
+	var car_fwd := target.get_forward_dir()
+	var view_fwd := car_fwd
+	if not is_hood:
+		var cam_fwd := Vector3(-sin(_cam_yaw), 0.0, -cos(_cam_yaw))
+		if cam_fwd.dot(car_fwd) < -0.35:
+			view_fwd = -car_fwd
+		elif spd_si > 4.0:
+			var vel_xz := target.get_world_velocity_dir()
+			vel_xz.y = 0.0
+			if vel_xz.length_squared() > 0.01 and vel_xz.dot(car_fwd) > 0.25:
+				view_fwd = vel_xz.normalized()
+
+	var local_slope := target.get_road_pitch_rad()
+	if view_fwd.dot(car_fwd) < 0.0:
+		local_slope = -local_slope
+
+	var look_near := clampf(spd_si * 0.32, 10.0, 24.0)
+	var look_far := clampf(spd_si * 0.75, 16.0, 65.0)
+	var eff_slope := local_slope
 	var tb: HuandaoTrackBuilder = target.get_track_builder()
-	if tb != null and not tb.samples.is_empty():
-		var idx := tb.get_closest_sample_index(target.global_position, target.get_track_hint_idx(), 28)
-		var cur_p := tb.get_sample_pos(idx)
-		var dx := target.global_position.x - cur_p.x
-		var dz := target.global_position.z - cur_p.z
-		if dx * dx + dz * dz <= 484.0:
-			var road_fwd := tb.get_sample_fwd(idx)
-			var dir_sign := 1.0 if target.get_forward_dir().dot(road_fwd) >= 0.0 else -1.0
-			var look_dist := clampf(spd_si * 0.75, 10.0, 65.0)
-			var step_cnt := maxi(1, int(round(look_dist / 6.0)))
-			var n := tb.samples.size()
-			var ahead_idx: int = (
-				clampi(idx + int(dir_sign) * step_cnt, 0, n - 1)
-				if tb.is_stage_track
-				else posmod(idx + int(dir_sign) * step_cnt, n)
-			)
-			var ahead_p := tb.get_sample_pos(ahead_idx)
-			var span := ahead_p - cur_p
-			var horiz := sqrt(span.x * span.x + span.z * span.z)
-			if horiz > 2.0:
-				var slope_rad := atan2(span.y, horiz)
-				var pitch_pct := float(_cfg.get("pitch_percent", 0.60))
-				if target.is_boosting:
-					pitch_pct *= (1.0 - float(_cfg.get("nitro_pitch_damping", 0.20)))
-				goal_pitch = clampf(slope_rad * pitch_pct, deg_to_rad(-8.0), deg_to_rad(8.0))
+	var road_q: Dictionary = (
+		tb.query_road_slope_lookahead(target.global_position, view_fwd, look_near, look_far, target.get_track_hint_idx())
+		if tb != null
+		else {"valid": false}
+	)
+	if bool(road_q.get("valid", false)):
+		var near_s := float(road_q.get("near_slope_rad", local_slope))
+		var far_s := float(road_q.get("far_slope_rad", near_s))
+		var align_w := clampf((float(road_q.get("align_abs", 1.0)) - 0.25) / 0.55, 0.0, 1.0)
+		var ahead_s := lerpf(near_s, far_s, 0.55)
+		if near_s < -0.015 or far_s < -0.015:
+			# Anticipate downhill crests early while keeping valley transitions smooth.
+			var desc_s := minf(near_s, far_s)
+			ahead_s = lerpf(ahead_s, desc_s, 0.60)
+		if local_slope < -0.015:
+			ahead_s = minf(ahead_s, lerpf(ahead_s, local_slope, 0.45))
+		eff_slope = lerpf(local_slope, ahead_s, align_w)
+	else:
+		var ray_q := _sample_raycast_slope_lookahead(view_fwd, local_slope)
+		if bool(ray_q.get("valid", false)):
+			var near_r := float(ray_q.get("near_slope_rad", local_slope))
+			var far_r := float(ray_q.get("far_slope_rad", near_r))
+			var ahead_r := lerpf(near_r, far_r, 0.50)
+			if near_r < -0.015 or far_r < -0.015:
+				ahead_r = lerpf(ahead_r, minf(near_r, far_r), 0.55)
+			eff_slope = lerpf(local_slope, ahead_r, 0.72)
+
+	if is_hood:
+		return clampf(eff_slope, deg_to_rad(-16.0), deg_to_rad(14.0))
+
+	if eff_slope < 0.0:
+		# Do not damp downhill pitch during Nitro: losing elevation at high speed would re-occlude the road.
+		return clampf(eff_slope * DOWNHILL_PITCH_PERCENT, DOWNHILL_PITCH_MIN_RAD, 0.0)
+
+	var pitch_pct := float(_cfg.get("pitch_percent", 0.60))
+	if target.is_boosting:
+		pitch_pct *= (1.0 - float(_cfg.get("nitro_pitch_damping", 0.20)))
+	return clampf(eff_slope * pitch_pct, 0.0, UPHILL_PITCH_MAX_RAD)
+
+
+func _update_nfs17_pitch(delta: float, spd_si: float, is_hood: bool = false) -> void:
+	var goal_pitch := _compute_goal_pitch(spd_si, is_hood)
 	var pitch_spd := float(_cfg.get("pitch_speed", 3.0))
-	_smooth_pitch = lerpf(_smooth_pitch, goal_pitch, clampf(delta * pitch_spd, 0.0, 1.0))
+	if is_hood:
+		pitch_spd = maxf(pitch_spd * 2.2, 6.5)
+	elif goal_pitch < _smooth_pitch:
+		# Lift promptly when cresting into a downhill so the car never hides the drop ahead.
+		pitch_spd *= DOWNHILL_PITCH_RESPONSE_MULT
+	_smooth_pitch = lerpf(_smooth_pitch, goal_pitch, 1.0 - exp(-pitch_spd * delta))
+
+
+func _enforce_camera_ground_clearance(cam_pos: Vector3, back_dist: float) -> Vector3:
+	var min_y := _smooth_anchor_y - sin(maxf(_smooth_pitch, 0.0)) * back_dist + 0.55
+	var out := cam_pos
+	out.y = maxf(out.y, min_y)
+	if target != null and target.get_world_3d() != null:
+		var space := target.get_world_3d().direct_space_state
+		if space != null and (_smooth_pitch > 0.03 or out.y < _smooth_anchor_y + 1.05):
+			_probe_ray.exclude = [target.get_rid()]
+			_probe_ray.from = Vector3(out.x, out.y + 1.6, out.z)
+			_probe_ray.to = Vector3(out.x, out.y - 0.9, out.z)
+			var hit := space.intersect_ray(_probe_ray)
+			if not hit.is_empty():
+				var col: Object = hit.get("collider")
+				var hit_n: Vector3 = hit.get("normal", Vector3.UP)
+				if col != null and not (col is ArcadeCar) and hit_n.y > 0.65 and str(col.get_meta("surface_type", "")) != "wall":
+					out.y = maxf(out.y, (hit.get("position", out) as Vector3).y + 0.62)
+	return out
 
 
 func _physics_process(delta: float) -> void:
@@ -296,12 +430,19 @@ func _physics_process(delta: float) -> void:
 	_smooth_anchor_y = lerpf(_smooth_anchor_y, anchor.y, 1.0 - exp(-20.0 * delta))
 	_smooth_anchor_y = clampf(_smooth_anchor_y, anchor.y - 0.30, anchor.y + 0.30)
 
-	var kick := target.launch_pulse * 0.45 + target.boost_kick
+	var grid_goal := 0.0
+	if target.on_start_grid and target.controls_locked:
+		grid_goal = clampf(target.launch_charge * 0.72 + target.rpm_ratio * 0.28, 0.0, 1.0)
+	var grid_rate := 4.5 if grid_goal > _smooth_grid_tension else 10.5
+	_smooth_grid_tension = lerpf(_smooth_grid_tension, grid_goal, 1.0 - exp(-grid_rate * delta))
+
+	var kick := target.launch_pulse * 0.52 + target.boost_kick
 	var shake_vec := _sample_nfs17_shake(delta, is_hood)
-	var extra_fov := float(preset["fov_nitro"]) * target.boost_power + kick * 3.5
+	var extra_fov := float(preset["fov_nitro"]) * target.boost_power + kick * 3.8 - 1.8 * _smooth_grid_tension
 
 	if is_hood:
 		_cam_yaw = target.get_heading_rad()
+		_update_nfs17_pitch(delta, spd_mag, true)
 		var roll_src := clampf(target.get_steer_visual() * 0.65, -1.0, 1.0) * t_spd
 		_smooth_roll = lerpf(_smooth_roll, deg_to_rad(float(preset["tilt_deg"])) * roll_src, 1.0 - exp(-8.0 * delta))
 		var pose_h := _compute_pose(preset, _cam_yaw, 0.0, 0.0, _smooth_speed_frac_sq)
@@ -315,7 +456,7 @@ func _physics_process(delta: float) -> void:
 		return
 
 	# 1. Exact NFS17 Heading / Yaw Update (`0x95010`) + Pitch Look-Ahead (`0x957a0`)
-	_update_nfs17_pitch(delta, spd_mag)
+	_update_nfs17_pitch(delta, spd_mag, false)
 	var car_fwd := target.get_forward_dir()
 	var vel_dir := target.get_world_velocity_dir()
 	var signed_spd := (spd_mag if v_fwd > 0.0 else (-spd_mag if v_fwd < 0.0 else 0.0))
@@ -387,11 +528,13 @@ func _physics_process(delta: float) -> void:
 	var goal_roll := deg_to_rad(float(preset["tilt_deg"])) * roll_src
 	_smooth_roll = lerpf(_smooth_roll, goal_roll, 1.0 - exp(-6.5 * delta))
 
-	var extra_back := _smooth_long_z + _smooth_nitro_z + 0.16 * kick
+	var extra_back := _smooth_long_z + _smooth_nitro_z + 0.22 * kick - 0.30 * _smooth_grid_tension
 	var pose := _compute_pose(preset, _cam_yaw, _smooth_lat, extra_back, _smooth_speed_frac_sq)
-	var final_pos: Vector3 = pose["pos"]
+	var raw_pos: Vector3 = (pose["pos"] as Vector3) - Vector3(0.0, 0.065 * _smooth_grid_tension, 0.0)
+	var final_pos: Vector3 = _enforce_camera_ground_clearance(
+		raw_pos, float(pose.get("back", 4.5))
+	)
 	var final_look: Vector3 = pose["look"]
-	final_pos.y = maxf(final_pos.y, _smooth_anchor_y + 0.55)
 
 	final_pos += shake_vec
 
@@ -421,18 +564,32 @@ func _compute_pose(
 
 	if bool(preset["is_hood"]):
 		var height_h := lerpf(float(preset["height_low"]), float(preset["height_high"]), speed_frac_sq)
-		var pos_h := origin - cam_fwd * float(preset["back_low"]) + Vector3(0.0, height_h, 0.0)
-		var look_h := origin + car_fwd * float(preset["look_ahead"]) + Vector3(0.0, float(preset["look_height"]), 0.0)
-		return {"pos": pos_h, "look": look_h}
+		var hood_pitch := clampf(_smooth_pitch, deg_to_rad(-16.0), deg_to_rad(14.0))
+		var cp_h := cos(hood_pitch)
+		var sp_h := sin(hood_pitch)
+		var pitched_car_fwd := car_fwd * cp_h + Vector3.UP * sp_h
+		var pitched_car_up := -car_fwd * sp_h + Vector3.UP * cp_h
+		var pos_h := origin - pitched_car_fwd * float(preset["back_low"]) + pitched_car_up * height_h
+		var look_h := origin + pitched_car_fwd * float(preset["look_ahead"]) + pitched_car_up * float(preset["look_height"])
+		return {"pos": pos_h, "look": look_h, "back": 0.0}
 
 	var back := lerpf(float(preset["back_low"]), float(preset["back_high"]), speed_frac_sq) + extra_back
 	var height := lerpf(float(preset["height_low"]), float(preset["height_high"]), speed_frac_sq)
 	var look_y := lerpf(float(preset["look_at_low_y"]), float(preset["look_at_high_y"]), speed_frac_sq)
-	var pitch_dy := -sin(_smooth_pitch) * back * 0.50
+	var downhill_t := clampf(-_smooth_pitch / deg_to_rad(10.8), 0.0, DOWNHILL_EXTRA_LIFT_MAX_M / DOWNHILL_EXTRA_LIFT_M)
+	var lift_scale := float(preset.get("downhill_lift_scale", 1.0))
+	var eff_height := height + downhill_t * DOWNHILL_EXTRA_LIFT_M * lift_scale
+
+	# True NFS17 3D quaternion pitch (`0x96a60`): rotate LookFrom around cam_right by `_smooth_pitch`,
+	# and pitch LookAt with the road/car plane (`0x6f5970`) so downhill arcs lift cleanly over the roof.
+	var cp := cos(_smooth_pitch)
+	var sp := sin(_smooth_pitch)
+	var pitched_fwd := cam_fwd * cp + Vector3.UP * sp
+	var pitched_up := -cam_fwd * sp + Vector3.UP * cp
 	var lat_from_sc := float(_cfg.get("lat_to_look_from_scale", 1.0))
 	var lat_at_sc := float(_cfg.get("lat_to_look_at_scale", 1.0))
 	var lat_vec := -cam_right * lat_offset
 
-	var pos := origin - cam_fwd * back + lat_vec * lat_from_sc + Vector3(0.0, height + pitch_dy, 0.0)
-	var look := origin + lat_vec * lat_at_sc + Vector3(0.0, look_y, 0.0)
-	return {"pos": pos, "look": look}
+	var pos := origin - pitched_fwd * back + pitched_up * eff_height + lat_vec * lat_from_sc
+	var look := origin + pitched_up * look_y + lat_vec * lat_at_sc
+	return {"pos": pos, "look": look, "back": back}
