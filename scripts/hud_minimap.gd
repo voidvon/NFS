@@ -6,6 +6,8 @@ const BAKE_MAX_DIM_MOBILE: int = 1280
 const FADE_SHADER_PATH: String = "res://shaders/hud_minimap_fade.gdshader"
 const DEFAULT_FLOATING_RADAR_RADIUS: float = 480.0
 const FLOATING_PLAYER_ANCHOR_Y: float = 0.60
+const FLOATING_FADE_RADIUS := 0.48
+const PLACE_FONT: Font = preload("res://resources/racing_font.tres")
 
 var world_bounds: Rect2 = Rect2(-220.0, -220.0, 440.0, 440.0)
 var track_points: PackedVector2Array = PackedVector2Array()
@@ -41,6 +43,7 @@ var parks: Array[PackedVector2Array] = []
 var beaches: Array[PackedVector2Array] = []
 var major_roads: Array = []  # [{"class": String, "pts": PackedVector2Array}]
 var landmarks: Array[Dictionary] = []
+var _place_labels: Dictionary[String, Vector2] = {}
 var open_routes: Array[PackedVector2Array] = []
 var main_track_polyline: PackedVector2Array = PackedVector2Array():
 	set(value):
@@ -113,7 +116,7 @@ func _sync_floating_pipeline() -> void:
 			_fade_mat = ShaderMaterial.new()
 			_fade_mat.shader = sh
 			_fade_mat.set_shader_parameter("fade_center", Vector2(0.5, 0.5))
-			_fade_mat.set_shader_parameter("fade_radii", Vector2(0.48, 0.48))
+			_fade_mat.set_shader_parameter("fade_radii", Vector2.ONE * FLOATING_FADE_RADIUS)
 			_fade_mat.set_shader_parameter("fade_softness", 0.24)
 			_radar_display.material = _fade_mat
 		add_child(_radar_display)
@@ -177,6 +180,11 @@ func load_xiamen_overview(overview: Dictionary) -> void:
 	landmarks.clear()
 	for lm_var in overview.get("landmarks", []):
 		landmarks.append(lm_var as Dictionary)
+	_place_labels.clear()
+	var places: Dictionary = overview.get("radar_places", {})
+	for caption in places:
+		var point: Array = places[caption]
+		_place_labels[caption] = Vector2(point[0], point[1])
 
 	var b: Dictionary = overview.get("bounds", {})
 	var min_x := float(b.get("min_x", -3200.0))
@@ -196,6 +204,7 @@ func load_track_only_route(polyline: PackedVector2Array, bounds: Rect2) -> void:
 	beaches.clear()
 	major_roads.clear()
 	landmarks.clear()
+	_place_labels.clear()
 	world_bounds = bounds
 	main_track_polyline = polyline
 	_invalidate_map_cache()
@@ -395,25 +404,24 @@ func _draw_floating_radar_on(canvas: Control) -> void:
 	var csz := canvas.size
 	var anchor := _floating_anchor(csz)
 	var scale_px := (minf(csz.x, csz.y) * 0.5) / maxf(radar_radius, 1.0)
+	var view := Transform2D(heading, Vector2.ONE * scale_px, 0.0, anchor).translated_local(-center)
 
 	if _bake_vp != null:
 		var tex := _bake_vp.get_texture()
 		if tex != null:
-			canvas.draw_set_transform(anchor, heading, Vector2.ONE)
-			canvas.draw_texture_rect(
-				tex,
-				Rect2((world_bounds.position - center) * scale_px, world_bounds.size * scale_px),
-				false
-			)
-			canvas.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+			canvas.draw_set_transform_matrix(view)
+			canvas.draw_texture_rect(tex, world_bounds, false)
+			canvas.draw_set_transform_matrix(Transform2D.IDENTITY)
+
+	var ui_s := clampf(minf(csz.x, csz.y) / 236.0, 0.65, 1.8)
+	_draw_place_labels(canvas, view, ui_s)
 
 	# Draw rival markers as glossy pearl-white dots with dark metallic ring (1:1 reference)
-	var ui_s := clampf(minf(csz.x, csz.y) / 236.0, 0.65, 1.8)
 	for i in range(markers.size()):
 		if i == player_idx:
 			continue
 		var m: Dictionary = markers[i]
-		var rp: Vector2 = _map_radar_point(m["pos"] as Vector2, center, heading, scale_px, csz, anchor)
+		var rp := view * (m["pos"] as Vector2)
 		if rp.x < -16.0 or rp.y < -16.0 or rp.x > csz.x + 16.0 or rp.y > csz.y + 16.0:
 			continue
 		var r := 4.5 * ui_s
@@ -425,6 +433,25 @@ func _draw_floating_radar_on(canvas: Control) -> void:
 		canvas.draw_circle(rp, r, Color(0.84, 0.90, 0.95, 0.96))
 		# Upper-left white specular sheen
 		canvas.draw_circle(rp + Vector2(-0.8 * ui_s, -1.0 * ui_s), r * 0.58, Color(0.98, 1.0, 1.0, 0.92))
+
+
+func _draw_place_labels(canvas: Control, view: Transform2D, ui_s: float) -> void:
+	# Use the road transform for the center only so glyphs stay upright through turns.
+	var font_size := maxi(11, roundi(14.0 * ui_s))
+	var outline := maxi(2, roundi(4.0 * ui_s))
+	for caption in _place_labels:
+		var p := view * _place_labels[caption]
+		var radius := (p / canvas.size - Vector2(0.5, 0.5)).length()
+		if radius >= FLOATING_FADE_RADIUS:
+			continue
+		# Fade the whole name before the radar mask leaves a single stray character.
+		var alpha := 1.0 - smoothstep(0.37, FLOATING_FADE_RADIUS, radius)
+		var extent := PLACE_FONT.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)
+		var baseline := (p - extent * 0.5 + Vector2(0.0, PLACE_FONT.get_ascent(font_size))).round()
+		canvas.draw_string_outline(PLACE_FONT, baseline, caption, HORIZONTAL_ALIGNMENT_LEFT,
+			-1, font_size, outline, Color(0.025, 0.065, 0.11, 0.90 * alpha))
+		canvas.draw_string(PLACE_FONT, baseline, caption, HORIZONTAL_ALIGNMENT_LEFT,
+			-1, font_size, Color(0.89, 0.96, 1.0, 0.96 * alpha))
 
 
 func _draw_player_chevron_on(canvas: Control) -> void:

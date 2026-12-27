@@ -23,6 +23,8 @@ const TUNNEL_ARCH_SEGS: int = 8
 var track_data: Dictionary = {}
 var samples: Array = []
 var tunnels: Array = []
+var _bg_tunnel_samples: Array = []
+var _bg_tunnels: Array = []
 var waypoints: Array = []
 var excluded_way_ids: Dictionary = {}  # int -> true
 var total_length_m: float = 0.0
@@ -220,6 +222,8 @@ func build_track() -> void:
 	stage_meta = {}
 	stage_edges.clear()
 	_stage_chevrons.clear()
+	_bg_tunnel_samples.clear()
+	_bg_tunnels.clear()
 	start_sample_idx = START_SAMPLE_IDX
 	start_gantry_title = "起点 · 演武大桥（双子塔）"
 	finish_gantry_title = "终点 · 软件园二期"
@@ -239,6 +243,8 @@ func build_track() -> void:
 func build_stage_track(stage_id: String, road_only: bool = false) -> bool:
 	is_stage_track = true
 	tunnels.clear()
+	_bg_tunnel_samples.clear()
+	_bg_tunnels.clear()
 	waypoints.clear()
 	excluded_way_ids.clear()
 	_stage_chevrons.clear()
@@ -249,15 +255,40 @@ func build_stage_track(stage_id: String, road_only: bool = false) -> bool:
 	if samples.size() < 4:
 		push_warning("HuandaoTrackBuilder: insufficient stage samples for %s" % stage_id)
 		return false
+	_load_background_tunnels()
 	_init_materials()
 	_ensure_track_props_loaded()
 	_build_road_curbs_and_colliders()
+	_build_background_mountain_tunnels()
 	_build_bridge_piers()
 	_build_curve_chevrons()
 	_build_start_and_finish_gantries()
 	if not road_only:
 		_build_stage_start_finish_furniture()
 	return true
+
+
+func get_background_tunnel_source() -> Dictionary:
+	if not tunnels.is_empty():
+		return {"samples": samples, "tunnels": tunnels}
+	return {"samples": _bg_tunnel_samples, "tunnels": _bg_tunnels}
+
+
+func _load_background_tunnels() -> void:
+	if not FileAccess.file_exists(TRACK_JSON_PATH):
+		return
+	var parsed = JSON.parse_string(FileAccess.get_file_as_string(TRACK_JSON_PATH))
+	if not (parsed is Dictionary):
+		return
+	var td: Dictionary = parsed
+	var raw_samples: Array = td.get("samples", [])
+	var def_hw := float(td.get("width_m", 22.0)) * 0.5
+	for s_var in raw_samples:
+		var s: Dictionary = s_var
+		if not s.has("hw"):
+			s["hw"] = def_hw
+	_bg_tunnel_samples = raw_samples
+	_bg_tunnels = td.get("tunnels", [])
 
 
 func get_start_sample_index() -> int:
@@ -1805,11 +1836,17 @@ func _build_tunnels(data: PackedColorArray) -> void:
 				)
 				tunnel_guide_xforms.append(Transform3D(led_basis, gp))
 
-		var portal_mesh := _build_tunnel_portal_mesh(arch_r, arch_segs)
+		var default_portal_mesh := _build_tunnel_portal_mesh(arch_r, arch_segs)
 		for end_pair in [[i0, -1.0], [i1, 1.0]]:
 			var idx: int = end_pair[0]
 			var dir_sign: float = end_pair[1]
-			_add_tunnel_portal(idx, dir_sign, t_name, portal_mesh)
+			var wings := _get_portal_wings(t_name, dir_sign)
+			var pmesh := (
+				default_portal_mesh
+				if is_equal_approx(wings.x, 17.0) and is_equal_approx(wings.y, 17.0)
+				else _build_tunnel_portal_mesh(arch_r, arch_segs, wings.x, wings.y)
+			)
+			_add_tunnel_portal(idx, dir_sign, t_name, pmesh)
 
 	for pair in [
 		[
@@ -2319,14 +2356,297 @@ func _build_underpass_tunnel(
 		add_child(portal)
 
 
-func _build_tunnel_portal_mesh(arch_r: float, arch_segs: int) -> ArrayMesh:
+func _get_portal_wings(t_name: String, dir_sign: float) -> Vector2:
+	# Baicheng Tunnel west entry sits right beside F1 (Yanwu Bridge -> Baicheng coastal road);
+	# trim the south (+X) wing so it seals the terrain cutout cleanly without encroaching on F1.
+	if t_name == "白城隧道" and dir_sign < 0.0:
+		return Vector2(17.0, 9.8)
+	return Vector2(17.0, 17.0)
+
+
+func _build_background_mountain_tunnels() -> void:
+	if _bg_tunnel_samples.is_empty() or _bg_tunnels.is_empty():
+		return
+	var inner_st := SurfaceTool.new()
+	inner_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var cap_st := SurfaceTool.new()
+	cap_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var road_st := SurfaceTool.new()
+	road_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var skirt_st := SurfaceTool.new()
+	skirt_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var led_xforms: Array[Transform3D] = []
+	var guide_xforms: Array[Transform3D] = []
+	var arch_segs := 12
+	var n_bg := _bg_tunnel_samples.size()
+	var emitted_road_segs := {}
+
+	var bg_hw := func(i: int) -> float:
+		return float((_bg_tunnel_samples[clampi(i, 0, n_bg - 1)] as Dictionary).get("hw", 11.0))
+
+	var emit_road_seg := func(i: int, inside_tunnel: bool) -> void:
+		if i < 0 or i >= n_bg - 1 or emitted_road_segs.has(i):
+			return
+		var a: Dictionary = _bg_tunnel_samples[i]
+		var b: Dictionary = _bg_tunnel_samples[i + 1]
+		var hw_a: float = bg_hw.call(i)
+		var hw_b: float = bg_hw.call(i + 1)
+		if not inside_tunnel:
+			# Keep scenic approach road decks clear of the active stage road and its guardrail.
+			var mid_x := 0.5 * (float(a["x"]) + float(b["x"]))
+			var mid_z := 0.5 * (float(a["z"]) + float(b["z"]))
+			var ns := nearest_stage_sample(mid_x, mid_z, 36.0)
+			if ns.x < maxf(hw_a, hw_b) + ns.z + 0.95:
+				return
+		emitted_road_segs[i] = true
+		var y_bias := 0.0 if inside_tunnel else -0.02
+		var pa := Vector3(float(a["x"]), float(a["y"]) + TRACK_Y_OFFSET + y_bias, float(a["z"]))
+		var pb := Vector3(float(b["x"]), float(b["y"]) + TRACK_Y_OFFSET + y_bias, float(b["z"]))
+		var ra := Vector3(float(a["rx"]), 0.0, float(a["rz"]))
+		var rb := Vector3(float(b["rx"]), 0.0, float(b["rz"]))
+		var sa := float(a["s"])
+		var sb := float(b["s"])
+		var lsig_a := float(a.get("lane_sig", -1.0))
+		var lsig_b := float(b.get("lane_sig", -1.0))
+		var r0 := pa - ra * hw_a
+		var r1 := pa + ra * hw_a
+		var r2 := pb + rb * hw_b
+		var r3 := pb - rb * hw_b
+		var lit := Color(0.0, 0.0, 0.72 if inside_tunnel else 0.0, 0.0)
+		_push_up_quad_uv(
+			road_st,
+			r0, r1, r2, r3,
+			Vector2(sa, 0.0), Vector2(sa, 1.0), Vector2(sb, 1.0), Vector2(sb, 0.0),
+			lit, lit, lit, lit,
+			Vector2(hw_a, lsig_a), Vector2(hw_a, lsig_a), Vector2(hw_b, lsig_b), Vector2(hw_b, lsig_b),
+			true
+		)
+		if not inside_tunnel:
+			var curb_w := 1.15
+			for side_v in [-1.0, 1.0]:
+				var side: float = float(side_v)
+				var ca_in: Vector3 = pa + ra * (side * hw_a)
+				var ca_out: Vector3 = pa + ra * (side * (hw_a + curb_w))
+				var cb_in: Vector3 = pb + rb * (side * hw_b)
+				var cb_out: Vector3 = pb + rb * (side * (hw_b + curb_w))
+				var cmid := (ca_out + cb_out) * 0.5
+				var cns := nearest_stage_sample(cmid.x, cmid.z, 24.0)
+				if cns.x < cns.z + 1.55:
+					continue
+				var inward_n := -(ra + rb).normalized() * side
+				_push_up_quad_uv(
+					skirt_st,
+					ca_in, ca_out, cb_out, cb_in,
+					Vector2(0.0, sa * 0.1), Vector2(0.2, sa * 0.1), Vector2(0.2, sb * 0.1), Vector2(0.0, sb * 0.1)
+				)
+				# Low outer parapet + deep bridge underside beam so elevated approaches seal cleanly
+				var rail_h := 0.85
+				var beam_bot := -2.6
+				_push_inward_wall_quad_uv(
+					skirt_st,
+					ca_out + Vector3(0.0, beam_bot, 0.0),
+					cb_out + Vector3(0.0, beam_bot, 0.0),
+					cb_out + Vector3(0.0, rail_h, 0.0),
+					ca_out + Vector3(0.0, rail_h, 0.0),
+					-inward_n,
+					Vector2(sa * 0.08, 1.0), Vector2(sb * 0.08, 1.0), Vector2(sb * 0.08, 0.0), Vector2(sa * 0.08, 0.0)
+				)
+				_push_inward_wall_quad_uv(
+					skirt_st,
+					ca_out + Vector3(0.0, 0.0, 0.0),
+					cb_out + Vector3(0.0, 0.0, 0.0),
+					cb_out + Vector3(0.0, rail_h, 0.0),
+					ca_out + Vector3(0.0, rail_h, 0.0),
+					inward_n,
+					Vector2(sa * 0.08, 1.0), Vector2(sb * 0.08, 1.0), Vector2(sb * 0.08, 0.0), Vector2(sa * 0.08, 0.0)
+				)
+
+	for t_var in _bg_tunnels:
+		var t: Dictionary = t_var
+		if str(t.get("tunnel_kind", "mountain")) != "mountain":
+			continue
+		var t_name := str(t.get("name", "隧道"))
+		var i0 := clampi(int(t.get("start_idx", 0)), 0, n_bg - 2)
+		var i1 := clampi(int(t.get("end_idx", i0 + 1)), i0 + 1, n_bg - 1)
+		var mid_i := (i0 + i1) / 2
+		var t_hw: float = bg_hw.call(mid_i)
+		var arch_r := t_hw + 1.65
+		var default_portal_mesh := _build_tunnel_portal_mesh(arch_r, arch_segs)
+
+		for end_pair in [[i0, -1.0], [i1, 1.0]]:
+			var idx: int = end_pair[0]
+			var dir_sign: float = end_pair[1]
+			var wings := _get_portal_wings(t_name, dir_sign)
+			var pmesh := (
+				default_portal_mesh
+				if is_equal_approx(wings.x, 17.0) and is_equal_approx(wings.y, 17.0)
+				else _build_tunnel_portal_mesh(arch_r, arch_segs, wings.x, wings.y)
+			)
+			_add_tunnel_portal(idx, dir_sign, t_name, pmesh, _bg_tunnel_samples)
+
+			# Short receding arched tunnel interior throat (up to 14 samples ~84m deep) + dark end cap
+			var throat_segs := mini(14, maxi(2, (i1 - i0) / 2))
+			var seg_lo: int = i0 if dir_sign < 0.0 else maxi(i0, i1 - throat_segs)
+			var seg_hi: int = mini(i1, i0 + throat_segs) if dir_sign < 0.0 else i1
+
+			inner_st.set_smooth_group(0)
+			for i in range(seg_lo, seg_hi):
+				emit_road_seg.call(i, true)
+				var a: Dictionary = _bg_tunnel_samples[i]
+				var b: Dictionary = _bg_tunnel_samples[i + 1]
+				var pa := Vector3(float(a["x"]), float(a["y"]) + TRACK_Y_OFFSET, float(a["z"]))
+				var pb := Vector3(float(b["x"]), float(b["y"]) + TRACK_Y_OFFSET, float(b["z"]))
+				var ra := Vector3(float(a["rx"]), 0.0, float(a["rz"]))
+				var rb := Vector3(float(b["rx"]), 0.0, float(b["rz"]))
+				var va := float(a["s"]) * 0.08
+				var vb := float(b["s"]) * 0.08
+				var center_mid := (pa + pb) * 0.5 + Vector3(0.0, TUNNEL_CLEAR_HEIGHT * 0.35, 0.0)
+				for k in range(arch_segs):
+					var t0 := float(k) / float(arch_segs)
+					var t1 := float(k + 1) / float(arch_segs)
+					var ang0 := PI * t0
+					var ang1 := PI * t1
+					var off0 := Vector2(-cos(ang0) * arch_r, sin(ang0) * TUNNEL_CLEAR_HEIGHT)
+					var off1 := Vector2(-cos(ang1) * arch_r, sin(ang1) * TUNNEL_CLEAR_HEIGHT)
+					var y0 := -2.6 if k == 0 else off0.y
+					var y1 := -2.6 if k == arch_segs - 1 else off1.y
+					var v0 := pa + ra * off0.x + Vector3(0.0, y0, 0.0)
+					var v1 := pa + ra * off1.x + Vector3(0.0, y1, 0.0)
+					var v2 := pb + rb * off1.x + Vector3(0.0, y1, 0.0)
+					var v3 := pb + rb * off0.x + Vector3(0.0, y0, 0.0)
+					var qmid := (v0 + v1 + v2 + v3) * 0.25
+					var inward_n := (center_mid - qmid).normalized()
+					_push_inward_wall_quad_uv(
+						inner_st, v0, v1, v2, v3, inward_n,
+						Vector2(t0 * 2.0, va), Vector2(t1 * 2.0, va), Vector2(t1 * 2.0, vb), Vector2(t0 * 2.0, vb)
+					)
+
+			# Dark bulkhead cap closing the far end of the throat so sky/ocean never peeks through
+			var cap_i: int = seg_hi if dir_sign < 0.0 else seg_lo
+			var cs: Dictionary = _bg_tunnel_samples[cap_i]
+			var cp := Vector3(float(cs["x"]), float(cs["y"]) + TRACK_Y_OFFSET, float(cs["z"]))
+			var cr := Vector3(float(cs["rx"]), 0.0, float(cs["rz"]))
+			var cfwd := Vector3(float(cs["fx"]), 0.0, float(cs["fz"])).normalized()
+			var cap_n := cfwd * dir_sign
+			var c_center := cp + Vector3(0.0, 0.0, 0.0)
+			for k in range(arch_segs):
+				var ang0 := PI * float(k) / float(arch_segs)
+				var ang1 := PI * float(k + 1) / float(arch_segs)
+				var p0 := cp + cr * (-cos(ang0) * (arch_r + 0.4)) + Vector3(0.0, -1.2 if k == 0 else sin(ang0) * (TUNNEL_CLEAR_HEIGHT + 0.4), 0.0)
+				var p1 := cp + cr * (-cos(ang1) * (arch_r + 0.4)) + Vector3(0.0, -1.2 if k == arch_segs - 1 else sin(ang1) * (TUNNEL_CLEAR_HEIGHT + 0.4), 0.0)
+				_push_oriented_tri_uv(cap_st, c_center, p0, p1, cap_n, Vector2.ZERO, Vector2.RIGHT, Vector2.ONE)
+
+			# Warm ceiling LEDs & side guide reflectors inside the throat
+			var last_ls := -999.0
+			for i in range(seg_lo + 1, seg_hi):
+				var s: Dictionary = _bg_tunnel_samples[i]
+				var cur_s := float(s["s"])
+				if cur_s - last_ls < 16.0:
+					continue
+				last_ls = cur_s
+				var road_y := float(s["y"]) + TRACK_Y_OFFSET
+				var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
+				var rgt := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
+				var led_basis := Basis.looking_at(fwd, Vector3.UP)
+				led_xforms.append(Transform3D(led_basis, Vector3(float(s["x"]), road_y + TUNNEL_CLEAR_HEIGHT - 0.55, float(s["z"]))))
+				var g_hw: float = bg_hw.call(i)
+				for side: float in [-1.0, 1.0]:
+					guide_xforms.append(
+						Transform3D(
+							led_basis,
+							Vector3(float(s["x"]), road_y + 1.35, float(s["z"])) + rgt * (side * (g_hw + 1.12))
+						)
+					)
+
+			# Short approach road bridge/deck connecting nearby city roads smoothly into the portal mouth
+			var app_lo: int = maxi(0, i0 - 7) if dir_sign < 0.0 else i1
+			var app_hi: int = i0 if dir_sign < 0.0 else mini(n_bg - 1, i1 + 7)
+			for i in range(app_lo, app_hi):
+				emit_road_seg.call(i, false)
+
+	inner_st.generate_normals()
+	var inner_mesh := inner_st.commit()
+	if inner_mesh.get_surface_count() > 0:
+		inner_mesh.surface_set_material(0, _mats["tunnel_inner"])
+		var inner_mi := MeshInstance3D.new()
+		inner_mi.name = "ScenicTunnelsShell"
+		inner_mi.mesh = inner_mesh
+		inner_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(inner_mi)
+
+	cap_st.generate_normals()
+	var cap_mesh := cap_st.commit()
+	if cap_mesh.get_surface_count() > 0:
+		var cap_mat := StandardMaterial3D.new()
+		cap_mat.albedo_color = Color(0.05, 0.055, 0.065, 1.0)
+		cap_mat.roughness = 0.96
+		cap_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		cap_mesh.surface_set_material(0, cap_mat)
+		var cap_mi := MeshInstance3D.new()
+		cap_mi.name = "ScenicTunnelCaps"
+		cap_mi.mesh = cap_mesh
+		cap_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(cap_mi)
+
+	road_st.generate_normals()
+	road_st.index()
+	var road_mesh := road_st.commit()
+	if road_mesh.get_surface_count() > 0:
+		var bg_asphalt := ShaderMaterial.new()
+		bg_asphalt.shader = preload("res://shaders/stage_asphalt.gdshader")
+		bg_asphalt.set_shader_parameter("aggregate", _load_tex("road_asphalt_coastal.png"))
+		bg_asphalt.set_shader_parameter("wear", _load_tex("road_asphalt_basic.png"))
+		bg_asphalt.set_shader_parameter("half_width", 8.75)
+		bg_asphalt.set_shader_parameter("ring_road", true)
+		_road_materials.append(bg_asphalt)
+		road_mesh.surface_set_material(0, bg_asphalt)
+		var road_mi := MeshInstance3D.new()
+		road_mi.name = "ScenicTunnelRoads"
+		road_mi.mesh = road_mesh
+		road_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(road_mi)
+
+	skirt_st.generate_normals()
+	skirt_st.index()
+	var skirt_mesh := skirt_st.commit()
+	if skirt_mesh.get_surface_count() > 0:
+		skirt_mesh.surface_set_material(0, _mats["concrete"])
+		var skirt_mi := MeshInstance3D.new()
+		skirt_mi.name = "ScenicTunnelApproaches"
+		skirt_mi.mesh = skirt_mesh
+		skirt_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(skirt_mi)
+
+	if not led_xforms.is_empty():
+		var led_m := BoxMesh.new()
+		led_m.size = Vector3(5.6, 0.22, 1.45)
+		led_m.material = _mats["tunnel_led"]
+		_add_multimesh("ScenicTunnelLights", led_m, led_xforms, false)
+
+	if not guide_xforms.is_empty():
+		var gmat := StandardMaterial3D.new()
+		gmat.albedo_color = Color(1.0, 0.90, 0.68, 1.0)
+		gmat.emission_enabled = true
+		gmat.emission = Color(1.0, 0.82, 0.44, 1.0)
+		gmat.emission_energy_multiplier = 2.4
+		_tunnel_guide_mat = gmat
+		var gm := BoxMesh.new()
+		gm.size = Vector3(0.14, 0.26, 2.8)
+		gm.material = gmat
+		_add_multimesh("ScenicTunnelGuides", gm, guide_xforms, false)
+
+
+func _build_tunnel_portal_mesh(
+	arch_r: float, arch_segs: int, left_wing: float = 17.0, right_wing: float = 17.0
+) -> ArrayMesh:
 	# Unified watertight concrete portal headwall with exact arched cutout matching the
 	# tunnel vault shell (eliminating upper-corner spandrel holes and box-wall overlaps).
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
 	var clear_h := TUNNEL_CLEAR_HEIGHT
-	var outer_x := arch_r + 17.0
+	var outer_l := arch_r + left_wing
+	var outer_r := arch_r + right_wing
 	var top_y := clear_h + 6.2
 	var bot_y := -2.2
 	var arch_bot_y := -1.2
@@ -2364,7 +2684,7 @@ func _build_tunnel_portal_mesh(arch_r: float, arch_segs: int) -> ArrayMesh:
 	st.set_smooth_group(-1)
 
 	# Front headwall face (+Z): left/right full-height wings + spandrels & top fascia above arch
-	for side_pair in [[-outer_x, -arch_r], [arch_r, outer_x]]:
+	for side_pair in [[-outer_l, -arch_r], [arch_r, outer_r]]:
 		var xa: float = side_pair[0]
 		var xb: float = side_pair[1]
 		for y_pair in [[bot_y, arch_bot_y], [arch_bot_y, top_y]]:
@@ -2400,7 +2720,7 @@ func _build_tunnel_portal_mesh(arch_r: float, arch_segs: int) -> ArrayMesh:
 
 	# Back headwall face (-Z): slightly expanded cutout so curved/sloped tunnel vaults never clip
 	var back_r := arch_r + back_pad
-	for side_pair in [[-outer_x, -back_r], [back_r, outer_x]]:
+	for side_pair in [[-outer_l, -back_r], [back_r, outer_r]]:
 		var xa: float = side_pair[0]
 		var xb: float = side_pair[1]
 		for y_pair in [[bot_y, arch_bot_y], [arch_bot_y, top_y]]:
@@ -2437,18 +2757,19 @@ func _build_tunnel_portal_mesh(arch_r: float, arch_segs: int) -> ArrayMesh:
 	# Outer perimeter box shell (top, left flank, right flank)
 	_push_inward_wall_quad_uv(
 		st,
-		Vector3(-outer_x, top_y, z_front),
-		Vector3(outer_x, top_y, z_front),
-		Vector3(outer_x, top_y, z_back),
-		Vector3(-outer_x, top_y, z_back),
+		Vector3(-outer_l, top_y, z_front),
+		Vector3(outer_r, top_y, z_front),
+		Vector3(outer_r, top_y, z_back),
+		Vector3(-outer_l, top_y, z_back),
 		Vector3(0.0, 1.0, 0.0),
-		uv_xz.call(-outer_x, z_front),
-		uv_xz.call(outer_x, z_front),
-		uv_xz.call(outer_x, z_back),
-		uv_xz.call(-outer_x, z_back),
+		uv_xz.call(-outer_l, z_front),
+		uv_xz.call(outer_r, z_front),
+		uv_xz.call(outer_r, z_back),
+		uv_xz.call(-outer_l, z_back),
 	)
-	for side_x in [-1.0, 1.0]:
-		var x_edge: float = side_x * outer_x
+	for side_info in [[-1.0, -outer_l], [1.0, outer_r]]:
+		var side_x: float = side_info[0]
+		var x_edge: float = side_info[1]
 		_push_inward_wall_quad_uv(
 			st,
 			Vector3(x_edge, bot_y, z_front),
@@ -2556,8 +2877,11 @@ func _build_tunnel_portal_mesh(arch_r: float, arch_segs: int) -> ArrayMesh:
 	return mesh
 
 
-func _add_tunnel_portal(idx: int, dir_sign: float, t_name: String, portal_mesh: ArrayMesh) -> void:
-	var s: Dictionary = samples[idx]
+func _add_tunnel_portal(
+	idx: int, dir_sign: float, t_name: String, portal_mesh: ArrayMesh, src_samples: Array = []
+) -> void:
+	var use_samples := samples if src_samples.is_empty() else src_samples
+	var s: Dictionary = use_samples[idx]
 	var pos := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET, float(s["z"]))
 	var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized() * (-dir_sign)
 	var portal := Node3D.new()

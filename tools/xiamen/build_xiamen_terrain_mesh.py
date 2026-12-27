@@ -516,6 +516,31 @@ def build_grid_surface(
             d, _ = dist_to_segment_vec(xx[iz0:iz1, ix0:ix1], zz[iz0:iz1, ix0:ix1], ax, az, bx, bz)
             v_cut[iz0:iz1, ix0:ix1] |= d <= hw
         c_cut = v_cut[:-1, :-1] | v_cut[:-1, 1:] | v_cut[1:, :-1] | v_cut[1:, 1:]
+        # Keep continuous ground quads strictly below road deck and in front of mountain portal mouths
+        # so approach terrain never breaks into detached floor-cap squares with blue ocean cracks.
+        if is_fine and portal_guards and np.any(c_cut):
+            cand_kz, cand_kx = np.nonzero(c_cut & c_land)
+            for qz, qx in zip(cand_kz, cand_kx):
+                mx = float(0.5 * (xx[qz, qx] + xx[qz + 1, qx + 1]))
+                mz = float(0.5 * (zz[qz, qx] + zz[qz + 1, qx + 1]))
+                best_d = 999.0
+                best_pg = None
+                for pg in portal_guards:
+                    dd = math.hypot(mx - pg["px"], mz - pg["pz"])
+                    if dd < best_d:
+                        best_d = dd
+                        best_pg = pg
+                if best_pg is None or best_d > 68.0:
+                    continue
+                corners_x = (xx[qz, qx], xx[qz, qx + 1], xx[qz + 1, qx + 1], xx[qz + 1, qx])
+                corners_z = (zz[qz, qx], zz[qz, qx + 1], zz[qz + 1, qx + 1], zz[qz + 1, qx])
+                corners_y = (yy[qz, qx], yy[qz, qx + 1], yy[qz + 1, qx + 1], yy[qz + 1, qx])
+                max_along = max(
+                    float((cx_v - best_pg["px"]) * best_pg["ifx"] + (cz_v - best_pg["pz"]) * best_pg["ifz"])
+                    for cx_v, cz_v in zip(corners_x, corners_z)
+                )
+                if max_along <= 1.0 and float(max(corners_y)) <= best_pg["deck_y"] - 0.15:
+                    c_cut[qz, qx] = False
         keep &= ~c_cut
 
     if not np.any(keep):
@@ -595,83 +620,11 @@ def build_grid_surface(
         cut_kz, cut_kx = np.nonzero(keep)
         nz_q, nx_q = keep.shape
 
-        def add_skirt_edge(p0z: int, p0x: int, p1z: int, p1x: int, n_out: Tuple[float, float]) -> None:
-            nonlocal sv_off
-            ax, ay, az = float(xx[p0z, p0x]), float(yy[p0z, p0x]), float(zz[p0z, p0x])
-            bx, by, bz = float(xx[p1z, p1x]), float(yy[p1z, p1x]), float(zz[p1z, p1x])
-            mx, mz = 0.5 * (ax + bx), 0.5 * (az + bz)
-            # Find nearest mountain portal guard within 68m
-            best_d = 999.0
-            best_pg = None
-            for pg in portal_guards:
-                dd = math.hypot(mx - pg["px"], mz - pg["pz"])
-                if dd < best_d:
-                    best_d = dd
-                    best_pg = pg
-            if best_pg is None or best_d > 68.0:
-                return
-            deck_y = best_pg["deck_y"]
-            # Check both endpoints and the 2D edge's closest lateral offset to the portal centerline
-            # so no skirt triangle edge can ever slice diagonally into the tunnel interior (|lat| < 14.5m).
-            rax, raz = ax - best_pg["px"], az - best_pg["pz"]
-            rbx, rbz = bx - best_pg["px"], bz - best_pg["pz"]
-            along_a = rax * best_pg["ifx"] + raz * best_pg["ifz"]
-            along_b = rbx * best_pg["ifx"] + rbz * best_pg["ifz"]
-            lat_a = -rax * best_pg["ifz"] + raz * best_pg["ifx"]
-            lat_b = -rbx * best_pg["ifz"] + rbz * best_pg["ifx"]
-            bore_r = float(best_pg.get("hw", TRACK_HALF_W)) + 3.5
-            edge_min_lat = 0.0 if (lat_a * lat_b <= 0.0) else min(abs(lat_a), abs(lat_b))
-            edge_touches_bore = edge_min_lat < bore_r
-
-            def drop_y(vy: float, along: float, lat: float) -> float:
-                if edge_touches_bore or abs(lat) < bore_r:
-                    if along < -1.0 and max(along_a, along_b) < -1.0:
-                        return vy
-                    # Behind/atop portal concrete headwall: stop safely inside concrete lintel (11.8m > 7.4m clear)
-                    return min(vy, deck_y + 11.8)
-                # Outside wing walls (entire edge |lat| >= bore_r): drop cleanly below road deck to seal side flanks
-                return min(vy, deck_y - 2.6)
-
-            ay_b = drop_y(ay, along_a, lat_a)
-            by_b = drop_y(by, along_b, lat_b)
-            if ay - ay_b < 0.25 and by - by_b < 0.25:
-                return
-            # Double-sided quad (front + back) with outward horizontal rock-cliff normal
-            ex, ez = bx - ax, bz - az
-            el = math.hypot(ex, ez) or 1.0
-            nx_e, nz_e = n_out[0], n_out[1]
-            skirt_pos.extend([
-                [ax, ay, az], [bx, by, bz], [bx, by_b, bz], [ax, ay_b, az],
-            ])
-            skirt_nrm.extend([
-                [nx_e, 0.28, nz_e], [nx_e, 0.28, nz_e], [nx_e, 0.28, nz_e], [nx_e, 0.28, nz_e],
-            ])
-            # Hill-grass + steep cliff shading (shader blends mossy granite via normal.y)
-            skirt_col.extend([[0, 255, 0, 0]] * 4)
-            skirt_idx.extend([
-                sv_off, sv_off + 1, sv_off + 2, sv_off, sv_off + 2, sv_off + 3,
-                sv_off, sv_off + 2, sv_off + 1, sv_off, sv_off + 3, sv_off + 2,
-            ])
-            sv_off += 4
-
-        for qz, qx in zip(cut_kz, cut_kx):
-            # North neighbor (qz - 1) dropped by c_cut
-            if qz > 0 and c_cut[qz - 1, qx] and not keep[qz - 1, qx]:
-                add_skirt_edge(qz, qx, qz, qx + 1, (0.0, -1.0))
-            # South neighbor (qz + 1) dropped by c_cut
-            if qz + 1 < nz_q and c_cut[qz + 1, qx] and not keep[qz + 1, qx]:
-                add_skirt_edge(qz + 1, qx, qz + 1, qx + 1, (0.0, 1.0))
-            # West neighbor (qx - 1) dropped by c_cut
-            if qx > 0 and c_cut[qz, qx - 1] and not keep[qz, qx - 1]:
-                add_skirt_edge(qz, qx, qz + 1, qx, (-1.0, 0.0))
-            # East neighbor (qx + 1) dropped by c_cut
-            if qx + 1 < nx_q and c_cut[qz, qx + 1] and not keep[qz, qx + 1]:
-                add_skirt_edge(qz, qx + 1, qz + 1, qx + 1, (1.0, 0.0))
-
-        # Horizontal watertight floor/roof seals inside dropped mountain portal cutout quads:
-        # - Behind headwall (along >= 0.0): cap at deck_y + 12.1m (safely inside 13.6m lintel & 4.7m above 7.4m bore!)
-        # - In front of headwall (along < 0.0): cap at deck_y - 1.15m (underneath road deck, hiding ocean slivers!)
+        # Precompute horizontal watertight floor/roof cap elevations for dropped mountain portal quads:
+        # - Behind headwall (all corners along >= -2.5m): cap at deck_y + 12.1m (safely inside 13.6m lintel)
+        # - Straddling/front of headwall (min_along < -2.5m): cap below local road deck so ocean stays sealed
         drop_kz, drop_kx = np.nonzero(c_cut & c_land)
+        cap_y_map = {}
         for qz, qx in zip(drop_kz, drop_kx):
             mx = float(0.5 * (xx[qz, qx] + xx[qz + 1, qx + 1]))
             mz = float(0.5 * (zz[qz, qx] + zz[qz + 1, qx + 1]))
@@ -684,8 +637,6 @@ def build_grid_surface(
                     best_pg = pg
             if best_pg is None or best_d > 68.0:
                 continue
-            # Only place the upper roof cap behind the portal headwall front face (all corners along >= -2.5m)
-            # so zero overhang ever protrudes in front of the green portal sign!
             corners_x = (xx[qz, qx], xx[qz, qx + 1], xx[qz + 1, qx + 1], xx[qz + 1, qx])
             corners_z = (zz[qz, qx], zz[qz, qx + 1], zz[qz + 1, qx + 1], zz[qz + 1, qx])
             min_along = min(
@@ -696,8 +647,6 @@ def build_grid_surface(
             if min_along >= -2.5:
                 cap_y = deck_y + 12.1
             else:
-                # Sample minimum local road deck height across nearby open/bridge segments so
-                # ascending approaches (e.g. Zengshan idx=438) never get a cap lip above the road!
                 local_decks = [
                     min(seg["ay"], seg["by"]) + TRACK_Y_OFFSET
                     for seg in open_samples
@@ -706,6 +655,7 @@ def build_grid_surface(
                 ref_floor = min(local_decks) if local_decks else deck_y
                 min_corner_y = float(min(yy[qz, qx], yy[qz, qx + 1], yy[qz + 1, qx + 1], yy[qz + 1, qx]))
                 cap_y = min(ref_floor - 1.35, min_corner_y)
+            cap_y_map[(int(qz), int(qx))] = (cap_y, best_pg)
             p00 = [float(xx[qz, qx]), cap_y, float(zz[qz, qx])]
             p10 = [float(xx[qz, qx + 1]), cap_y, float(zz[qz, qx + 1])]
             p11 = [float(xx[qz + 1, qx + 1]), cap_y, float(zz[qz + 1, qx + 1])]
@@ -715,6 +665,108 @@ def build_grid_surface(
             skirt_col.extend([[0, 255, 0, 0]] * 4)
             skirt_idx.extend([sv_off, sv_off + 1, sv_off + 2, sv_off, sv_off + 2, sv_off + 3])
             sv_off += 4
+
+        def add_skirt_edge(
+            p0z: int, p0x: int, p1z: int, p1x: int, n_out: Tuple[float, float], drop_cell: Tuple[int, int]
+        ) -> None:
+            nonlocal sv_off
+            ax, ay, az = float(xx[p0z, p0x]), float(yy[p0z, p0x]), float(zz[p0z, p0x])
+            bx, by, bz = float(xx[p1z, p1x]), float(yy[p1z, p1x]), float(zz[p1z, p1x])
+            mx, mz = 0.5 * (ax + bx), 0.5 * (az + bz)
+            best_d = 999.0
+            best_pg = None
+            for pg in portal_guards:
+                dd = math.hypot(mx - pg["px"], mz - pg["pz"])
+                if dd < best_d:
+                    best_d = dd
+                    best_pg = pg
+            if best_pg is None or best_d > 68.0:
+                return
+            deck_y = best_pg["deck_y"]
+            rax, raz = ax - best_pg["px"], az - best_pg["pz"]
+            rbx, rbz = bx - best_pg["px"], bz - best_pg["pz"]
+            along_a = rax * best_pg["ifx"] + raz * best_pg["ifz"]
+            along_b = rbx * best_pg["ifx"] + rbz * best_pg["ifz"]
+            lat_a = -rax * best_pg["ifz"] + raz * best_pg["ifx"]
+            lat_b = -rbx * best_pg["ifz"] + rbz * best_pg["ifx"]
+            bore_r = float(best_pg.get("hw", TRACK_HALF_W)) + 3.5
+            edge_min_lat = 0.0 if (lat_a * lat_b <= 0.0) else min(abs(lat_a), abs(lat_b))
+            edge_touches_bore = edge_min_lat < bore_r
+            cap_entry = cap_y_map.get(drop_cell)
+            cap_floor = cap_entry[0] if (cap_entry is not None and cap_entry[0] < deck_y) else None
+
+            def drop_y(vy: float, along: float, lat: float) -> float:
+                if edge_touches_bore or abs(lat) < bore_r:
+                    if along < -1.0 and max(along_a, along_b) < -1.0:
+                        # Seal vertical step between approach ground and a lower floor cap (stays below road deck!)
+                        if cap_floor is not None and vy <= deck_y + 0.1 and vy > cap_floor + 0.05:
+                            return cap_floor - 0.15
+                        return vy
+                    # Behind/atop portal concrete headwall: stop safely inside concrete lintel (11.8m > 7.4m clear)
+                    return min(vy, deck_y + 11.8)
+                # Outside wing walls (entire edge |lat| >= bore_r): drop cleanly below road deck to seal side flanks
+                target_b = deck_y - 2.6
+                if cap_floor is not None:
+                    target_b = min(target_b, cap_floor - 0.15)
+                return min(vy, target_b)
+
+            ay_b = drop_y(ay, along_a, lat_a)
+            by_b = drop_y(by, along_b, lat_b)
+            if ay - ay_b < 0.08 and by - by_b < 0.08:
+                return
+            nx_e, nz_e = n_out[0], n_out[1]
+            skirt_pos.extend([
+                [ax, ay, az], [bx, by, bz], [bx, by_b, bz], [ax, ay_b, az],
+            ])
+            skirt_nrm.extend([
+                [nx_e, 0.28, nz_e], [nx_e, 0.28, nz_e], [nx_e, 0.28, nz_e], [nx_e, 0.28, nz_e],
+            ])
+            skirt_col.extend([[0, 255, 0, 0]] * 4)
+            skirt_idx.extend([
+                sv_off, sv_off + 1, sv_off + 2, sv_off, sv_off + 2, sv_off + 3,
+                sv_off, sv_off + 2, sv_off + 1, sv_off, sv_off + 3, sv_off + 2,
+            ])
+            sv_off += 4
+
+        for qz, qx in zip(cut_kz, cut_kx):
+            # North neighbor (qz - 1) dropped by c_cut
+            if qz > 0 and c_cut[qz - 1, qx] and not keep[qz - 1, qx]:
+                add_skirt_edge(qz, qx, qz, qx + 1, (0.0, -1.0), (int(qz - 1), int(qx)))
+            # South neighbor (qz + 1) dropped by c_cut
+            if qz + 1 < nz_q and c_cut[qz + 1, qx] and not keep[qz + 1, qx]:
+                add_skirt_edge(qz + 1, qx, qz + 1, qx + 1, (0.0, 1.0), (int(qz + 1), int(qx)))
+            # West neighbor (qx - 1) dropped by c_cut
+            if qx > 0 and c_cut[qz, qx - 1] and not keep[qz, qx - 1]:
+                add_skirt_edge(qz, qx, qz + 1, qx, (-1.0, 0.0), (int(qz), int(qx - 1)))
+            # East neighbor (qx + 1) dropped by c_cut
+            if qx + 1 < nx_q and c_cut[qz, qx + 1] and not keep[qz, qx + 1]:
+                add_skirt_edge(qz, qx + 1, qz + 1, qx + 1, (1.0, 0.0), (int(qz), int(qx + 1)))
+
+        # Seal vertical steps between adjacent lower floor-cap quads (e.g. sloped approach caps)
+        for (qz, qx), (cy_a, pg_a) in cap_y_map.items():
+            if cy_a >= pg_a["deck_y"]:
+                continue
+            for dz_n, dx_n, p0, p1, n_out in (
+                (0, 1, (qz, qx + 1), (qz + 1, qx + 1), (1.0, 0.0)),
+                (1, 0, (qz + 1, qx), (qz + 1, qx + 1), (0.0, 1.0)),
+            ):
+                nb = cap_y_map.get((qz + dz_n, qx + dx_n))
+                if nb is None or nb[0] >= pg_a["deck_y"]:
+                    continue
+                cy_b = nb[0]
+                if abs(cy_a - cy_b) < 0.05:
+                    continue
+                y_hi, y_lo = max(cy_a, cy_b), min(cy_a, cy_b) - 0.1
+                ax, az = float(xx[p0[0], p0[1]]), float(zz[p0[0], p0[1]])
+                bx, bz = float(xx[p1[0], p1[1]]), float(zz[p1[0], p1[1]])
+                skirt_pos.extend([[ax, y_hi, az], [bx, y_hi, bz], [bx, y_lo, bz], [ax, y_lo, az]])
+                skirt_nrm.extend([[n_out[0], 0.28, n_out[1]]] * 4)
+                skirt_col.extend([[0, 255, 0, 0]] * 4)
+                skirt_idx.extend([
+                    sv_off, sv_off + 1, sv_off + 2, sv_off, sv_off + 2, sv_off + 3,
+                    sv_off, sv_off + 2, sv_off + 1, sv_off, sv_off + 3, sv_off + 2,
+                ])
+                sv_off += 4
 
         if skirt_idx:
             positions = np.concatenate([positions, np.asarray(skirt_pos, dtype=np.float32)], axis=0)

@@ -23,6 +23,11 @@ uniform float flake_strength : hint_range(0.0, 0.25) = 0.015;
 uniform float flake_scale = 420.0;
 uniform float rain_wetness : hint_range(0.0, 1.0) = 0.0;
 
+// One mirrored ellipsoid covers both lamps in model space, independent of camera and car yaw.
+uniform vec3 tail_centre;
+uniform vec3 tail_inv_radius;
+uniform float tail_spill = 0.0;
+
 varying vec3 v_local_pos;
 
 float hash31(vec3 p) {
@@ -32,11 +37,22 @@ float hash31(vec3 p) {
 }
 
 // High-contrast virtual reflection probe (softbox strips in studio, crisp sky/horizon outdoors)
-vec3 sample_virtual_reflection(vec3 r_world, float is_studio) {
-	vec3 r = normalize(r_world);
+vec3 sample_virtual_reflection(vec3 r, float is_studio) {
 	float ry = r.y;
 
-	// --- 1. Studio dark hangar with crisp overhead LED softbox strips ---
+	// --- Outdoor coastal track crisp horizon-split reflection ---
+	vec3 out_ground = mix(vec3(0.06, 0.07, 0.08), vec3(0.24, 0.25, 0.27), smoothstep(-0.4, 0.0, ry));
+	vec3 out_sky = mix(vec3(0.78, 0.86, 0.96), vec3(0.24, 0.44, 0.74), smoothstep(0.0, 0.75, ry));
+	vec3 out_env = mix(out_ground, out_sky, smoothstep(-0.02, 0.03, ry));
+	float out_horizon = exp(-abs(ry - 0.03) * 16.0);
+	out_env += vec3(0.85, 0.88, 0.92) * out_horizon * 0.35;
+
+	// Race cars use only the outdoor profile. Skip the studio strips and their exponentials.
+	if (is_studio == 0.0) {
+		return out_env;
+	}
+
+	// --- Studio dark hangar with crisp overhead LED softbox strips ---
 	// Deep moody lower floor bounce vs dark ceiling + vivid overhead light bars
 	vec3 studio_floor = mix(vec3(0.04, 0.055, 0.08), vec3(0.16, 0.21, 0.28), smoothstep(-0.45, -0.02, ry));
 	vec3 studio_upper = mix(vec3(0.11, 0.145, 0.20), vec3(0.03, 0.04, 0.065), smoothstep(0.0, 0.85, ry));
@@ -59,13 +75,6 @@ vec3 sample_virtual_reflection(vec3 r_world, float is_studio) {
 	studio_env += vec3(0.78, 0.94, 1.12) * strip_side_a * 0.72;
 	studio_env += vec3(1.00, 0.92, 0.82) * strip_side_b * 0.55;
 
-	// --- 2. Outdoor coastal track crisp horizon-split reflection ---
-	vec3 out_ground = mix(vec3(0.06, 0.07, 0.08), vec3(0.24, 0.25, 0.27), smoothstep(-0.4, 0.0, ry));
-	vec3 out_sky = mix(vec3(0.78, 0.86, 0.96), vec3(0.24, 0.44, 0.74), smoothstep(0.0, 0.75, ry));
-	vec3 out_env = mix(out_ground, out_sky, smoothstep(-0.02, 0.03, ry));
-	float out_horizon = exp(-abs(ry - 0.03) * 16.0);
-	out_env += vec3(0.85, 0.88, 0.92) * out_horizon * 0.35;
-
 	return mix(out_env, studio_env, is_studio);
 }
 
@@ -82,7 +91,9 @@ void fragment() {
 	float sat = max(base_col.r, max(base_col.g, base_col.b)) - min(base_col.r, min(base_col.g, base_col.b));
 	float paint_mask = 1.0 - smoothstep(0.35, 0.72, sat);
 
-	float ndotv = clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0);
+	vec3 n = normalize(NORMAL);
+	vec3 v = normalize(VIEW);
+	float ndotv = clamp(dot(n, v), 0.0, 1.0);
 	float fresnel = pow(1.0 - ndotv, 4.2);
 
 	// 1. Metallic Flop: rich bright core at facing angle, deep liquid-steel dropoff at oblique angles
@@ -92,18 +103,20 @@ void fragment() {
 
 	// 2. Ultra-fine metallic flake micro-glint (distance/derivative anti-aliased to prevent shimmering)
 	vec3 flake_coord = v_local_pos * flake_scale;
-	vec3 flake_cell = floor(flake_coord);
-	float flake = hash31(flake_cell);
 	float flake_aa = 1.0 - smoothstep(0.35, 1.35, length(fwidth(flake_coord)));
-	float flake_spark = smoothstep(0.84, 0.995, flake) * pow(ndotv, 2.2) * smoothstep(0.08, 0.35, luma) * flake_aa;
-	shaded_albedo += mix(base_col, vec3(0.88, 0.93, 1.0), 0.28) * flake_spark * flake_strength * paint_mask;
+	// At driving distances the AA mask removes the flakes entirely.
+	if (flake_aa > 0.0 && flake_strength > 0.0) {
+		float flake = hash31(floor(flake_coord));
+		float flake_spark = smoothstep(0.84, 0.995, flake) * pow(ndotv, 2.2) * smoothstep(0.08, 0.35, luma) * flake_aa;
+		shaded_albedo += mix(base_col, vec3(0.88, 0.93, 1.0), 0.28) * flake_spark * flake_strength * paint_mask;
+	}
 
 	// 3. Adaptive metallic & roughness: bright matte/vinyl decals look slightly less metallic than raw paint
 	float dyn_metallic = metallic_base * mix(0.38, 1.0, paint_mask) * mix(0.88, 1.0, smoothstep(0.05, 0.25, luma));
 	float dyn_roughness = mix(roughness_base + 0.07, roughness_base, paint_mask);
 
 	// 4. Virtual studio/sky clearcoat reflection stripe (gives wet-glass sheen without ray tracing)
-	vec3 r_view = reflect(-normalize(VIEW), normalize(NORMAL));
+	vec3 r_view = reflect(-v, n);
 	vec3 r_world = normalize((INV_VIEW_MATRIX * vec4(r_view, 0.0)).xyz);
 	vec3 virt_refl = sample_virtual_reflection(r_world, studio_mode);
 	float outdoor_wet = rain_wetness * (1.0 - studio_mode);
@@ -128,4 +141,10 @@ void fragment() {
 	CLEARCOAT = clearcoat_amount;
 	CLEARCOAT_ROUGHNESS = mix(clearcoat_rough, 0.018, outdoor_wet);
 	EMISSION = clearcoat_glint;
+	if (tail_spill > 0.0) {
+		vec3 delta = (vec3(v_local_pos.xy, abs(v_local_pos.z)) - tail_centre) * tail_inv_radius;
+		float falloff = max(1.0 - dot(delta, delta), 0.0);
+		vec3 red = OUTPUT_IS_SRGB ? vec3(1.0, 0.065, 0.025) : vec3(1.0, 0.012, 0.004);
+		EMISSION += red * (tail_spill * falloff * falloff * falloff * (0.55 + 0.45 * ao_guard));
+	}
 }

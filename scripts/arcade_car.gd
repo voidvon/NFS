@@ -282,6 +282,7 @@ const JET_OUTLETS := {
 	"997S": Vector3(0.44, 0.215, 2.17),
 }
 var _nitro_flames: Array[MeshInstance3D] = []
+static var _jet_noise: ImageTexture
 var _jet_material: ShaderMaterial
 var _jet_phase := 0.0
 var boost_power := 0.0
@@ -909,9 +910,20 @@ func _add_lights_and_fx(bsize: Vector3) -> void:
 	_light_controller.setup(_car_visual, car_id)
 	_sync_car_lights(_lights_factor, false, false, true)
 
+	# One tileable density map for every exhaust, including opponents.
+	if _jet_noise == null:
+		var flow := FastNoiseLite.new()
+		flow.seed = 2012
+		flow.frequency = 0.0625
+		flow.fractal_octaves = 4
+		var density := flow.get_seamless_image(128, 128)
+		density.generate_mipmaps()
+		_jet_noise = ImageTexture.create_from_image(density)
 	_jet_material = ShaderMaterial.new()
 	_jet_material.shader = preload("res://shaders/nitro_jet.gdshader")
+	_jet_material.set_shader_parameter("flow_tex", _jet_noise)
 	var jet := QuadMesh.new()
+	jet.subdivide_depth = 1  # Middle row anchors the glow at the exhaust lip.
 	jet.material = _jet_material
 	var nozzle: Vector3 = JET_OUTLETS.get(car_id, Vector3(bsize.x * 0.17, 0.32, rear_z))
 	for sx in [-1.0, 1.0]:
@@ -2386,67 +2398,59 @@ func _update_visuals(delta: float, steer: float, braking: bool, slip_deg: float)
 		flame.visible = show_nitro or show_backfire
 	if show_nitro:
 		_jet_phase = fmod(_jet_phase + delta * 42.0, TAU * 100.0)
-		var jet_length := 0.72 + 0.42 * speed_norm + 0.46 * boost_kick + 0.055 * sin(_jet_phase)
-		_jet_material.set_shader_parameter("heat_mix", 0.0)
+		# Short, wider ignition pulse followed by a steadier stream at speed.
+		var jet_length := 0.86 + 0.50 * speed_norm + 0.32 * boost_kick
+		_jet_material.set_shader_parameter("kick", boost_kick)
+		_jet_material.set_shader_parameter("is_backfire", false)
 		_jet_material.set_shader_parameter("power", boost_power)
 		_jet_material.set_shader_parameter("phase", _jet_phase)
 		_jet_material.set_shader_parameter("jet_length", maxf(0.12, jet_length * boost_power))
 	elif show_backfire:
 		_jet_phase = fmod(_jet_phase + delta * 68.0, TAU * 100.0)
 		var pop_len := lerpf(0.24, 0.56, backfire_flash) + 0.04 * sin(_jet_phase)
-		_jet_material.set_shader_parameter("heat_mix", 1.0)
+		_jet_material.set_shader_parameter("is_backfire", true)
 		_jet_material.set_shader_parameter("power", clampf(backfire_flash * 1.15, 0.0, 1.0))
 		_jet_material.set_shader_parameter("phase", _jet_phase)
 		_jet_material.set_shader_parameter("jet_length", pop_len)
 
-func _process(delta: float) -> void:
-	if _smoke_trail != null and (_smoke_trail.visible or _grid_pre_spin > 0.04 or launch_wheelspin > 0.06):
+func _update_launch_smoke(delta: float) -> void:
+	if not _launch_smoke_allowed or _smoke_trail == null:
+		return
+	# Keep the last puffs moving after throttle release and across GO.
+	if _smoke_trail.visible:
 		_smoke_trail.advance_time(delta)
-		var smoke_strength := 0.0
-		var smoke_eject := 2.0
-		var smoke_heat := 0.0
-		var wisp_bias := 0.35
-		if _launch_smoke_allowed and is_on_floor():
-			if on_start_grid and controls_locked and _grid_pre_spin > 0.08:
-				smoke_strength = _grid_pre_spin * 0.40
-				smoke_eject = 1.2 + _grid_pre_spin * 1.1
-				smoke_heat = 0.24 * _grid_pre_spin
-				wisp_bias = 0.72
-			elif (not on_start_grid) and launch_wheelspin > 0.08:
-				smoke_strength = clampf(launch_wheelspin * 0.92, 0.0, 0.92)
-				smoke_eject = 1.4 + launch_wheelspin * 2.2
-				smoke_heat = launch_wheelspin
-				wisp_bias = 0.34
-			# Wet roads keep subtle misty tire vapor while letting rain spray lead at speed.
-			if _rain_wetness > 0.05:
-				smoke_strength *= lerpf(1.0, 0.68, _rain_wetness)
-		if smoke_strength > 0.03:
-			var allow_emit := true
-			if not is_player:
-				var cam_s := get_viewport().get_camera_3d()
-				if cam_s != null and global_position.distance_squared_to(cam_s.global_position) > 4200.0:
-					allow_emit = false
-			if allow_emit:
-				var xf_s := get_global_transform_interpolated()
-				var left_sw := xf_s * (_rear_spray_local_l + Vector3(0.0, 0.01, 0.04))
-				var right_sw := xf_s * (_rear_spray_local_r + Vector3(0.0, 0.01, 0.04))
-				var car_r_s := xf_s.basis.x.normalized()
-				var road_u_s := get_floor_normal() if is_on_floor() else Vector3.UP
-				var car_f_s := get_forward_dir()
-				var tail_s := 0.30 * _lights_factor + (0.72 if _brake_active_state else 0.0)
-				_smoke_trail.emit_launch_smoke(
-					delta,
-					left_sw,
-					right_sw,
-					car_r_s,
-					road_u_s,
-					car_f_s,
-					smoke_strength,
-					smoke_eject,
-					clampf(tail_s, 0.0, 1.0),
-					smoke_heat,
-					wisp_bias
-				)
+	var exhaust := on_start_grid and controls_locked
+	var strength := launch_wheelspin
+	if exhaust:
+		# Ignore idle revs. Respond to the engine even before the tires start to spin.
+		strength = smoothstep(0.70, 0.90, current_throttle) * smoothstep(0.55, 0.82, rpm_ratio)
+	if strength <= 0.08 or not is_on_floor():
+		return
+	if not is_player:
+		var cam := get_viewport().get_camera_3d()
+		if cam != null and global_position.distance_squared_to(cam.global_position) > 4200.0:
+			return
+
+	var xf := get_global_transform_interpolated()
+	var left: Vector3
+	var right: Vector3
+	if exhaust:
+		# Use the same model-specific outlets and body motion as the backfire jets.
+		var body := xf * _visual_pivot.transform
+		left = body * _nitro_flames[0].position
+		right = body * _nitro_flames[1].position
+	else:
+		left = xf * (_rear_spray_local_l + Vector3(0.0, 0.01, 0.04))
+		right = xf * (_rear_spray_local_r + Vector3(0.0, 0.01, 0.04))
+	var tail := 0.30 * _lights_factor + (0.72 if _brake_active_state else 0.0)
+	_smoke_trail.emit_launch_smoke(
+		delta, left, right, xf.basis.z, get_floor_normal(), strength,
+		clampf(tail, 0.0, 1.0), _rain_wetness, exhaust
+	)
+
+
+func _process(delta: float) -> void:
+	_update_launch_smoke(delta)
 
 	if _spray_trail == null:
 		return

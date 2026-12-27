@@ -9,9 +9,9 @@ extends Node3D
 
 const RAIN_STREAKS_SHADER_PATH: String = "res://shaders/rain_streaks_3d.gdshader"
 
-const BOX_SIZE := Vector3(20.0, 10.5, 22.0)
-const FORWARD_OFFSET := 8.5
-const HEIGHT_OFFSET := 1.9
+const BOX_SIZE := Vector3(18.0, 9.0, 18.0)
+const FORWARD_OFFSET := 7.0
+const HEIGHT_OFFSET := 0.6
 
 var _camera: Camera3D = null
 var _target_car: ArcadeCar = null
@@ -99,7 +99,6 @@ func _ensure_nodes() -> void:
 		_rain_mat.shader = load(RAIN_STREAKS_SHADER_PATH) as Shader
 		_rain_mat.set_shader_parameter("rain_intensity", 0.0)
 		_rain_mat.set_shader_parameter("box_size", BOX_SIZE)
-		_rain_mat.set_shader_parameter("wind_world", Vector3(1.1, -15.8, 0.6))
 
 		_multi_mesh = MultiMesh.new()
 		_multi_mesh.transform_format = MultiMesh.TRANSFORM_3D
@@ -134,14 +133,16 @@ func _build_streak_quad() -> ArrayMesh:
 	st.add_vertex(br)
 	st.set_uv(Vector2(1.0, 1.0))
 	st.add_vertex(tr)
-
-	st.set_uv(Vector2(0.0, 0.0))
-	st.add_vertex(bl)
-	st.set_uv(Vector2(1.0, 1.0))
-	st.add_vertex(tr)
 	st.set_uv(Vector2(0.0, 1.0))
 	st.add_vertex(tl)
 
+	# Share both diagonal vertices across the two triangles of every drop.
+	st.add_index(0)
+	st.add_index(1)
+	st.add_index(2)
+	st.add_index(0)
+	st.add_index(2)
+	st.add_index(3)
 	return st.commit()
 
 
@@ -180,8 +181,7 @@ func _process(delta: float) -> void:
 	else:
 		cam_fwd = Vector3.FORWARD
 
-	# Center 3D rain box slightly ahead of camera so ~20% of drops pass between camera & car
-	# and ~80% fall around/ahead of the player car with genuine 3D occlusion.
+	# Keep the densest part of the volume near the car, extending down to the road.
 	var box_center := cam_pos + cam_fwd * FORWARD_OFFSET + Vector3(0.0, HEIGHT_OFFSET, 0.0)
 	global_position = box_center
 	global_rotation = Vector3.ZERO

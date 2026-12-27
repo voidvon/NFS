@@ -564,10 +564,14 @@ func _tex_has_alpha(tex: Texture2D) -> bool:
 func _cache_tunnels() -> void:
 	_portal_cache.clear()
 	_tunnel_segs.clear()
-	if _track == null or _track.samples.is_empty():
+	if _track == null:
 		return
-	var samples := _track.samples
-	for t_var in _track.tunnels:
+	var src := _track.get_background_tunnel_source()
+	var samples: Array = src.get("samples", [])
+	var tunnel_list: Array = src.get("tunnels", [])
+	if samples.is_empty() or tunnel_list.is_empty():
+		return
+	for t_var in tunnel_list:
 		var t: Dictionary = t_var
 		var t_name := str(t.get("name", "隧道"))
 		var t_kind := str(t.get("tunnel_kind", "mountain"))
@@ -675,14 +679,15 @@ func _build_exclusion_mask() -> void:
 				for i in range(1, line.size()):
 					var shw := maxf(hws[i - 1], hws[i]) if hws.size() == line.size() else _track.stage_clear_hw
 					_rasterize_segment(line[i - 1], line[i], shw + 3.0, BIT_TRACK)
+		var tunnel_hw := maxf(hw, 11.0)
 		for pt in _portal_cache:
 			var p3: Vector3 = pt["pos"]
 			var fwd: Vector3 = pt["fwd"]
 			var p0 := Vector2(p3.x - fwd.x * 16.0, p3.z - fwd.z * 16.0)
 			var p1 := Vector2(p3.x + fwd.x * 48.0, p3.z + fwd.z * 48.0)
-			_rasterize_segment(p0, p1, hw + 26.0, BIT_TUNNEL_ZONE)
+			_rasterize_segment(p0, p1, tunnel_hw + 26.0, BIT_TUNNEL_ZONE)
 		for seg in _tunnel_segs:
-			var pad_t := (hw + 27.0) if bool(seg["underpass"]) else (hw + 12.0)
+			var pad_t := (tunnel_hw + 27.0) if bool(seg["underpass"]) else (tunnel_hw + 12.0)
 			_rasterize_segment(seg["a"], seg["b"], pad_t, BIT_TUNNEL_ZONE)
 
 	# 5. All 160 chunk roads + buildings (lightweight one-shot scan, ~1.8 MB JSON)
@@ -806,7 +811,7 @@ func is_dry_ocean(x: float, z: float) -> bool:
 
 
 func is_safe_from_tunnels(x: float, z: float, terrain_y: float, prop_radius: float, root_sink: float) -> bool:
-	var hw := _track.road_half_width if _track != null else 11.0
+	var hw := maxf(_track.road_half_width, 11.0) if _track != null else 11.0
 	# 1. Strict portal apron & sightline cone exclusion
 	for pt in _portal_cache:
 		var p: Vector3 = pt["pos"]

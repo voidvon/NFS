@@ -489,7 +489,8 @@ func _build_environment() -> void:
 	_hero_spot.spot_attenuation = 1.25
 	_hero_spot.shadow_enabled = true
 	_hero_spot.shadow_blur = 2.0
-	_hero_spot.shadow_bias = 0.03
+	# WebGL needs more bias to avoid self-shadow bands on curved glass and paint.
+	_hero_spot.shadow_bias = 0.20 if OS.has_feature("web") else 0.03
 	add_child(_hero_spot)
 
 	# Soft overhead cool fill in front of the service bay (raised high so no harsh floor hotspot)

@@ -29,8 +29,11 @@ const DEFAULT_PROFILE: Dictionary = {
 	"headlight_lum_min": 0.44,
 }
 
+# Local GLB coordinates: -X rear, Y up, ±Z sides. Mirror the main lamps only.
 const CAR_LIGHT_PROFILES: Dictionary = {
 	"FERRARI_488_CHALLENGE_EVO": {
+		"tail_centre": Vector3(-1.98, 0.827, 0.82),
+		"tail_radius": Vector3(0.30, 0.25, 0.25),
 		"has_front_drl": true,
 		"has_rear_drl": true,
 		"front_drl_energy": 1.85,
@@ -45,6 +48,8 @@ const CAR_LIGHT_PROFILES: Dictionary = {
 		"synth_ferrari_reverse": true,
 	},
 	"AMG_GT_BLACK_SERIES": {
+		"tail_centre": Vector3(-2.10, 0.73, 0.59),
+		"tail_radius": Vector3(0.45, 0.21, 0.42),
 		"has_front_drl": true,
 		"has_rear_drl": true,
 		"front_drl_energy": 1.95,
@@ -58,6 +63,7 @@ const CAR_LIGHT_PROFILES: Dictionary = {
 		"mask_amg_front_only": true,
 	},
 	"911GT2": {
+		"tail_centre": Vector3(-2.06, 0.54, 0.61),
 		"has_front_drl": false,
 		"has_rear_drl": false,
 		"front_drl_energy": 0.0,
@@ -73,6 +79,7 @@ const CAR_LIGHT_PROFILES: Dictionary = {
 		"chmsl_rect": Rect2(0.00, 0.00, 0.35, 0.14),
 	},
 	"911TURBO": {
+		"tail_centre": Vector3(-2.06, 0.54, 0.61),
 		"has_front_drl": false,
 		"has_rear_drl": false,
 		"front_drl_energy": 0.0,
@@ -88,6 +95,7 @@ const CAR_LIGHT_PROFILES: Dictionary = {
 		"chmsl_rect": Rect2(0.00, 0.00, 0.35, 0.14),
 	},
 	"997S": {
+		"tail_centre": Vector3(-2.00, 0.50, 0.61),
 		"has_front_drl": false,
 		"has_rear_drl": false,
 		"front_drl_energy": 0.0,
@@ -103,6 +111,7 @@ const CAR_LIGHT_PROFILES: Dictionary = {
 		"chmsl_rect": Rect2(0.00, 0.75, 1.00, 0.25),
 	},
 	"BMWM3GTRE46": {
+		"tail_centre": Vector3(-1.96, 0.64, 0.56),
 		"has_front_drl": false,
 		"has_rear_drl": false,
 		"front_drl_energy": 0.0,
@@ -118,6 +127,7 @@ const CAR_LIGHT_PROFILES: Dictionary = {
 		"chmsl_rect": Rect2(0.00, 0.00, 0.60, 0.24),
 	},
 	"BMWM3GTR": {
+		"tail_centre": Vector3(-1.96, 0.64, 0.56),
 		"has_front_drl": false,
 		"has_rear_drl": false,
 		"front_drl_energy": 0.0,
@@ -140,6 +150,7 @@ static var _ferrari_reverse_tex: ImageTexture = null
 var _car_id: String = ""
 var _profile: Dictionary = DEFAULT_PROFILE
 var _entries: Array[Dictionary] = []
+var _tail_paint: Array[ShaderMaterial] = []
 var _initialized: bool = false
 var _last_lf: float = -1.0
 var _last_braking: bool = false
@@ -171,6 +182,7 @@ func setup(root: Node, car_id: String) -> void:
 	_car_id = car_id
 	_profile = get_profile(car_id)
 	_entries.clear()
+	_tail_paint.clear()
 	_initialized = false
 	_last_lf = -1.0
 	_last_braking = false
@@ -206,6 +218,15 @@ func update(lights_factor: float, braking: bool, reversing: bool, force: bool = 
 	var reverse_e := float(_profile.get("reverse_energy", 3.0))
 	var head_col := _profile.get("headlight_color", Color(0.95, 0.97, 1.0, 1.0)) as Color
 	var brake_e := lerpf(brake_day_e, brake_night_e, lf)
+	var tail_on := rear_drl or lf > (0.05 if reversing else 0.02)
+	var tail_e := lerpf(tail_drl_e if rear_drl else 0.0, tail_night_e, lf)
+	var spill := tail_e * lerpf(0.035, 0.085, lf)
+	if braking:
+		spill = brake_e * 0.08
+	elif not tail_on:
+		spill = 0.0
+	for paint in _tail_paint:
+		paint.set_shader_parameter(&"tail_spill", spill)
 
 	for entry in _entries:
 		var kind: String = str(entry["kind"])
@@ -234,8 +255,6 @@ func update(lights_factor: float, braking: bool, reversing: bool, force: bool = 
 					mat.emission = Color(1.0, 0.26, 0.14, 1.0)
 					mat.emission_energy_multiplier = brake_e * 0.92
 				else:
-					var base_e := tail_drl_e if rear_drl else 0.0
-					var tail_e := lerpf(base_e, tail_night_e, lf)
 					var alpha := lerpf(0.88 if rear_drl else 0.0, 0.98, lf)
 					mat.albedo_color = Color(
 						lerpf(0.86, 0.96, lf),
@@ -280,16 +299,15 @@ func update(lights_factor: float, braking: bool, reversing: bool, force: bool = 
 				mat.emission_texture = masks.get("brake")
 				mat.emission_energy_multiplier = brake_e
 			elif reversing:
-				if rear_drl or lf > 0.05:
+				if tail_on:
 					mat.emission_texture = masks.get("tail_rev", masks.get("rev"))
 					mat.emission_energy_multiplier = lerpf(reverse_e, maxf(reverse_e, tail_night_e * 1.45), lf)
 				else:
 					mat.emission_texture = masks.get("rev")
 					mat.emission_energy_multiplier = reverse_e
-			elif rear_drl or lf > 0.02:
-				var base_te := tail_drl_e if rear_drl else 0.0
+			elif tail_on:
 				mat.emission_texture = masks.get("tail")
-				mat.emission_energy_multiplier = lerpf(base_te, tail_night_e, lf)
+				mat.emission_energy_multiplier = tail_e
 			else:
 				mat.emission_texture = masks.get("tail")
 				mat.emission_energy_multiplier = 0.0
@@ -310,6 +328,8 @@ func _collect(root: Node) -> void:
 	var synth_ferrari_rev := bool(_profile.get("synth_ferrari_reverse", false))
 	var mask_amg_front := bool(_profile.get("mask_amg_front_only", false))
 	var head_lum_min := float(_profile.get("headlight_lum_min", 0.44))
+	var centre: Vector3 = _profile.get("tail_centre", Vector3.ZERO)
+	var radius: Vector3 = _profile.get("tail_radius", Vector3(0.48, 0.25, 0.42))
 
 	var stack: Array[Node] = [root]
 	while not stack.is_empty():
@@ -360,6 +380,17 @@ func _collect(root: Node) -> void:
 				else:
 					for s in range(mi.mesh.get_surface_count()):
 						var src := mi.get_active_material(s)
+						if src is ShaderMaterial and centre != Vector3.ZERO:
+							var paint := src as ShaderMaterial
+							if (
+								paint.shader != null
+								and paint.shader.resource_path == CarPaintEnhancer.CAR_PAINT_SHADER_PATH
+								and mi.get_aabb().position.x < centre.x + radius.x
+							):
+								paint.set_shader_parameter(&"tail_centre", centre)
+								paint.set_shader_parameter(&"tail_inv_radius", radius.inverse())
+								_tail_paint.append(paint)
+							continue
 						if not (src is BaseMaterial3D):
 							continue
 						var mlow := (src as BaseMaterial3D).resource_name.to_lower()
