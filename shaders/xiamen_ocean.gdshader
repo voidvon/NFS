@@ -9,6 +9,9 @@ uniform float wave_scale = 0.018;
 uniform float wave_speed = 0.45;
 uniform float island_radius = 3400.0;
 
+// The existing tileable canopy's red channel is broadband height noise.
+// Cross it at two angles to break up reflections without a new normal map.
+uniform sampler2D ripple_noise : filter_linear_mipmap, repeat_enable;
 uniform bool use_ocean_mask = false;
 uniform sampler2D ocean_mask : filter_linear, repeat_disable;
 uniform bool use_coast_lut = false;
@@ -88,8 +91,8 @@ void fragment() {
 
 	// Smooth distance + gentle grazing-angle anti-aliasing
 	float fade_swell = (1.0 - smoothstep(1400.0, 5200.0, cam_dist)) * smoothstep(0.015, 0.14, view_elev);
-	float fade_med = (1.0 - smoothstep(320.0, 1650.0, cam_dist)) * smoothstep(0.02, 0.16, view_elev);
-	float fade_fine = (1.0 - smoothstep(70.0, 520.0, cam_dist)) * smoothstep(0.03, 0.22, view_elev);
+	float fade_med = (1.0 - smoothstep(320.0, 1650.0, cam_dist)) * smoothstep(0.006, 0.09, view_elev);
+	float fade_fine = (1.0 - smoothstep(70.0, 520.0, cam_dist)) * smoothstep(0.012, 0.125, view_elev);
 	float dist_far = smoothstep(850.0, 5400.0, cam_dist);
 
 	vec2 p = world_pos.xz * wave_scale;
@@ -105,26 +108,15 @@ void fragment() {
 		grad += (s1.yz * 0.026 + g2 * 0.022) * fade_swell;
 		h = mix(0.5, s1.x * 0.55 + s2.x * 0.45, fade_swell);
 	}
-	// Layer 2: Medium choppy cross-wind wavelets
-	if (fade_med > 0.002) {
-		vec3 m1 = vnoise_d(ROT_M23 * (p * 2.15) + vec2(t * 0.52, t * 0.34));
-		vec2 gm1 = transpose(ROT_M23) * m1.yz;
-		if (mobile_low_cost) {
-			grad += gm1 * (0.052 * fade_med);
-			h += (m1.x - 0.5) * 0.28 * fade_med;
-		} else {
-			vec3 m2 = vnoise_d(ROT_37 * (p * 3.45) + vec2(-t * 0.46, -t * 0.62));
-			vec2 gm2 = transpose(ROT_37) * m2.yz;
-			grad += (gm1 * 0.036 + gm2 * 0.030) * fade_med;
-			h += ((m1.x + m2.x) * 0.5 - 0.5) * 0.32 * fade_med;
-		}
-	}
-	// Layer 3: Fine nearshore capillary ripples (desktop)
-	if (!mobile_low_cost && fade_fine > 0.002) {
-		vec3 f1 = vnoise_d(ROT_37 * (p * 7.8) + vec2(t * 1.10, -t * 0.82));
-		vec2 gf1 = transpose(ROT_37) * f1.yz;
-		grad += gf1 * (0.040 * fade_fine);
-	}
+	// Stretch ripples along the wind and use mip filtering for grazing views.
+	// Fade out before the horizon so distant glitter never crawls.
+	vec2 wind = ROT_M23 * p;
+	vec2 ripples_uv = wind * vec2(0.71, 1.85) + vec2(t * 0.016, t * 0.047);
+	vec2 cross_uv = ROT_37 * wind * vec2(1.25, 0.62) - vec2(t * 0.041, t * 0.012);
+	float chop = texture(ripple_noise, ripples_uv, -0.65).r - 0.348;
+	float cross_chop = texture(ripple_noise, cross_uv, -0.45).r - 0.348;
+	grad += vec2(chop + 0.4 * cross_chop, cross_chop - 0.6 * chop) * (0.38 * fade_med + 0.21 * fade_fine);
+	h += (chop - cross_chop) * (0.93 * fade_med);
 
 	vec3 wn = normalize(vec3(-grad.x, 1.0, -grad.y));
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
@@ -179,14 +171,14 @@ void fragment() {
 			);
 		}
 
-		float n_shelf = vnoise(world_pos.xz * 0.025 + vec2(t * 0.08, -t * 0.06));
+		float n_shelf = h;
 		float shelf = clamp(r1 * 0.32 + r2 * 0.58 + r3 * 0.78, 0.0, 1.0);
 		shallow_mask = smoothstep(0.04, 0.76, shelf + (n_shelf - 0.5) * 0.08);
 
 		float foam_dist_fade = 1.0 - smoothstep(550.0, 1900.0, cam_dist);
 		if (foam_dist_fade > 0.005 && (r1 > 0.05 || r2 > 0.15)) {
 			float n_lace = vnoise(world_pos.xz * 0.085 + vec2(t * 0.22, -t * 0.16));
-			float n_lace2 = mobile_low_cost ? n_lace : vnoise(ROT_37 * world_pos.xz * 0.21 + vec2(-t * 0.30, t * 0.25));
+			float n_lace2 = 0.50 + (chop - cross_chop) * 1.35;
 			float lacy = smoothstep(0.32, 0.78, n_lace * 0.6 + n_lace2 * 0.4);
 			float tight_shore = smoothstep(0.26, 0.85, r1);
 			float surf_line = smoothstep(0.55, 0.88, r1 * 0.75 + r2 * 0.55)
@@ -202,6 +194,7 @@ void fragment() {
 	float mid_blend = 1.0 - smoothstep(island_radius * 0.70, island_radius * 2.20, length(world_pos.xz));
 	vec3 water_col = mix(deep_color, mid_color, clamp(mid_blend * 0.75 + shallow_mask * 0.48, 0.0, 1.0));
 	water_col = mix(water_col, shallow_color, shallow_mask * 0.84);
+	water_col *= 1.0 + (h - 0.5) * 0.32;
 
 	// Subtle jade subsurface lift on sunlit swell crests near the island
 	vec3 sun_n = normalize(sun_dir);
@@ -219,7 +212,7 @@ void fragment() {
 
 	// Crisp sun / moonlight sparkle
 	vec3 refl_w = reflect(-view_dir, wn);
-	float sun_spec = pow(max(dot(refl_w, sun_n), 0.0), 190.0);
+	float sun_spec = pow(max(dot(refl_w, sun_n), 0.0), 270.0);
 	float glint_fade = (1.0 - smoothstep(650.0, 3200.0, cam_dist)) * (1.0 - shore_foam_band * 0.75);
 	water_col += sun_tint * sun_spec * glint_strength * glint_fade;
 
@@ -230,7 +223,7 @@ void fragment() {
 	float sky_dissolve = clamp(max(edge_fade, horiz_mist * 0.72), 0.0, 1.0);
 	vec3 sky_lower = mix(sky_lower_horizon, sky_lower_deep, clamp(view_elev * 4.5, 0.0, 1.0));
 
-	float rough = mix(0.20, 0.12, fresnel * (1.0 - dist_far));
+	float rough = mix(0.27, 0.39, fresnel) + (0.5 - h) * (0.11 * fade_med);
 	rough = mix(rough, 0.48, dist_far);
 	rough = mix(rough, 0.80, shore_foam_band * 0.75);
 	rough = mix(rough, 1.0, sky_dissolve);

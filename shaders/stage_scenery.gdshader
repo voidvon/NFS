@@ -4,6 +4,7 @@ uniform sampler2D granite : source_color, repeat_enable, filter_linear_mipmap;
 uniform sampler2D stone : source_color, repeat_enable, filter_linear_mipmap;
 uniform sampler2D concrete : source_color, repeat_enable, filter_linear_mipmap;
 uniform sampler2D shopfront : source_color, repeat_enable, filter_linear_mipmap;
+uniform sampler2D lettering : repeat_disable, filter_linear_mipmap;
 uniform float night : hint_range(0.0, 1.0);
 
 varying vec3 world_pos;
@@ -61,6 +62,20 @@ void fragment() {
 		float grain = texture(concrete, world_pos.xz * 0.63).g;
 		float paint = step(0.4, COLOR.r) * step(0.5, fract(UV.x * 0.8 + UV.y * 0.38));
 		tint *= (0.34 + grain) * (1.0 - 0.75 * paint) * mix(0.61, 1.0, smoothstep(0.0, 0.022, joint));
+	} else if (finish >= 31.5) {
+		// Two-sided plates share one mesh and one monochrome text atlas.
+		float index = round(finish) - 32.0;
+		vec2 tile = vec2(mod(index, 4.0), floor(index * 0.25));
+		vec2 p = vec2(FRONT_FACING ? 1.0 - UV.x : UV.x, 1.0 - UV.y);
+		float text = texture(lettering, (tile + p) * vec2(0.25, 0.20)).r;
+		vec2 edge = abs(p - 0.5) * vec2(2.65, 1.0);
+		float border = abs(min(1.27 - edge.x, 0.45 - edge.y));
+		float aa = max(fwidth(p.y), 0.003);
+		float frame = 1.0 - smoothstep(0.009, 0.016 + aa * 0.5, border);
+		float ink = max(text, frame * min(1.0, 0.025 / aa)) * (1.0 - smoothstep(0.07, 0.24, aa));
+		tint = mix(tint, vec3(0.96, 0.96, 0.87), ink);
+		glow = mix(glow, index < 14.5 ? 0.78 : 1.65, ink);
+		ROUGHNESS = 0.53;
 	} else if (finish > 9.5) {
 		int km = int(round(finish)) - 10;
 		vec2 p = UV - vec2(0.52, 0.51);
@@ -82,11 +97,10 @@ void fragment() {
 			tint = vec3(0.018);
 		}
 	} else if (finish > 6.5) {
-		vec2 p = UV - vec2(1.04, 0.47);
-		if (abs(length(p) - 0.31) < 0.035 || abs(p.y + 0.13 * cos(p.x * 18.0)) < 0.05) {
-			tint = vec3(1.0, 0.86, 0.6);
-			glow = 2.2;
-		}
+		float band = abs(abs(UV.y - 0.51) - 0.16);
+		float tape = 1.0 - smoothstep(0.055, 0.065 + fwidth(UV.y), band);
+		tint = mix(tint, vec3(0.90, 0.87, 0.75), tape) * smoothstep(0.0, 0.16, UV.y);
+		glow = 0.16 + tape * 0.83;
 	} else if (finish > 5.5) {
 		float fold = fract(UV.x * 1.6);
 		tint = mix(tint * 0.67, vec3(0.56, 0.50, 0.39), step(0.72, fold));

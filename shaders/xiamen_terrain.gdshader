@@ -77,15 +77,6 @@ float fbm2(vec2 p) {
 	return v;
 }
 
-float fbm3(vec2 p) {
-	float v = vnoise(p) * 0.52;
-	p = ROT_37 * p * 2.03 + vec2(13.7, 7.1);
-	v += vnoise(p) * 0.31;
-	p = ROT_M23 * p * 2.11 + vec2(3.9, 21.4);
-	v += vnoise(p) * 0.17;
-	return v;
-}
-
 vec3 sample_anti_tile_grad(
 	sampler2D tex,
 	vec2 uv0, vec2 dx0, vec2 dy0,
@@ -101,35 +92,6 @@ vec3 sample_anti_tile_grad(
 // fold v smoothly inside [0.74, 0.96] so only clean fine sandy grit is ever sampled.
 vec2 fold_sand_uv(vec2 uv) {
 	return vec2(uv.x, 0.85 + 0.105 * sin(uv.y * 6.2831853));
-}
-
-// Crisp fractured Fujian weathered granite (blocky facets, mineral speckle, subtle bedding — no blurry worms)
-vec3 eval_granite_plane(vec2 p, out float out_h) {
-	// Crisp fractured Fujian weathered granite (warm buff-ochre quartz, dark biotite crevices, mineral grit)
-	vec2 q = p * 0.105;
-	float block = fbm3(q + vec2(3.1, 8.7));
-	float ridge1 = 1.0 - abs(vnoise(ROT_37 * p * 0.19 + vec2(block * 1.4, 2.3)) * 2.0 - 1.0);
-	float ridge2 = 1.0 - abs(vnoise(ROT_M23 * p * 0.42 + vec2(5.7, block * 1.1)) * 2.0 - 1.0);
-	float facets = ridge1 * 0.55 + ridge2 * 0.45;
-	float bed = vnoise(vec2(p.x * 0.06, p.y * 0.34 + block * 1.8));
-	float grit = vnoise(p * 0.85 + vec2(9.4, 1.8));
-	float fine_speck = vnoise(ROT_37 * p * 1.95);
-
-	float crevice = smoothstep(0.64, 0.96, facets);
-	float h = clamp(block * 0.36 + bed * 0.24 + grit * 0.24 + fine_speck * 0.16 - crevice * 0.40, 0.0, 1.0);
-	out_h = h;
-
-	// Warm Fujian coastal granite palette (linear space)
-	vec3 r_dark = vec3(0.036, 0.031, 0.027);
-	vec3 r_mid = vec3(0.128, 0.108, 0.088);
-	vec3 r_warm = vec3(0.242, 0.194, 0.142);
-	vec3 r_lichen = vec3(0.106, 0.118, 0.088);
-
-	vec3 col = mix(r_mid, r_warm, smoothstep(0.28, 0.78, h));
-	col = mix(col, r_lichen, smoothstep(0.54, 0.86, vnoise(p * 0.075 + vec2(17.0, 4.0))) * 0.34);
-	col *= mix(0.74, 1.24, grit * 0.60 + fine_speck * 0.40);
-	col = mix(col, r_dark, crevice * 0.66 + (1.0 - bed) * 0.18);
-	return col;
 }
 
 void vertex() {
@@ -150,23 +112,15 @@ void fragment() {
 	float canopy_detail_fade = 1.0 - smoothstep(180.0, 1650.0, cam_dist);
 	float rock_detail_fade = 1.0 - smoothstep(120.0, 1100.0, cam_dist);
 
-	// Multi-scale procedural noise for anti-tiling, island districts, forest groves & crowns
-	float n_island = mobile_low_cost
-		? vnoise(xz * 0.0026 + vec2(3.1, 7.4))
-		: fbm2(xz * 0.0026 + vec2(3.1, 7.4));                    // ~385 m district/forest groves
-	float n_macro = mobile_low_cost
-		? vnoise(xz * 0.0092 + vec2(11.3, 2.7))
-		: fbm2(xz * 0.0092 + vec2(11.3, 2.7));                   // ~108 m clearings/outcrops
-	float n_blend = mobile_low_cost
-		? n_macro
-		: fbm2(ROT_37 * xz * 0.017 + vec2(5.2, 13.8));           // ~58 m anti-tile mixer
-	float n_grove = mobile_low_cost
-		? vnoise(xz * 0.036 + vec2(8.1, 2.4))
-		: fbm3(xz * 0.036 + vec2(8.1, 2.4));                     // ~28 m canopy grove mounds
-	float n_crown = mobile_low_cost
-		? vnoise(ROT_M23 * xz * 0.092 + vec2(1.9, 17.5))
-		: fbm3(ROT_M23 * xz * 0.092 + vec2(1.9, 17.5));          // ~11 m individual tree crowns
-	float n_leaf = mobile_low_cost ? 0.5 : vnoise(ROT_37 * xz * 0.24); // ~4 m leafy stipple
+	// Share the crown and leaf gradients with the normal calculation below.
+	float n_island = vnoise(xz * 0.0026 + vec2(3.1, 7.4));
+	float n_macro = fbm2(xz * 0.0092 + vec2(11.3, 2.7));
+	float n_blend = vnoise(ROT_37 * xz * 0.017 + vec2(5.2, 13.8));
+	float n_grove = fbm2(xz * 0.036 + vec2(8.1, 2.4));
+	vec3 crown = vnoise_d(ROT_M23 * xz * 0.092 + vec2(1.9, 17.5));
+	vec3 leaf = vnoise_d(ROT_37 * xz * 0.24);
+	float n_crown = mix(crown.x, leaf.x, 0.26);
+	float n_leaf = leaf.x;
 
 	float tile_mix = smoothstep(0.24, 0.76, n_blend);
 	vec2 warp = (vec2(n_macro, n_blend) - 0.5) * 0.28;
@@ -273,8 +227,7 @@ void fragment() {
 	// Cool teal-shadowed valleys vs warmer sunlit ridge shoulders
 	forest_col = mix(forest_col * vec3(0.72, 0.86, 0.96), forest_col, smoothstep(0.12, 0.74, n_island * 0.5 + aspect * 0.5));
 
-	vec3 veg_col = ground_cover(wp, turf_col, forest_col, forest_mask, n_grove, n_crown, cam_dist);
-	vec3 col = mix(veg_col, c_sand, sand_mask);
+	vec3 col = ground_cover(wp, turf_col, forest_col, forest_mask, n_grove, n_crown, cam_dist, c_sand, sand_mask);
 
 	// 3. Triplanar Fujian granite cliff — tight to genuinely steep flanks & rock-cut portals!
 	//    (Leaves rounded mountain hills 85-90% lush evergreen forest instead of pale grey stone!)
@@ -300,31 +253,19 @@ void fragment() {
 	vec3 rock_col = vec3(0.13, 0.115, 0.10);
 
 	if (cliff_mask > 0.01) {
-		if (mobile_low_cost && use_tex_rock) {
+		// Triplanar granite supplies the small fractures. Vary the local
+		// colour with the same continuous grove and outcrop masks as the moss.
+		vec3 tint = mix(vec3(0.082, 0.077, 0.069), vec3(0.245, 0.185, 0.129), n_macro);
+		rock_col = tint;
+		if (use_tex_rock) {
 			vec3 tx = textureGrad(tex_rock, r_uv_x, rx_dx, rx_dy).rgb;
 			vec3 tz = textureGrad(tex_rock, r_uv_z, rz_dx, rz_dy).rgb;
 			vec3 ty = textureGrad(tex_rock, r_uv_y, ry_dx, ry_dy).rgb;
-			rock_col = (tx * tw.x + ty * tw.y + tz * tw.z) * rock_tint * mix(0.82, 1.16, n_grove);
-			rock_h = dot(rock_col, vec3(0.333));
-		} else {
-			float hx = 0.5; float hz = 0.5; float hy = 0.5;
-			vec3 rx = eval_granite_plane(wp.zy, hx);
-			vec3 rz = eval_granite_plane(wp.xy, hz);
-			vec3 ry = eval_granite_plane(wp.xz, hy);
-			vec3 proc_rock = rx * tw.x + ry * tw.y + rz * tw.z;
-			rock_h = hx * tw.x + hy * tw.y + hz * tw.z;
-
-			if (use_tex_rock) {
-				vec3 tx = textureGrad(tex_rock, r_uv_x, rx_dx, rx_dy).rgb;
-				vec3 tz = textureGrad(tex_rock, r_uv_z, rz_dx, rz_dy).rgb;
-				vec3 ty = textureGrad(tex_rock, r_uv_y, ry_dx, ry_dy).rgb;
-				vec3 tex_tri = (tx * tw.x + ty * tw.y + tz * tw.z) * rock_tint;
-				rock_col = mix(tex_tri, proc_rock, rock_tint_strength);
-				rock_h = mix(dot(tex_tri, vec3(0.333)), rock_h, 0.5);
-			} else {
-				rock_col = proc_rock;
-			}
+			vec3 granite = (tx * tw.x + ty * tw.y + tz * tw.z) * rock_tint;
+			rock_col = mix(granite, tint, rock_tint_strength);
 		}
+		rock_col *= mix(0.70, 1.20, n_grove);
+		rock_h = dot(rock_col, vec3(0.333));
 
 		// Lush subtropical moss/scrub creeping onto upper cliff ledges & cracks
 		float moss_ledge = smoothstep(0.62, 0.84, n_y) * smoothstep(0.32, 0.72, n_grove) * (1.0 - coast_bluff * 6.0);
@@ -369,11 +310,7 @@ void fragment() {
 			n_pert += r_pert * (0.22 * cliff_mask * rock_detail_fade);
 		}
 		if (forest_mask > 0.05 && cliff_mask < 0.95 && canopy_detail_fade > 0.005) {
-			// Two-scale analytical crown bumps give sunlit hills lush velvety forest texture!
-			vec3 cg = vnoise_d(xz * 0.088 + vec2(2.3, 5.1));
-			vec3 cf = vnoise_d(ROT_37 * xz * 0.24 + vec2(7.7, 1.4));
-			vec2 cf_w = transpose(ROT_37) * cf.yz;
-			vec2 c_grad = cg.yz * 0.56 + cf_w * 0.44;
+			vec2 c_grad = transpose(ROT_M23) * crown.yz * 0.56 + transpose(ROT_37) * leaf.yz * 0.44;
 			n_pert += vec3(c_grad.x, 0.0, c_grad.y) * (0.31 * forest_mask * (1.0 - cliff_mask) * canopy_detail_fade);
 		}
 		vec3 wn_detail = normalize(wn + n_pert * normal_detail_strength);

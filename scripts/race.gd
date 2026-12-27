@@ -2,7 +2,7 @@ extends Node3D
 
 const MIN_TOTAL_RACERS: int = 5
 const NUM_AI: int = 5
-const COUNTDOWN_SECONDS: float = 3.2
+const COUNTDOWN_SECONDS: float = 3.0
 const TIME_TRIAL_LIMIT_SECONDS: float = 180.0
 
 var _world: XiamenWorldManager = null
@@ -41,7 +41,6 @@ var _time_hours: float = XiamenTimeOfDay.HOUR_DAY
 var _tod_update_accum: float = 0.0
 
 @onready var _hud: RacingHud = $HUD/RacingHud
-@onready var _center_banner: Label = $HUD/CenterBanner
 @onready var _wrong_way_label: Label = $HUD/WrongWayLabel
 
 
@@ -188,7 +187,7 @@ func _ready() -> void:
 	_pause_overlay.resumed.connect(_sync_touch_controls)
 	add_child(_pause_overlay)
 	_pause_overlay.full_map.setup_map(_hud.minimap, _huandao)
-	_pause_overlay.bind_hud_nodes([_hud, _center_banner, _wrong_way_label])
+	_pause_overlay.bind_hud_nodes([_hud, _wrong_way_label])
 
 	_hud.pause_pressed.connect(_pause_overlay.open)
 
@@ -197,7 +196,7 @@ func _ready() -> void:
 	_finish_overlay.stages_requested.connect(GameState.go_race_select)
 	_finish_overlay.home_requested.connect(GameState.go_home)
 	add_child(_finish_overlay)
-	_finish_overlay.bind_hud_nodes([_hud, _center_banner, _wrong_way_label])
+	_finish_overlay.bind_hud_nodes([_hud, _wrong_way_label])
 	_wrong_way_label.visible = false
 
 	_spawn_racers()
@@ -279,32 +278,26 @@ func _process(delta: float) -> void:
 			_reset_player_to_track()
 
 	if not _race_started:
+		if LoadingOverlay.is_showing():
+			return
 		_countdown_timer -= delta
+		_hud.update_start_lights(_countdown_timer)
 		if _countdown_timer > 0.0:
 			var digit := int(ceil(_countdown_timer))
 			if digit != _last_countdown_digit:
 				_last_countdown_digit = digit
 				AudioManager.play_countdown_tick(false)
-			_center_banner.visible = true
-			_center_banner.text = str(digit)
-			(
-				_center_banner
-				. add_theme_color_override(
-					"font_color",
-					Color(1.0, 0.72, 0.25, 1.0) if digit > 1 else Color(1.0, 0.35, 0.22, 1.0),
-				)
-			)
 		else:
 			_race_started = true
 			AudioManager.play_countdown_tick(true)
-			_center_banner.text = "GO!"
-			_center_banner.add_theme_color_override("font_color", Color(0.32, 0.96, 0.62, 1.0))
 			for r in _racers:
-				(r["car"] as ArcadeCar).controls_locked = false
-			var tw := create_tween()
-			tw.tween_interval(0.75)
-			tw.tween_callback(func() -> void: _center_banner.visible = false)
+				var car := r["car"] as ArcadeCar
+				car.on_start_grid = false
+				car.controls_locked = false
 	elif not _race_finished:
+		if _countdown_timer > -0.8:
+			_countdown_timer -= delta
+			_hud.update_start_lights(_countdown_timer)
 		_race_elapsed += delta
 		if _is_time_trial:
 			_time_trial_remaining = maxf(_time_trial_remaining - delta, 0.0)
@@ -478,6 +471,7 @@ func _spawn_racers() -> void:
 		car.set_track_builder(_huandao)
 		car.use_external_input = not is_p
 		car.controls_locked = true
+		car.on_start_grid = is_p
 		car.reset_to_transform(xf)
 
 		var wp := _huandao.get_closest_sample_index(xf.origin, _start_idx, 24)

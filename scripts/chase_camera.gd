@@ -191,6 +191,12 @@ func _physics_process(delta: float) -> void:
 	var norm_spd := clampf(target.displayed_kmh / max_kph, 0.0, 1.0)
 	var t_spd := clampf(norm_spd / maxf(fov_max_frac, 0.1), 0.0, 1.0)
 	var speed_frac_sq := t_spd * t_spd
+	# Short impulses at launch, ignition and impact. Cruise keeps a stable horizon.
+	_shake_time = fmod(_shake_time + delta * 55.0, TAU * 100.0)
+	var kick := target.launch_pulse * 0.65 + target.boost_kick
+	var shake := target.boost_power * 0.009 + kick * 0.018 + target.impact_pulse * 0.095
+	var jitter := target.get_right_dir() * sin(_shake_time) + Vector3.UP * cos(_shake_time * 1.37) * 0.75
+	var extra_fov := float(preset["fov_nitro"]) * target.boost_power + kick * 5.0
 
 	if is_hood:
 		_cam_yaw = target.get_heading_rad()
@@ -198,13 +204,11 @@ func _physics_process(delta: float) -> void:
 		_smooth_roll = lerpf(_smooth_roll, deg_to_rad(float(preset["tilt_deg"])) * roll_src, 1.0 - exp(-8.0 * delta))
 		var pose_h := _compute_pose(preset, _cam_yaw, 0.0, 0.0, speed_frac_sq)
 		var pos_h: Vector3 = pose_h["pos"]
-		if target.is_boosting:
-			_shake_time += delta * 54.0
-			pos_h += Vector3(sin(_shake_time) * 0.014, cos(_shake_time * 1.37) * 0.010, 0.0)
+		pos_h += jitter * shake * 0.5
 		look_at_from_position(pos_h, pose_h["look"], Vector3.UP)
 		if absf(_smooth_roll) > 0.0005:
 			global_transform.basis = global_transform.basis.rotated(-global_transform.basis.z, -_smooth_roll)
-		var target_fov_h := lerpf(float(preset["fov_low"]), float(preset["fov_high"]), speed_frac_sq) + (float(preset["fov_nitro"]) if target.is_boosting else 0.0)
+		var target_fov_h := lerpf(float(preset["fov_low"]), float(preset["fov_high"]), speed_frac_sq) + extra_fov
 		_smooth_fov = lerpf(_smooth_fov, target_fov_h, 1.0 - exp(-7.5 * delta))
 		fov = _smooth_fov
 		return
@@ -273,23 +277,21 @@ func _physics_process(delta: float) -> void:
 	# 4. Exact NFS17 Nitro Longitudinal Pull (`0x94bff`)
 	var nos_off := float(_cfg.get("nitro_max_look_from_offset", 0.31))
 	var nos_filt := clampf(float(_cfg.get("nitro_look_from_filter", 0.60)), 0.05, 0.999)
-	var target_nos_z := nos_off if target.is_boosting else 0.0
-	_smooth_nitro_z += (target_nos_z - _smooth_nitro_z) * (1.0 - pow(1.0 - nos_filt, delta))
+	var target_nos_z := nos_off * target.boost_power
+	_smooth_nitro_z += (target_nos_z - _smooth_nitro_z) * (1.0 - pow(1.0 - nos_filt, delta * 8.0))
 
 	# 5. Subtle horizon bank into corners/drifts
 	var roll_src := (target.get_drift_dir() * 0.90 if target.is_drifting else target.get_steer_visual() * 0.65) * t_spd
 	var goal_roll := deg_to_rad(float(preset["tilt_deg"])) * roll_src
 	_smooth_roll = lerpf(_smooth_roll, goal_roll, 1.0 - exp(-6.5 * delta))
 
-	var extra_back := _smooth_long_z + _smooth_nitro_z
+	var extra_back := _smooth_long_z + _smooth_nitro_z + 0.20 * kick
 	var pose := _compute_pose(preset, _cam_yaw, _smooth_lat, extra_back, speed_frac_sq)
 	var final_pos: Vector3 = pose["pos"]
 	var final_look: Vector3 = pose["look"]
 	final_pos.y = maxf(final_pos.y, target.global_position.y + 0.55)
 
-	if target.is_boosting:
-		_shake_time += delta * 52.0
-		final_pos += Vector3(sin(_shake_time) * 0.022, cos(_shake_time * 1.37) * 0.015, 0.0)
+	final_pos += jitter * shake
 
 	look_at_from_position(final_pos, final_look, Vector3.UP)
 	if absf(_smooth_roll) > 0.0005:
@@ -299,7 +301,7 @@ func _physics_process(delta: float) -> void:
 	# 6. Dynamic NFS17 FOV (50 -> 75 + 8 Nitro) (`0x95d00`)
 	var target_fov := (
 		lerpf(float(preset["fov_low"]), float(preset["fov_high"]), speed_frac_sq)
-		+ (float(preset["fov_nitro"]) if target.is_boosting else 0.0)
+		+ extra_fov
 	)
 	var fov_filt_rate := clampf(float(_cfg.get("fov_filter", 10.0)) * 0.65, 3.0, 12.0)
 	_smooth_fov = lerpf(_smooth_fov, target_fov, 1.0 - exp(-fov_filt_rate * delta))

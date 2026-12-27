@@ -29,6 +29,8 @@ const MAX_CHUNKS_PER_FRAME: int = 2
 
 const SEA_Y: float = -1.6
 const LAKE_Y: float = 0.15
+const LAKE_SURFACE := LAKE_Y + 0.06
+const LAKE_LAYER_STEP := 0.002
 const ISLAND_TOP_Y: float = 0.0
 
 var overview: Dictionary = {}
@@ -43,9 +45,11 @@ var _last_center_chunk: Vector2i = Vector2i(99999, 99999)
 var _materials: Dictionary = {}
 var _road_mats: Dictionary = {}
 var _bldg_mats: Dictionary = {}
+var _bays := FacadeBays.new()
 var _bldg_shader: Shader
 var _ocean_mat: ShaderMaterial
 var hill_materials: Array[ShaderMaterial] = []
+var terrain_material: ShaderMaterial
 var _twin_towers_root: Node3D
 var _is_night_mode: bool = false
 var _chunk_root: Node3D
@@ -581,19 +585,16 @@ func _init_materials() -> void:
 		if rm != null:
 			rm.metallic_specular = 0.28
 
-	# One small, repeating layout per use. Share the original surface grain
-	# and group all buildings with the same layout into one mesh per chunk.
-	var bays := FacadeBays.new()
-	var plaster := _load_tex("concrete_port.png")
-	var stone := _load_hq_tex("facade_stone_light.png")
-	_facade_mat(bays, "brick_warm", _load_tex("facade_brick_warm.png"), "3e4a4f", "decbb2", 0.83)
-	_facade_mat(bays, "coastal_stucco", plaster, "425865", "ede9df", 0.85)
-	_facade_mat(bays, "modern_light", plaster, "435664", "e7e6df", 0.87)
-	_facade_mat(bays, "modern_glass", stone, "47637b", "b7ccd5", 0.73)
-	_facade_mat(bays, "office_fins", stone, "3e5966", "ced6d6", 0.73)
-	_facade_mat(bays, "concrete_port", plaster, "3a505d", "aeb6b7", 0.55)
-	_facade_mat(bays, "hangar", _load_tex("airport_hangar_wall.png"), "374f5d", "9ca8af", 0.55)
-	_facade_mat(bays, "lobby", stone, "2c414d", "dad6cb", 1.12)
+	# Keep the eight window patterns in separate mipmapped layers. Only the
+	# shadow policy splits the wall geometry into two draws per city chunk.
+	var facade := ShaderMaterial.new()
+	facade.shader = FACADE_SHADER
+	_bays.configure(facade)
+	facade.set_shader_parameter("plaster", _load_tex("concrete_port.png"))
+	facade.set_shader_parameter("brick", _load_tex("facade_brick_warm.png"))
+	facade.set_shader_parameter("stone", _load_hq_tex("facade_stone_light.png"))
+	facade.set_shader_parameter("hangar", _load_tex("airport_hangar_wall.png"))
+	_bldg_mats["facade"] = facade
 	# Unified structural bucket (foundation, stone podium, parapet, concrete flat roof, rooftop penthouses)
 	_bldg_mats["bldg_struct"] = _make_bldg_mat(
 		"facade_stone_light.png", "", Color(0.96, 0.96, 0.95), 0.78, 0.78, 0.05, 0.05, true
@@ -604,19 +605,6 @@ func _init_materials() -> void:
 	)
 
 	_materials["airport_glass"].set_shader_parameter("window_tile", Vector3(3, 4, 1.5))
-
-
-func _facade_mat(
-	bays: FacadeBays, key: String, grain: Texture2D, glass: String, trim: String, light: float
-) -> void:
-	var mat := ShaderMaterial.new()
-	mat.shader = FACADE_SHADER
-	mat.set_shader_parameter("bay", bays.make_texture(key))
-	mat.set_shader_parameter("masonry", grain)
-	mat.set_shader_parameter("glazing", Color(glass))
-	mat.set_shader_parameter("trim", Color(trim))
-	mat.set_shader_parameter("interior_light", light)
-	_bldg_mats[key] = mat
 
 
 func _build_ocean() -> void:
@@ -639,6 +627,7 @@ func _build_ocean() -> void:
 	var shader := load("res://shaders/xiamen_ocean.gdshader") as Shader
 	var sm := ShaderMaterial.new()
 	sm.shader = shader
+	sm.set_shader_parameter("ripple_noise", _load_hq_tex("forest_canopy_aerial.png"))
 	sm.set_shader_parameter("mobile_low_cost", OS.has_feature("android") or OS.has_feature("ios"))
 	sm.set_shader_parameter("mask_bounds", Vector4(_hm_min_x, _hm_min_z, _hm_max_x, _hm_max_z))
 	if coast_lut_tex != null:
@@ -793,6 +782,7 @@ func _build_island_shell() -> void:
 	var terrain_shader := load(terrain_shader_path) as Shader
 	var tmat := ShaderMaterial.new()
 	tmat.shader = terrain_shader
+	terrain_material = tmat
 	hill_materials.append(tmat)
 	tmat.set_shader_parameter("mobile_low_cost", is_mobile)
 	tmat.set_shader_parameter("tex_coastal", _load_hq_tex("ground_grass_deep.png"))
@@ -1017,7 +1007,7 @@ func _build_land_features() -> void:
 		if pts.size() >= 3:
 			_lake_polys_cache.append(pts)
 	_add_merged_flat_polys(
-		"LakesOverview", lake_polys, LAKE_Y + 0.06, 0.002, 0.02, _materials["lake"]
+		"LakesOverview", lake_polys, LAKE_SURFACE, LAKE_LAYER_STEP, 0.02, _materials["lake"]
 	)
 
 
@@ -1704,6 +1694,7 @@ func _instantiate_chunk(key: Vector2i) -> void:
 	for mat_key in road_sts.keys():
 		var rst: SurfaceTool = road_sts[mat_key]
 		rst.generate_normals()
+		rst.index()
 		var mesh := rst.commit()
 		mesh.surface_set_material(0, _road_mats[mat_key])
 		var rmi := MeshInstance3D.new()
@@ -1764,7 +1755,7 @@ func _instantiate_chunk(key: Vector2i) -> void:
 		var b: Dictionary = b_var
 		var style := str(b.get("style", "modern_light"))
 		var district := str(b.get("district", ""))
-		if not _bldg_mats.has(style):
+		if not _bays.layers.has(style):
 			style = "modern_light"
 		var pts := _to_vec2_array(b.get("pts", []))
 		if pts.size() < 3:
@@ -1815,21 +1806,23 @@ func _instantiate_chunk(key: Vector2i) -> void:
 	for mat_key in bldg_sts.keys():
 		var bst: SurfaceTool = bldg_sts[mat_key]
 		bst.generate_normals()
+		bst.index()
 		var bmesh := bst.commit()
-		bmesh.surface_set_material(0, _bldg_mats[mat_key])
+		bmesh.surface_set_material(0, _bldg_mats["facade"])
 		var bmi := MeshInstance3D.new()
 		bmi.name = "Bldg_%s" % str(mat_key)
 		bmi.mesh = bmesh
 		# Keep directional shadows crisp on main vertical shafts; skip small roof/industrial details
 		bmi.cast_shadow = (
 			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			if mat_key in ["hangar", "lobby"]
+			if mat_key == "shop"
 			else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		)
 		chunk_node.add_child(bmi)
 
 	if struct_tris > 0:
 		struct_st.generate_normals()
+		struct_st.index()
 		var smesh := struct_st.commit()
 		smesh.surface_set_material(0, _bldg_mats["bldg_struct"])
 		var smi := MeshInstance3D.new()
@@ -1840,6 +1833,7 @@ func _instantiate_chunk(key: Vector2i) -> void:
 
 	if roof_tile_tris > 0:
 		roof_tile_st.generate_normals()
+		roof_tile_st.index()
 		var rtmesh := roof_tile_st.commit()
 		rtmesh.surface_set_material(0, _bldg_mats["bldg_roof_tile"])
 		var rtmi := MeshInstance3D.new()
@@ -1852,7 +1846,8 @@ func _instantiate_chunk(key: Vector2i) -> void:
 	loaded_chunks[key] = chunk_node
 
 
-func _facade_surface(surfaces: Dictionary, key: String) -> SurfaceTool:
+func _facade_surface(surfaces: Dictionary, style: String) -> SurfaceTool:
+	var key := "shop" if style in ["hangar", "lobby"] else "facade"
 	if not surfaces.has(key):
 		var st := SurfaceTool.new()
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -1982,6 +1977,7 @@ func _append_building_detailed(
 
 	# 2. Glazed ground floor and projecting stone sill below the upper floors.
 	if has_podium:
+		lobby_st.set_uv2(_bays.layers[style if depot else "lobby"])
 		var pod_color := Color("64717d") if style == "modern_glass" else Color("d6c8b4")
 		var stone := _bldg_tint_linear(style, seed_h) if depot else pod_color.srgb_to_linear()
 		stone *= 0.76 + float(seed_h % 24) * 0.01
@@ -2033,6 +2029,7 @@ func _append_building_detailed(
 				struct_tris += 2
 
 	# 3. Main windowed/curtain-wall shaft with linear hue/value tint + baked vertical AO
+	wall_st.set_uv2(_bays.layers[mat_key])
 	var uv_m := _facade_uv_meters(mat_key)
 	var base_tint := _bldg_tint_linear(mat_key, seed_h)
 	var col_bot := Color(base_tint.r, base_tint.g, base_tint.b, 0.74 if has_podium else 0.60)

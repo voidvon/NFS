@@ -4,11 +4,11 @@ const MODELS_DIR: String = "res://assets/models"
 const CAR_ORDER: Array[String] = [
 	"FERRARI_488_CHALLENGE_EVO",
 	"AMG_GT_BLACK_SERIES",
-	"BMWM3GTRE46",
-	"BMWM3GTR",
 	"911GT2",
 	"911TURBO",
 	"997S",
+	"BMWM3GTRE46",
+	"BMWM3GTR",
 ]
 const CAR_META: Dictionary = {
 	"FERRARI_488_CHALLENGE_EVO":

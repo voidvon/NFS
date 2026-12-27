@@ -42,6 +42,8 @@ var _pause_btn: Button = null
 var _pause_hovered: bool = false
 var _pause_down: bool = false
 var _pulse_time: float = 0.0
+var _boost_alpha := 0.0
+var _start_seconds := -1.0
 
 
 func _ready() -> void:
@@ -166,12 +168,79 @@ func update_countdown(p_seconds: float) -> void:
 
 
 func _process(delta: float) -> void:
-	if is_boosting and nitro_ratio > 0.01:
-		_pulse_time += delta * 9.0
+	if is_boosting or _boost_alpha > 0.0:
+		_boost_alpha = move_toward(_boost_alpha, 1.0 if is_boosting else 0.0, delta * (12.0 if is_boosting else 5.0))
+		_pulse_time = _pulse_time + delta * 9.0 if _boost_alpha > 0.0 else 0.0
 		queue_redraw()
-	elif _pulse_time != 0.0:
-		_pulse_time = 0.0
-		queue_redraw()
+
+
+func update_start_lights(seconds: float) -> void:
+	_start_seconds = seconds
+	queue_redraw()
+
+
+func _draw_start_lights(s: float) -> void:
+	var go := _start_seconds <= 0.0
+	var digit := ceili(_start_seconds)
+	var age := -_start_seconds if go else digit - _start_seconds
+	var kick := exp(-11.0 * age)
+	var opacity := 1.0 - smoothstep(0.38, 0.8, age) if go else 1.0 - smoothstep(0.78, 1.0, age)
+	var ink := Color(0.025, 0.055, 0.11, opacity * 0.88)
+	var signal_color := Color(0.18, 1.0, 0.88, opacity) if go else Color(1.0, 0.24, 0.07, opacity)
+	var text := "GO!" if go else str(digit)
+	var origin := Vector2(size.x * 0.5, size.y * 0.32 - (age * 38.0 * s if go else 0.0))
+	var zoom := s * (1.0 + 0.38 * kick + (0.32 * age if go else 0.0))
+	draw_set_transform(origin, 0.0, Vector2.ONE * zoom)
+	var font := get_theme_default_font()
+	var font_size := 122 if go else 144
+	var width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	var baseline := Vector2(-width * 0.5, font_size * 0.32)
+	draw_string_outline(font, baseline + Vector2(0, 2), text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, 11, ink)
+	draw_string(font, baseline + Vector2(0, 4), text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, signal_color)
+	draw_string(font, baseline, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color(Color.WHITE, opacity))
+	draw_set_transform(origin, 0.0, Vector2.ONE * s)
+	var spread := 124.0 + age * 160.0 if go else 70.0 + kick * 52.0
+	for dir: float in [-1.0, 1.0]:
+		var a := Vector2(dir * spread, 0.0)
+		var b := a + Vector2(dir * 135.0, 0.0)
+		draw_polygon(PackedVector2Array([a, a + Vector2.DOWN * 4.0, b + Vector2.DOWN, b]),
+			PackedColorArray([signal_color, signal_color, Color(signal_color, 0.0), Color(signal_color, 0.0)]))
+		for i in range(3):
+			var v := a + Vector2(dir * (5.0 + 10.0 * i), 0)
+			draw_line(v + Vector2(-4,-9), v + Vector2(4,9), ink, 7.0, true)
+			draw_line(v + Vector2(-4,-9), v + Vector2(4,9), Color(Color.WHITE, opacity), 4.0, true)
+	if not go:
+		for i in range(3):
+			var rect := Rect2(-57.0 + i * 39.0, 65.0, 36.0, 7.0)
+			draw_rect(rect.grow(2.0), ink)
+			if i <= 3 - digit:
+				draw_rect(rect, signal_color)
+	draw_set_transform(Vector2.ZERO)
+
+
+func _draw_boost_edges(s: float) -> void:
+	var center := size * Vector2(0.5, 0.40)
+	var fade := Color(0.04, 0.47, 1.0, 0.0)
+	var speed := clampf(speed_kmh / 220.0, 0.0, 1.0)
+	for dir: float in [-1.0, 1.0]:
+		var edge := Vector2(center.x * (1.0 + dir), 0)
+		var inner := edge - Vector2(size.x * 0.19 * dir, 0.0)
+		var bottom := Vector2.DOWN * size.y
+		var tint := Color(fade, 0.22 * _boost_alpha)
+		draw_polygon(PackedVector2Array([edge, inner, inner + bottom, edge + bottom]),
+			PackedColorArray([tint, fade, fade, tint]))
+		# Project short tapered streaks towards each edge. Leave the road ahead clear.
+		for i in range(22):
+			var seed := float(i) + dir * 0.23
+			var u := fposmod(seed * 0.618, 1.0)
+			var t := fposmod(_pulse_time * (0.26 + u * 0.18) + seed * 0.373, 1.0)
+			var ray := edge + bottom * (u * 1.38 - 0.12) - center
+			var tip := center + ray * (0.59 + t * 0.65)
+			var tail := tip - ray * (0.06 + 0.10 * u + 0.09 * speed)
+			var normal := ray.orthogonal().normalized() * s * (0.7 + 2.8 * t)
+			var bright := Color(0.68, 0.95, 1.0, _boost_alpha * t * 0.85)
+			draw_polygon(PackedVector2Array([tail, tip - normal, tip + normal]),
+				PackedColorArray([fade, bright, bright]))
 
 
 func _draw() -> void:
@@ -179,6 +248,8 @@ func _draw() -> void:
 	var w := size.x
 	var cx := w * 0.5
 
+	if _boost_alpha > 0.0:
+		_draw_boost_edges(s)
 	_draw_top_atmosphere_strip(w, s)
 	_draw_speed_and_nitro(cx, s)
 	if show_rank:
@@ -187,6 +258,8 @@ func _draw() -> void:
 		_draw_countdown_panel(w, s)
 	_draw_pause_icon(w, s)
 	_draw_minimap_area_label(s)
+	if _start_seconds > -0.8:
+		_draw_start_lights(s)
 
 
 func _draw_top_atmosphere_strip(w: float, s: float) -> void:

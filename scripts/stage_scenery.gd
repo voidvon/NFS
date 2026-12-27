@@ -25,6 +25,9 @@ const BLOCKED := (
 	| XiamenScatterManager.BIT_TUNNEL_ZONE
 )
 const UP := Vector3.UP
+# Single-channel lettering baked by tools/xiamen/build_street_labels.py.
+const LABEL_EDGES := ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "F1", "F2", "F3", "F4", "M1", "M2", "M3", "M4"]
+const LABEL_FINISH := 32
 var world: XiamenWorldManager
 var track: HuandaoTrackBuilder
 var material := ShaderMaterial.new()
@@ -38,6 +41,7 @@ var _bounds := {}
 var _occupied := {}
 var _chevrons := {}
 var _signs := {}
+var _street_boards := {}
 var _low := false
 var _count := 0
 
@@ -50,6 +54,7 @@ func _init(owner_world: XiamenWorldManager, route: HuandaoTrackBuilder) -> void:
 	material.set_shader_parameter("stone", world._load_tex("facade_brick_stone.png"))
 	material.set_shader_parameter("concrete", world._load_tex("bridge_concrete.png"))
 	material.set_shader_parameter("shopfront", world._load_tex("facade_modern_01.png"))
+	material.set_shader_parameter("lettering", world._load_tex("street_labels.png"))
 	# The baked road cut is up to several metres below the raw DEM. Index only
 	# nearby terrain triangles so roots sit on the actual surface, even at hairpins.
 	var last := Vector2i(99999, 99999)
@@ -81,7 +86,7 @@ func prepare(scatter: XiamenScatterManager) -> void:
 	var start := track.get_sample_distance(track.get_start_sample_index())
 	for i in track.samples.size() - 1:
 		var meters := track.get_sample_distance(i) - start
-		if not _chevrons.has(Vector2i(i, 1)) and i < track.get_finish_sample_index() - 15:
+		if not track.has_roadblock(i, 1) and not _chevrons.has(Vector2i(i, 1)) and i < track.get_finish_sample_index() - 15:
 			if meters >= 1000.0 * next_km:
 				_signs[i] = next_km
 				next_km += 1
@@ -96,6 +101,33 @@ func prepare(scatter: XiamenScatterManager) -> void:
 		# Some bridge cells have no trees, but still need the road trim.
 		if not scatter._region_data.has(rk):
 			scatter._region_data[rk] = {}
+	# Place a name once per road, outside the barrier. Omit crowded bends
+	# and avoid gantries, warning boards, kilometre markers and lamp posts.
+	var lamps := track.lamp_indices
+	for span: Array in spans:
+		var first := maxi(int(span[0]) + 12, track.get_start_sample_index() + 24)
+		var last := mini(int(span[1]), track.get_finish_sample_index() - 20)
+		for i in range(first, mini(last, first + 40)):
+			var row := LABEL_EDGES.find(_edge_ids[i])
+			if row < 0 or track.get_sample_fwd(i - 4).dot(track.get_sample_fwd(i + 5)) < 0.94:
+				continue
+			if lamps.has(i - 1) or lamps.has(i) or lamps.has(i + 1) or lamps.has(i + 2):
+				continue
+			var blocked := false
+			for j in range(i - 5, i + 6):
+				if track.has_roadblock(j, 1) or _chevrons.has(Vector2i(j, 1)) or _signs.has(j):
+					blocked = true
+					break
+			if blocked:
+				continue
+			var out := track.get_sample_right(i)
+			var foot := track.get_sample_pos(i).lerp(track.get_sample_pos(i + 1), 0.5)
+			var pos := foot + out * (track.road_half_width + 5.4)
+			if scatter.is_point_blocked(pos.x, pos.z, XiamenScatterManager.BIT_BUILDING):
+				continue
+			if clear_of_track(pos, 1.3) and _ground(pos).y < pos.y + 1.3:
+				_street_boards[i] = row
+				break
 	for mid in scatter._proto_parts:
 		var bounds := AABB()
 		for part in scatter._proto_parts[mid]:
@@ -259,8 +291,8 @@ func _quad(
 	st.set_normal(normal.normalized())
 	st.set_color(color)
 	st.set_uv2(Vector2(finish, glow))
-	var w := a.distance_to(b)
-	var h := a.distance_to(d)
+	var w := 1.0 if finish >= LABEL_FINISH else a.distance_to(b)
+	var h := 1.0 if finish >= LABEL_FINISH else a.distance_to(d)
 	st.set_uv(Vector2.ZERO)
 	st.add_vertex(a)
 	st.set_uv(Vector2(w, 0))
@@ -328,6 +360,7 @@ func _viewing_deck(st: SurfaceTool, xf: Transform3D) -> void:
 
 
 func commit(st: SurfaceTool, parent: Node3D, label: String, distance: float) -> void:
+	st.index()
 	var node := MeshInstance3D.new()
 	node.name = label
 	node.mesh = st.commit()
@@ -375,6 +408,13 @@ func _roadside(st: SurfaceTool, i: int, side: int) -> void:
 			Color(0.21, 0.22, 0.24),
 			1
 		)
+	# Junctions already have a full-width closure; leave its reflective face clear.
+	if track.has_roadblock(i, side):
+		if not track.has_roadblock(i - 1, side):
+			_crash_drum(st, a.lerp(b, 0.10), b - a, ra)
+		if not track.has_roadblock(i + 1, side):
+			_crash_drum(st, a.lerp(b, 0.90), b - a, rb)
+		return
 	# Folded steel profile over the existing solid barrier, retaining its collision plane.
 	if upland or bridge:
 		_strip(st, a, b, ra, rb, Vector2(-0.035, 0.48), Vector2(-0.14, 0.65), Color(0.15, 0.16, 0.17), -1)
@@ -391,6 +431,7 @@ func _roadside(st: SurfaceTool, i: int, side: int) -> void:
 		(i % (2 if upland else 4) == 0 or outside)
 		and not _chevrons.has(Vector2i(i, side))
 		and not _signs.has(i)
+		and not _street_boards.has(i)
 	):
 		var mid := a.lerp(b, 0.52)
 		var out := ra.lerp(rb, 0.52).normalized()
@@ -407,6 +448,8 @@ func _roadside(st: SurfaceTool, i: int, side: int) -> void:
 		)
 	if side == 1 and _signs.has(i):
 		_marker(st, a.lerp(b, 0.5) + ra * 0.21, ra, _signs[i])
+	if side == 1 and _street_boards.has(i):
+		_street_board(st, a.lerp(b, 0.5), ra, _street_boards[i])
 	if bridge:
 		return
 	if upland:
@@ -417,6 +460,20 @@ func _roadside(st: SurfaceTool, i: int, side: int) -> void:
 		var pb := b + rb * 2.7
 		_quad(st, a, b, pb, pa, Color(0.61, 0.59, 0.53), 2)
 		_quad(st, pa, pb, pb - UP * 2.3, pa - UP * 2.3, Color(0.35, 0.33, 0.30), 2)
+
+
+func _crash_drum(st: SurfaceTool, base: Vector3, along: Vector3, out: Vector3) -> void:
+	# The back sits flush against the panel, entirely within the curb strip.
+	var x := Vector3(along.x, 0, along.z).normalized() * 0.32
+	var z := -out * 0.32
+	var lip := UP * 0.89
+	var rim := [base - x, base - x * 0.71 + z * 0.71, base + z, base + x * 0.71 + z * 0.71, base + x]
+	for j in 4:
+		var a: Vector3 = rim[j]
+		var b: Vector3 = rim[j + 1]
+		_quad(st, a, b, b + lip, a + lip, Color(0.95, 0.24, 0.012), 7)
+	_quad(st, rim[0] + lip, rim[1] + lip, rim[2] + lip, base + lip, Color(0.14, 0.14, 0.13))
+	_quad(st, base + lip, rim[2] + lip, rim[3] + lip, rim[4] + lip, Color(0.14, 0.14, 0.13))
 
 
 func _cut(st: SurfaceTool, a: Vector3, b: Vector3, ra: Vector3, rb: Vector3, id: String) -> void:
@@ -508,8 +565,20 @@ func storefront(st: SurfaceTool, pts: PackedVector2Array, base: float, seed: int
 	_strip(st, left, right, out, out, Vector2(1.79, 2.86), Vector2(1.79, 2.58), canvas, 6)
 	var anchor := left.lerp(right, 0.12) + UP * 3.83
 	var blade := anchor + out * 1.76
-	_quad(st, anchor, blade, blade + UP * 0.95, anchor + UP * 0.95, canvas, 7, 0.7)
+	var lettering := LABEL_FINISH + LABEL_EDGES.size() + seed % 5
+	_quad(st, anchor, blade, blade + UP * 0.86, anchor + UP * 0.86, canvas, lettering, 0.55)
 	return true
+
+
+func _street_board(st: SurfaceTool, base: Vector3, out: Vector3, row: int) -> void:
+	var axis := (out - out.cross(UP) * 0.14).normalized()
+	var post := base + out * 0.21
+	var top := post + UP * 2.05
+	_quad(st, post - axis * 0.09, post + axis * 0.09, top + axis * 0.09, top - axis * 0.09, Color(0.31, 0.34, 0.37))
+	var a := post + UP * 2.05 - axis * 0.22
+	var b := a + axis * 4.1
+	var enamel := Color(0.012, 0.17, 0.34) if row < 11 else Color(0.012, 0.19, 0.12)
+	_quad(st, a, b, b + UP * 1.55, a + UP * 1.55, enamel, LABEL_FINISH + row, 0.32)
 
 
 func _marker(st: SurfaceTool, base: Vector3, out: Vector3, km: int) -> void:

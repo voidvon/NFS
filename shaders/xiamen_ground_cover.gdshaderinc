@@ -1,8 +1,10 @@
 #include "res://shaders/xiamen_valley.gdshaderinc"
 
 uniform sampler2D tex_canopy : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D ground_shade : hint_default_black, filter_linear, repeat_disable;
+uniform vec4 shade_uv;
 
-vec3 ground_cover(vec3 wp, vec3 turf, vec3 forest, float forest_mask, float grove, float crown, float dist) {
+vec3 ground_cover(vec3 wp, vec3 turf, vec3 forest, float forest_mask, float grove, float crown, float dist, vec3 sand, float sand_mask) {
 	// Two differently oriented projections keep the woods readable when the
 	// first projection is nearly parallel to a steep hillside.
 	vec2 warp = vec2(grove, crown) - 0.5;
@@ -19,8 +21,14 @@ vec3 ground_cover(vec3 wp, vec3 turf, vec3 forest, float forest_mask, float grov
 	float trees = forest_mask * mix(0.54, 0.93, smoothstep(32.0, 170.0, dist));
 	forest = mix(forest, turf * 0.68, 0.18);
 	forest *= mix(vec3(0.64, 0.77, 0.87), vec3(1.22, 1.08, 0.90), smoothstep(0.52, 1.25, detail));
-	vec3 col = mix(turf, forest, trees);
-	return col * mix(1.0, detail, 0.16 + 0.65 * trees);
+	vec3 col = mix(turf, forest, trees) * mix(1.0, detail, 0.16 + 0.65 * trees);
+	col = mix(col, sand, sand_mask);
+	// Broad, static shade at tree clusters and building foundations. The
+	// existing canopy sample breaks up straight grid edges in the penumbra.
+	float occlusion = texture(ground_shade, wp.xz * shade_uv.xy + shade_uv.zw).r;
+	occlusion = smoothstep(0.06, 0.96, occlusion * (1.15 - 0.15 * detail));
+	col *= mix(vec3(1.0), vec3(0.40, 0.46, 0.55), occlusion);
+	return col;
 }
 
 // Break up continuous stone walls with broad gullies and small patches of

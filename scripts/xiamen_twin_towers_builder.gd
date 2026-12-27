@@ -16,7 +16,7 @@ const TOWER_SIGNS_TEX_PATH: String = "res://assets/textures/env/twin_tower_signs
 const EMALL_STONE_TEX_PATH: String = "res://assets/textures/env/twin_podium_emall_albedo.png"
 const EMALL_GLASS_TEX_PATH: String = "res://assets/textures/env/twin_podium_emall_glass.png"
 const TOWER_HEIGHT: float = 158.0
-const RING_COUNT: int = 48
+const RING_COUNT: int = 32
 const SEG_COUNT: int = 40
 const TEX_BAYS_PER_TILE: float = 32.0
 
@@ -58,6 +58,7 @@ static func build_landmark(
 		_append_sail_tower(glass_st, trim_st, sign_st, side, half_sep)
 
 	glass_st.generate_normals()
+	glass_st.index()
 	var glass_mesh := glass_st.commit()
 	glass_mesh.surface_set_material(0, tower_mat)
 	var glass_mi := MeshInstance3D.new()
@@ -66,6 +67,7 @@ static func build_landmark(
 	root.add_child(glass_mi)
 
 	trim_st.generate_normals()
+	trim_st.index()
 	var trim_mesh := trim_st.commit()
 	trim_mesh.surface_set_material(0, silver_trim_mat)
 	var trim_mi := MeshInstance3D.new()
@@ -75,6 +77,7 @@ static func build_landmark(
 
 	var sign_mat := _create_sign_material()
 	sign_st.generate_normals()
+	sign_st.index()
 	var sign_mesh := sign_st.commit()
 	sign_mesh.surface_set_material(0, sign_mat)
 	var sign_mi := MeshInstance3D.new()

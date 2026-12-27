@@ -13,10 +13,6 @@ const NIGHT_SKY_PATH: String = "res://assets/textures/env/sky_night_tokyo.png"
 const SKY_SHADER_PATH: String = "res://shaders/xiamen_sky.gdshader"
 
 const DAY_SUN_DIR: Vector3 = Vector3(0.55, 0.42, -0.72)
-const SUNSET_SUN_DIR: Vector3 = Vector3(0.76, 0.16, 0.63)
-const DAWN_SUN_DIR: Vector3 = Vector3(0.94, 0.19, -0.28)
-const NIGHT_MOON_DIR: Vector3 = Vector3(-0.38, 0.48, 0.79)
-
 # Canonical fixed hours for each static preset
 const HOUR_DAY: float = 13.5
 const HOUR_SUNSET: float = 17.85
@@ -37,7 +33,6 @@ static func _preset_day() -> Dictionary:
 		"sky_path": DAY_SKY_PATH,
 		"sky_yaw_offset": 0.0,
 		"sky_exposure": 1.0,
-		"sun_dir": DAY_SUN_DIR.normalized(),
 		"sun_color": Color(1.0, 0.96, 0.86, 1.0),
 		"horizon_tint": Color(0.76, 0.89, 0.98, 1.0),
 		"ocean_bounce": Color(0.16, 0.46, 0.68, 1.0),
@@ -45,10 +40,10 @@ static func _preset_day() -> Dictionary:
 		"sun_glow_strength": 1.6,
 		"ambient_color": Color(0.74, 0.84, 0.94, 1.0),
 		"ambient_sky_contrib": 1.0,
-		"ambient_energy": 0.95,
+		"ambient_energy": 0.84,
 		"tonemap_exposure": 1.04,
 		"fog_color": Color(0.74, 0.87, 0.96, 1.0),
-		"fog_density": 0.00058,
+		"fog_density": 0.00068,
 		"fog_sky_affect": 0.18,
 		"glow_intensity": 0.0,
 		"glow_strength": 0.80,
@@ -57,7 +52,7 @@ static func _preset_day() -> Dictionary:
 		"glow_hdr_scale": 1.60,
 		"light_rot_deg": Vector3(-42.0, -38.0, 0.0),
 		"light_color": Color(1.0, 0.96, 0.88, 1.0),
-		"light_energy": 1.38,
+		"light_energy": 1.49,
 		"night_factor": 0.0,
 		"lights_factor": 0.0,
 		"road_sheen": 0.0,
@@ -77,7 +72,6 @@ static func _preset_day() -> Dictionary:
 		# Twin Towers
 		"twin_emit": 0.85,
 		"twin_refl": 0.58,
-		"twin_sun_dir": Vector3(0.42, 0.62, 0.66),
 		"twin_sky_zenith": Color(0.11, 0.30, 0.52),
 		"twin_sky_horizon": Color(0.68, 0.78, 0.86),
 		"twin_sea_refl": Color(0.06, 0.17, 0.25),
@@ -95,16 +89,15 @@ static func _preset_sunset() -> Dictionary:
 	# with early interior windows & CONRAD/世茂 signs.
 	return {
 		"sky_path": SUNSET_SKY_PATH,
-		"sky_yaw_offset": 0.44,
+		"sky_yaw_offset": 0.38,
 		"sky_exposure": 1.08,
-		"sun_dir": SUNSET_SUN_DIR.normalized(),
 		"sun_color": Color(1.0, 0.68, 0.34, 1.0),
 		"horizon_tint": Color(0.88, 0.56, 0.36, 1.0),
 		"ocean_bounce": Color(0.16, 0.17, 0.24, 1.0),
 		"horizon_blend_strength": 0.36,
 		"sun_glow_strength": 2.45,
-		"ambient_color": Color(0.58, 0.44, 0.46, 1.0),
-		"ambient_sky_contrib": 0.62,
+		"ambient_color": Color(0.48, 0.49, 0.62, 1.0),
+		"ambient_sky_contrib": 0.52,
 		"ambient_energy": 0.80,
 		"tonemap_exposure": 1.08,
 		"fog_color": Color(0.70, 0.48, 0.40, 1.0),
@@ -116,7 +109,7 @@ static func _preset_sunset() -> Dictionary:
 		"glow_hdr_threshold": 1.10,
 		"glow_hdr_scale": 1.75,
 		"light_rot_deg": Vector3(-15.0, 50.0, 0.0),
-		"light_color": Color(1.0, 0.64, 0.34, 1.0),
+		"light_color": Color(1.0, 0.68, 0.42, 1.0),
 		"light_energy": 1.12,
 		"night_factor": 0.48,
 		"lights_factor": 0.50,
@@ -137,7 +130,6 @@ static func _preset_sunset() -> Dictionary:
 		# Twin Towers (matches real sunset photo: sapphire-indigo glass + warm room lights + glowing signs)
 		"twin_emit": 2.05,
 		"twin_refl": 0.56,
-		"twin_sun_dir": SUNSET_SUN_DIR.normalized(),
 		"twin_sky_zenith": Color(0.14, 0.20, 0.38),
 		"twin_sky_horizon": Color(0.88, 0.58, 0.44),
 		"twin_sea_refl": Color(0.08, 0.12, 0.20),
@@ -152,9 +144,8 @@ static func _preset_dawn() -> Dictionary:
 	# Fresh coastal sunrise over the East Taiwan Strait (reuses sunset atlas rotated toward ENE)
 	return {
 		"sky_path": SUNSET_SKY_PATH,
-		"sky_yaw_offset": 0.58,
+		"sky_yaw_offset": -0.05,
 		"sky_exposure": 1.06,
-		"sun_dir": DAWN_SUN_DIR.normalized(),
 		"sun_color": Color(1.0, 0.78, 0.56, 1.0),
 		"horizon_tint": Color(0.84, 0.68, 0.62, 1.0),
 		"ocean_bounce": Color(0.14, 0.24, 0.36, 1.0),
@@ -172,7 +163,7 @@ static func _preset_dawn() -> Dictionary:
 		"glow_bloom": 0.07,
 		"glow_hdr_threshold": 1.15,
 		"glow_hdr_scale": 1.70,
-		"light_rot_deg": Vector3(-14.0, 102.0, 0.0),
+		"light_rot_deg": Vector3(-14.0, -102.0, 0.0),
 		"light_color": Color(1.0, 0.76, 0.54, 1.0),
 		"light_energy": 1.05,
 		"night_factor": 0.28,
@@ -194,7 +185,6 @@ static func _preset_dawn() -> Dictionary:
 		# Twin Towers
 		"twin_emit": 1.45,
 		"twin_refl": 0.58,
-		"twin_sun_dir": DAWN_SUN_DIR.normalized(),
 		"twin_sky_zenith": Color(0.14, 0.26, 0.46),
 		"twin_sky_horizon": Color(0.86, 0.70, 0.64),
 		"twin_sea_refl": Color(0.07, 0.15, 0.24),
@@ -210,13 +200,12 @@ static func _preset_night() -> Dictionary:
 		"sky_path": NIGHT_SKY_PATH,
 		"sky_yaw_offset": 0.0,
 		"sky_exposure": 1.0,
-		"sun_dir": NIGHT_MOON_DIR.normalized(),
 		"sun_color": Color(0.76, 0.87, 1.0, 1.0),
 		"horizon_tint": Color(0.095, 0.145, 0.255, 1.0),
 		"ocean_bounce": Color(0.024, 0.052, 0.105, 1.0),
 		"horizon_blend_strength": 0.54,
 		"sun_glow_strength": 0.95,
-		"ambient_color": Color(0.20, 0.29, 0.46, 1.0),
+		"ambient_color": Color(0.25, 0.33, 0.48, 1.0),
 		"ambient_sky_contrib": 0.45,
 		"ambient_energy": 0.62,
 		"tonemap_exposure": 1.12,
@@ -230,7 +219,7 @@ static func _preset_night() -> Dictionary:
 		"glow_hdr_scale": 1.85,
 		"light_rot_deg": Vector3(-32.0, 154.0, 0.0),
 		"light_color": Color(0.64, 0.79, 1.0, 1.0),
-		"light_energy": 0.58,
+		"light_energy": 0.51,
 		"night_factor": 1.0,
 		"lights_factor": 1.0,
 		"road_sheen": 1.0,
@@ -250,7 +239,6 @@ static func _preset_night() -> Dictionary:
 		# Twin Towers
 		"twin_emit": 2.75,
 		"twin_refl": 0.44,
-		"twin_sun_dir": NIGHT_MOON_DIR.normalized(),
 		"twin_sky_zenith": Color(0.025, 0.055, 0.135),
 		"twin_sky_horizon": Color(0.14, 0.22, 0.36),
 		"twin_sea_refl": Color(0.015, 0.035, 0.085),
@@ -330,16 +318,6 @@ static func _blend_presets(a: Dictionary, b: Dictionary, raw_t: float, hours: fl
 	for k in color_keys:
 		out[k] = (a[k] as Color).lerp(b[k] as Color, t)
 
-	var sd_a := a["sun_dir"] as Vector3
-	var sd_b := b["sun_dir"] as Vector3
-	var sd := sd_a.lerp(sd_b, t)
-	out["sun_dir"] = sd.normalized() if sd.length_squared() > 0.0001 else Vector3(0.0, 0.5, -0.86)
-
-	var tsd_a := a["twin_sun_dir"] as Vector3
-	var tsd_b := b["twin_sun_dir"] as Vector3
-	var tsd := tsd_a.lerp(tsd_b, t)
-	out["twin_sun_dir"] = tsd.normalized() if tsd.length_squared() > 0.0001 else Vector3(0.0, 0.5, 0.86)
-
 	var lr_a := a["light_rot_deg"] as Vector3
 	var lr_b := b["light_rot_deg"] as Vector3
 	out["light_rot_deg"] = Vector3(
@@ -355,6 +333,9 @@ static func _blend_presets(a: Dictionary, b: Dictionary, raw_t: float, hours: fl
 static func evaluate_time(time_hours: float) -> Dictionary:
 	var h := fposmod(time_hours, 24.0)
 	var day := _preset_day()
+	# Match both ends of the daytime arc to the adjacent twilight keyframes.
+	var arc := clampf((h - 7.5) / (15.75 - 7.5), 0.0, 1.0)
+	day["light_rot_deg"] = Vector3(-30.0 - 15.0 * sin(arc * PI), lerpf(-60.0, 28.0, arc), 0.0)
 	var sunset := _preset_sunset()
 	var dawn := _preset_dawn()
 	var night := _preset_night()
@@ -370,14 +351,6 @@ static func evaluate_time(time_hours: float) -> Dictionary:
 		state = _blend_presets(dawn, day, t, h)
 	elif h < 15.75:
 		state = _blend_presets(day, day, 0.0, h)
-		# Gentle daytime sun arc drift so shadows slowly shift while cruising in daytime
-		var arc := clampf((h - 7.5) / (15.75 - 7.5), 0.0, 1.0)
-		var base_rot := state["light_rot_deg"] as Vector3
-		state["light_rot_deg"] = Vector3(
-			lerpf(-28.0, -44.0, sin(arc * PI) * 0.85 + 0.15),
-			lerpf(28.0, -52.0, arc),
-			base_rot.z
-		)
 	elif h < 17.85:
 		var t := _smooth01((h - 15.75) / (17.85 - 15.75))
 		state = _blend_presets(day, sunset, t, h)
@@ -393,6 +366,11 @@ static func evaluate_time(time_hours: float) -> Dictionary:
 	else:
 		state = _blend_presets(night, night, 0.0, h)
 
+	# DirectionalLight3D shines along local -Z. The visible disc and all
+	# specular reflections must follow its opposite axis, including at dawn.
+	var angles: Vector3 = state["light_rot_deg"]
+	state["sun_dir"] = Basis.from_euler(angles * (PI / 180.0)).z
+	state["twin_sun_dir"] = state["sun_dir"]
 	state["phase_name"] = get_phase_name(h)
 	return state
 

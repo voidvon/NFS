@@ -253,14 +253,13 @@ func _walk_named_meshes(node: Node, out: Dictionary) -> void:
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
 		if mi.mesh != null and mi.mesh.get_surface_count() > 0:
-			var arr := mi.mesh.surface_get_arrays(0)
-			if not arr.is_empty():
-				var am := ArrayMesh.new()
-				am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-				var raw_mat := mi.get_surface_override_material(0)
-				if raw_mat == null:
-					raw_mat = mi.mesh.surface_get_material(0)
-				out[node.name] = {"mesh": am, "mat": raw_mat}
+			# Each sky variant has its own mesh. Retain its imported distance LODs.
+			var mesh := mi.mesh
+			if mesh.get_surface_count() > 1:
+				var first := ArrayMesh.new()
+				first.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, mesh.surface_get_arrays(0))
+				mesh = first
+			out[node.name] = {"mesh": mesh, "mat": mi.get_active_material(0)}
 	for c in node.get_children():
 		_walk_named_meshes(c, out)
 

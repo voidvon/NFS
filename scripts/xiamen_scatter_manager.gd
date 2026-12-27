@@ -22,7 +22,6 @@ const MAX_REGIONS_PER_FRAME: int = 3
 const VIS_END_NEAR: float = 840.0
 const VIS_END_FAR: float = 950.0
 const SEA_Y: float = -1.6
-const LAKE_Y: float = 0.15
 const TUNNEL_CLEAR_HEIGHT: float = 7.4
 
 const MODEL_IDS: Array[String] = [
@@ -70,10 +69,12 @@ var _max_z: float = 4400.0
 var _span_x: float = 8100.0
 var _span_z: float = 8900.0
 var _excl_mask: PackedByteArray = PackedByteArray()
+var _ground_shade := PackedByteArray()
 var _ocean_img: Image
 
 # Prototype cache: model_id -> Array[Dictionary{mesh: Mesh, xform: Transform3D, mat: Material, is_foliage: bool}]
 var _proto_parts: Dictionary = {}
+var _distant_trees: Dictionary = {}
 var _pending_loads: Dictionary = {} # model_id -> res_path
 
 # Region streaming: Vector2i -> Dictionary{proto_id: {xforms: Array[Transform3D], colors: Array[Color]}}
@@ -169,15 +170,30 @@ func initialize(world: XiamenWorldManager, track: HuandaoTrackBuilder, quality: 
 	add_child(_landmark_root)
 
 	_cache_tunnels()
+	_ground_shade.resize(MASK_W * MASK_H)
+	_ground_shade.fill(0)
 	_build_exclusion_mask()
-	_scatter_mountain_and_park_regions()
+	var ground := _scatter_mountain_and_park_regions()
 	_build_trackside_props()
 	_build_beach_props()
-	_build_boats()
+	_build_boats(ground)
 	_build_curated_landmarks_and_buildings()
+	_upload_ground_shade()
 
 	_stats["build_ms"] = Time.get_ticks_msec() - t0
 	_stats["regions_total"] = _region_data.size()
+
+
+func _upload_ground_shade() -> void:
+	# Reuse the placement grid, with texel centres aligned to _world_to_mask.
+	# Only the terrain samples this map. Bridges and the race surface stay clear.
+	var scale_x := float(MASK_W - 1) / (MASK_W * _span_x)
+	var scale_z := float(MASK_H - 1) / (MASK_H * _span_z)
+	var uv := Vector4(scale_x, scale_z, 0.5 / MASK_W - _min_x * scale_x, 0.5 / MASK_H - _min_z * scale_z)
+	var image := Image.create_from_data(MASK_W, MASK_H, false, Image.FORMAT_R8, _ground_shade)
+	_world.terrain_material.set_shader_parameter("ground_shade", ImageTexture.create_from_image(image))
+	_world.terrain_material.set_shader_parameter("shade_uv", uv)
+	_ground_shade.clear()
 
 
 func build_priority_regions(spawn_pos: Vector3) -> void:
@@ -304,6 +320,13 @@ func _register_proto_from_scene(mid: String, scene: PackedScene) -> void:
 	root.free()
 	if not parts.is_empty():
 		_proto_parts[mid] = parts
+		if mid in ["tree_evergreen", "tree_green", "tree_pink"]:
+			for p in parts:
+				if p.mat is ShaderMaterial:
+					_distant_trees[mid] = {
+						"mesh": _distant_tree_mesh(mid), "mat": p.mat, "xform": p.xform
+					}
+					break
 
 
 func _collect_mesh_parts(node: Node, parent_xf: Transform3D, mid: String, out: Array[Dictionary]) -> void:
@@ -602,6 +625,8 @@ func _rasterize_segment(a: Vector2, b: Vector2, half_w: float, bit: int) -> void
 		var t := float(s) / float(steps)
 		var cx := int(round(lerpf(float(ga.x), float(gb.x), t)))
 		var cy := int(round(lerpf(float(ga.y), float(gb.y), t)))
+		if bit == BIT_BUILDING:
+			_ground_shade[cy * MASK_W + cx] = 255
 		var z0 := maxi(0, cy - r_px)
 		var z1 := mini(MASK_H - 1, cy + r_px)
 		var x0 := maxi(0, cx - r_px)
@@ -715,6 +740,10 @@ func _add_to_region(mid: String, xf: Transform3D, col: Color, audit_radius: floa
 	var entry: Dictionary = bucket[mid]
 	(entry["xforms"] as Array[Transform3D]).append(xf)
 	(entry["colors"] as Array[Color]).append(col)
+	if mid.begins_with("tree_") or mid.begins_with("rock_"):
+		var cell := _world_to_mask(xf.origin.x, xf.origin.z)
+		var slot := cell.y * MASK_W + cell.x
+		_ground_shade[slot] = maxi(_ground_shade[slot], 145)
 	if audit_radius > 0.0:
 		_placed_audit_records.append({
 			"pos": xf.origin,
@@ -728,6 +757,29 @@ func _add_to_region(mid: String, xf: Transform3D, col: Color, audit_radius: floa
 func _plant_surface(ground: TriangleMesh, x: float, z: float) -> Vector2:
 	var hit := ground.intersect_segment(Vector3(x, 260, z), Vector3(x, -6, z))
 	return Vector2(hit.position.y, absf(hit.normal.y)) if not hit.is_empty() else Vector2(SEA_Y, 0.0)
+
+
+# Two fixed crossing planes, using the same atlas, shading and tint as the
+# nearby crown. Green and pink share a branch atlas with bark in the lower right.
+func _distant_tree_mesh(mid: String) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for axis in [Vector3.RIGHT, Vector3.BACK]:
+		if mid == "tree_evergreen":
+			_tree_card(st, axis, 5.5, -0.2, 6.7, Rect2(0.004, 0.004, 0.242, 0.242))
+		else:
+			_tree_card(st, axis.rotated(Vector3.UP, 0.35), 0.43, 0.0, 5.6, Rect2(0.79, 0.65, 0.11, 0.34))
+			var branch := Rect2(0.007, 0.507 if mid == "tree_pink" else 0.007, 0.486, 0.486)
+			_tree_card(st, axis, 8.2, 1.8, 10.1, branch)
+			_tree_card(st, axis.rotated(Vector3.UP, PI * 0.25), 6.5, 2.2, 9.2, branch)
+	st.index()
+	return st.commit()
+
+
+func _tree_card(st: SurfaceTool, axis: Vector3, width: float, bottom: float, top: float, uv: Rect2) -> void:
+	for corner: Vector2 in [Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.ZERO, Vector2.ONE, Vector2.DOWN]:
+		st.set_uv(uv.position + corner * uv.size)
+		st.add_vertex(axis * ((corner.x - 0.5) * width) + Vector3.UP * lerpf(top, bottom, corner.y))
 
 
 # Four intersecting sprays from the evergreen atlas share one mesh and material.
@@ -752,7 +804,12 @@ func _grove_mesh() -> ArrayMesh:
 			st.add_vertex(Vector3(p.x, (1.0 - corner.y) * float(card[3]) - 1.6, p.y))
 		for idx: int in [0, 1, 2, 0, 2, 3]:
 			st.add_index(i * 4 + idx)
-	return st.commit()
+	# Distant hills only need the two perpendicular cards. Reuse the vertices
+	# and change the index buffer per block, without another draw or shadow pass.
+	var mesh := ArrayMesh.new()
+	var far_indices := PackedInt32Array([0, 1, 2, 0, 2, 3, 8, 9, 10, 8, 10, 11])
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, st.commit_to_arrays(), [], {0.65: far_indices})
+	return mesh
 
 
 func _build_hill_canopy(faces: PackedVector3Array) -> void:
@@ -762,10 +819,12 @@ func _build_hill_canopy(faces: PackedVector3Array) -> void:
 			for part in _proto_parts[mid]:
 				if part.mat is ShaderMaterial:
 					_world.hill_materials.append(part.mat)
+					part.mat.set_shader_parameter("breeze", _quality != "low" and not OS.has_feature("web"))
 					if mid == "tree_evergreen":
 						leaves = part.mat.duplicate()
 	if leaves == null:
 		return
+	leaves.set_shader_parameter("breeze", false)
 	leaves.set_shader_parameter("center", Vector3(0, 5, 0))
 	leaves.set_shader_parameter("extent", Vector3(7, 6, 7))
 	_world.hill_materials.append(leaves)
@@ -832,10 +891,10 @@ func _build_hill_canopy(faces: PackedVector3Array) -> void:
 	_stats["groves"] = total
 
 
-func _scatter_mountain_and_park_regions() -> void:
+func _scatter_mountain_and_park_regions() -> TriangleMesh:
 	var faces := _world.get_planting_faces()
 	if faces.is_empty():
-		return
+		return null
 	var ground := TriangleMesh.new()
 	ground.create_from_faces(faces)
 	_build_hill_canopy(faces)
@@ -1063,6 +1122,7 @@ func _scatter_mountain_and_park_regions() -> void:
 	_stats["trees"] = tree_count
 	_stats["bushes"] = bush_count
 	_stats["rocks"] = rock_count
+	return ground
 
 
 func _build_trackside_props() -> void:
@@ -1346,18 +1406,34 @@ func _build_beach_props() -> void:
 	_stats["beach_sets"] = beach_detail
 
 
-func _build_boats() -> void:
+func _build_boats(ground: TriangleMesh) -> void:
 	var fish_xf: Array[Transform3D] = []
 	var speed_xf: Array[Transform3D] = []
+	var moorings := PackedVector2Array()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 12345
 
+	# Keep room for two full-length hulls and their wavelets at any heading.
+	var reserve_berth := func(point: Vector2) -> bool:
+		for other in moorings:
+			if point.distance_squared_to(other) < 40.0 * 40.0:
+				return false
+		moorings.append(point)
+		return true
+
 	var try_place_boat := func(x: float, z: float, yaw: float, is_fish: bool, sc: float = 1.0) -> bool:
-		# Ensure full boat hull sits cleanly in open sea (not clipping coastline!)
-		if is_dry_ocean(x, z) or is_dry_ocean(x + 16.0, z) or is_dry_ocean(x - 16.0, z) or is_dry_ocean(x, z + 16.0) or is_dry_ocean(x, z - 16.0):
-			return false
+		# Beach fills and road embankments in the rendered DEM can extend past
+		# the water mask. Reuse the planting mesh and test the hull footprint.
+		for offset: Vector2 in [Vector2.ZERO, Vector2.LEFT, Vector2.RIGHT, Vector2.UP, Vector2.DOWN]:
+			var p := Vector2(x, z) + offset * (16.0 * maxf(sc, 1.0))
+			if is_dry_ocean(p.x, p.y):
+				return false
+			if ground != null and _plant_surface(ground, p.x, p.y).x > SEA_Y:
+				return false
 		var y_base := (SEA_Y - 1.35 * sc) if is_fish else (SEA_Y - 0.72 * sc)
 		var b := Basis.from_euler(Vector3(rng.randf_range(-0.02, 0.02), yaw, rng.randf_range(-0.02, 0.02))).scaled(Vector3.ONE * sc)
+		if not reserve_berth.call(Vector2(x, z)):
+			return false
 		if is_fish:
 			fish_xf.append(Transform3D(b, Vector3(x, y_base, z)))
 		else:
@@ -1405,7 +1481,9 @@ func _build_boats() -> void:
 
 	# 4. Yundang Lake (lakes[9]) calm speedboats
 	var lakes: Array = _world.overview.get("lakes", [])
+	var lake_y := XiamenWorldManager.LAKE_SURFACE
 	if lakes.size() > 9:
+		lake_y = float(lakes[9].get("water_y", lake_y)) + 9 * XiamenWorldManager.LAKE_LAYER_STEP
 		var lpts := _to_vec2_array((lakes[9] as Dictionary).get("pts", []))
 		if lpts.size() >= 3:
 			var lbb := Rect2(lpts[0], Vector2.ZERO)
@@ -1417,15 +1495,43 @@ func _build_boats() -> void:
 				tries += 1
 				var lx := rng.randf_range(lbb.position.x, lbb.end.x)
 				var lz := rng.randf_range(lbb.position.y, lbb.end.y)
-				if Geometry2D.is_point_in_polygon(Vector2(lx, lz), lpts) and Geometry2D.is_point_in_polygon(Vector2(lx + 24.0, lz), lpts) and Geometry2D.is_point_in_polygon(Vector2(lx - 24.0, lz), lpts):
-					var yaw := rng.randf() * TAU
-					speed_xf.append(Transform3D(Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3.ONE * 0.55), Vector3(lx, LAKE_Y - 0.35, lz)))
-					done += 1
+				var center := Vector2(lx, lz)
+				var clear := true
+				for offset: Vector2 in [Vector2.ZERO, Vector2.LEFT, Vector2.RIGHT, Vector2.UP, Vector2.DOWN]:
+					if not Geometry2D.is_point_in_polygon(center + offset * 10.0, lpts):
+						clear = false
+						break
+				if not clear or not reserve_berth.call(center):
+					continue
+				var yaw := rng.randf() * TAU
+				speed_xf.append(Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3.ONE * 0.55), Vector3(lx, lake_y - 0.40, lz)))
+				done += 1
 
-	for xf in fish_xf:
-		_add_to_region("boat_fishing", xf, Color.WHITE)
-	for xf in speed_xf:
-		_add_to_region("boat_speedboat", xf, Color.WHITE)
+	# All moored hulls in a cell share a single two-triangle waterline mesh.
+	var ripples := _quality != "low" and not OS.has_feature("web")
+	if ripples:
+		var waterline := ShaderMaterial.new()
+		waterline.shader = preload("res://shaders/xiamen_waterline.gdshader")
+		_proto_parts["waterline"] = [{
+			"mesh": PlaneMesh.new(), "mat": waterline, "xform": Transform3D.IDENTITY, "is_foliage": false
+		}]
+	for mid in ["boat_fishing", "boat_speedboat"]:
+		if not _proto_parts.has(mid):
+			continue
+		var fishing: bool = mid == "boat_fishing"
+		for xf: Transform3D in (fish_xf if fishing else speed_xf):
+			_add_to_region(mid, xf, Color.WHITE)
+			if ripples:
+				# Fishing boats run along local X, speedboats along Z. Keep
+				# the wavelets horizontal even when the boat is heeled.
+				var axis := xf.basis.x if fishing else xf.basis.z
+				var scale := axis.length()
+				axis.y = 0.0
+				var size := Vector3(5.2, 1.0, 16.0) if fishing else Vector3(3.2, 1.0, 9.6)
+				var basis := Basis.looking_at(axis, Vector3.UP).scaled_local(size * scale)
+				var pos := xf.origin
+				pos.y = (lake_y if pos.y > SEA_Y else SEA_Y) + 0.035
+				_add_to_region("waterline", Transform3D(basis, pos), Color.WHITE)
 	_stats["boats"] = fish_xf.size() + speed_xf.size()
 	if not fish_xf.is_empty():
 		_stats["sample_boat"] = [fish_xf[0].origin.x, fish_xf[0].origin.y, fish_xf[0].origin.z]
@@ -1531,12 +1637,13 @@ func _instantiate_region(rk: Vector2i) -> void:
 		var mid: String = str(mid_var)
 		var entry: Dictionary = bucket[mid]
 		var vis_end := VIS_END_FAR if (mid == "tree_pine_chn" or mid == "rock_mountain_big" or mid == "tree_evergreen") else VIS_END_NEAR
-		if _track != null and _track.is_stage_track:
-			if mid.begins_with("bush_") or mid.begins_with("plant_") or mid in ["flowerbed", "park_bench"]:
-				vis_end = 240.0 if _quality == "low" or OS.has_feature("web") else 350.0
+		if mid == "waterline":
+			vis_end = 380.0
+		if mid.begins_with("bush_") or mid.begins_with("plant_") or mid in ["flowerbed", "park_bench"]:
+			vis_end = 240.0 if _quality == "low" or OS.has_feature("web") else 350.0
 		# Use the existing short-range sun cascade for trunks and crowns on desktop.
 		var shadow := mid.begins_with("tree_") and _quality != "low" and not OS.has_feature("web")
-		_emit_proto_multimesh(node, mid, mid, entry["xforms"], entry["colors"], vis_end, shadow)
+		_emit_proto_multimesh(node, mid, entry["xforms"], entry["colors"], vis_end, shadow)
 	if _world.stage_scenery != null:
 		_world.stage_scenery.build_region(rk, node)
 	_region_root.add_child(node)
@@ -1549,11 +1656,10 @@ func _uses_instance_color(mid: String) -> bool:
 
 func _emit_proto_multimesh(
 	parent: Node3D,
-	base_name: String,
 	mid: String,
 	xforms: Array[Transform3D],
 	colors: Array[Color],
-	_vis_end: float,
+	vis_end: float,
 	cast_shadow: bool
 ) -> void:
 	if xforms.is_empty() or not _proto_parts.has(mid):
@@ -1561,37 +1667,50 @@ func _emit_proto_multimesh(
 	var use_col := (colors.size() == xforms.size()) and _uses_instance_color(mid)
 	var palette := Color(0.56, 0.60, 0.55) if mid.begins_with("bush_") else Color.WHITE
 	var parts: Array = _proto_parts[mid]
-	for pi in range(parts.size()):
-		var p: Dictionary = parts[pi]
+	var distant := _distant_trees.has(mid)
+	var switch_at := 0.0
+	var bounds := AABB()
+	if distant:
+		# Both ranges must measure from the same point. Include the region's
+		# radius so no tree close to the camera ever switches to a card.
+		var local: AABB = _distant_trees[mid].xform * _distant_trees[mid].mesh.get_aabb()
+		for part in parts:
+			local = local.merge(part.xform * part.mesh.get_aabb())
+		bounds = xforms[0] * local
+		for xf in xforms:
+			bounds = bounds.merge(xf * local)
+		# Keep all full trees inside the 150 m maximum shadow distance. Low
+		# quality and Web skip tree shadows and can switch a little earlier.
+		var near_distance := 160.0 if cast_shadow else 110.0
+		switch_at = near_distance + bounds.size.length() * 0.5
+	for pi in range(parts.size() + int(distant)):
+		var far_tree := pi == parts.size()
+		var p: Dictionary = _distant_trees[mid] if far_tree else parts[pi]
 		var part_xf: Transform3D = p["xform"]
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
 		mm.use_colors = use_col
 		mm.mesh = p["mesh"] as Mesh
 		mm.instance_count = xforms.size()
-		# Tight per-250m-cell world AABB gives accurate frustum culling without altering any model geometry.
-		var c_aabb := AABB()
-		var has_aabb := false
 		for i in range(xforms.size()):
 			var xf := xforms[i] * part_xf
 			mm.set_instance_transform(i, xf)
 			if use_col:
 				mm.set_instance_color(i, colors[i] * palette)
-			var pt := xf.origin
-			if not has_aabb:
-				c_aabb = AABB(pt, Vector3.ZERO)
-				has_aabb = true
-			else:
-				c_aabb = c_aabb.expand(pt)
 		var mmi := MultiMeshInstance3D.new()
-		mmi.name = "%s_p%d" % [base_name, pi]
+		mmi.name = mid + "_far" if far_tree else "%s_p%d" % [mid, pi]
 		mmi.multimesh = mm
-		if has_aabb:
-			mmi.custom_aabb = c_aabb.grow(16.0)
+		if distant:
+			mmi.custom_aabb = bounds
+		if not far_tree and p.is_foliage:
+			# Preserve the near silhouette, but let the imported branch LODs
+			# take over before the whole region switches to crossed cards.
+			mmi.lod_bias = 0.34
 		mmi.material_override = p["mat"] as Material
-		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mmi.visibility_range_end = _vis_end if _track != null and _track.is_stage_track else 0.0
-		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+		if far_tree or not cast_shadow:
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mmi.visibility_range_begin = switch_at if far_tree else 0.0
+		mmi.visibility_range_end = switch_at if distant and not far_tree else vis_end
 		parent.add_child(mmi)
 
 

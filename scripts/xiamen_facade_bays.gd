@@ -1,6 +1,6 @@
 extends RefCounted
 
-## One repeating architectural bay per material. Each linear channel is a
+## One repeating architectural bay per array layer. Each linear channel is a
 ## light-weighted coverage: plaster/brick, stone trim, glass, painted metal.
 ## Bake the recess shadows once, so a distant block costs the same two texture
 ## reads as a close one, without individual window meshes or additional passes.
@@ -10,10 +10,45 @@ const GLASS := Color(0, 0, 1, 0)
 const METAL := Color(0, 0, 0, 1)
 const SIZE := 128
 
-var _bay := Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
+# Window tint, trim, indoor light and masonry texture. UV2 stores the
+# array layer and the masonry index, both constant across a whole wall.
+const STYLES := {
+	"brick_warm": ["3e4a4f", "decbb2", 0.83, 1],
+	"coastal_stucco": ["425865", "ede9df", 0.85, 0],
+	"modern_light": ["435664", "e7e6df", 0.87, 0],
+	"modern_glass": ["47637b", "b7ccd5", 0.73, 2],
+	"office_fins": ["3e5966", "ced6d6", 0.73, 2],
+	"concrete_port": ["3a505d", "aeb6b7", 0.55, 0],
+	"hangar": ["374f5d", "9ca8af", 0.55, 3],
+	"lobby": ["2c414d", "dad6cb", 1.12, 2],
+}
+
+var _bay: Image
+var layers := {}
 
 
-func make_texture(style: String) -> ImageTexture:
+func configure(material: ShaderMaterial) -> void:
+	var images: Array[Image] = []
+	var glass := PackedVector4Array()
+	var trim := PackedVector3Array()
+	for style: String in STYLES:
+		var params: Array = STYLES[style]
+		var pane := Color(params[0]).srgb_to_linear()
+		var frame := Color(params[1]).srgb_to_linear()
+		layers[style] = Vector2(images.size(), params[3])
+		images.append(_make_image(style))
+		glass.append(Vector4(pane.r, pane.g, pane.b, params[2]))
+		trim.append(Vector3(frame.r, frame.g, frame.b))
+	var bays := Texture2DArray.new()
+	bays.create_from_images(images)
+	material.set_shader_parameter("bay", bays)
+	material.set_shader_parameter("glass_palette", glass)
+	material.set_shader_parameter("trim_palette", trim)
+	_bay = null
+
+
+func _make_image(style: String) -> Image:
+	_bay = Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
 	_bay.fill(WALL)
 	match style:
 		"brick_warm":
@@ -29,7 +64,7 @@ func make_texture(style: String) -> ImageTexture:
 		"lobby":
 			_shopfront()
 	_bay.generate_mipmaps()
-	return ImageTexture.create_from_image(_bay)
+	return _bay
 
 
 func _rect(x: int, y: int, width: int, height: int, channel: Color, light := 1.0) -> void:
@@ -87,8 +122,16 @@ func _apartment() -> void:
 	_rect(102, 0, 20, 128, METAL, 0.67)
 	_rect(105, 0, 16, 128, METAL)
 	_rect(105, 25, 14, 52, GLASS, 0.58)
-	for y in range(83, 115, 4):
-		_rect(104, y, 17, 2, STONE, 0.47)
+	# Condenser case, fan and louvres share the existing bay mask.
+	_rect(94, 85, 33, 26, WALL, 0.34)
+	_rect(94, 82, 32, 23, STONE, 0.78)
+	_rect(94, 82, 32, 2, STONE)
+	for y in range(-8, 9):
+		var r := roundi(sqrt(72 - y * y))
+		_rect(105 - r, 94 + y, 2 * r + 1, 1, METAL, 0.53 if y % 2 else 1.0)
+	_rect(103, 92, 5, 5, STONE, 0.54)
+	for y in range(87, 102, 3):
+		_rect(116, y, 7, 1, METAL)
 	_band(120, 3, WALL, 0.56)
 	_band(123, 5, STONE, 0.92)
 

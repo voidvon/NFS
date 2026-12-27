@@ -147,8 +147,7 @@ void fragment() {
 	forest_col = mix(forest_col, turf_col * vec3(0.55, 0.72, 0.50), 0.14 * (1.0 - far_fade * 0.7));
 	forest_col = mix(forest_col * vec3(0.72, 0.86, 0.96), forest_col, smoothstep(0.12, 0.74, n_island * 0.5 + aspect * 0.5));
 
-	vec3 veg_col = ground_cover(wp, turf_col, forest_col, forest_mask, n_grove, n_crown, cam_dist);
-	vec3 col = mix(veg_col, c_sand, sand_mask);
+	vec3 col = ground_cover(wp, turf_col, forest_col, forest_mask, n_grove, n_crown, cam_dist, c_sand, sand_mask);
 
 	// Steep Fujian granite cliffs (dominant-axis texture fetch instead of 3x fbm3)
 	float ridge_boost = smoothstep(ridge_rock_start_y, ridge_rock_start_y + 95.0, wp.y)
