@@ -1,0 +1,207 @@
+extends RefCounted
+
+## Compatibility compiles programs on first draw, including distinct variants for
+## instancing, headlights and tunnel lights. Render under the loading overlay only.
+const CHASE_OFFSET := Vector3(0.0, 1.64, 4.55)
+const MAX_PREVIEW_DISTANCE := 1550.0
+
+
+static func run(
+	world: XiamenWorldManager, track: HuandaoTrackBuilder, player: ArcadeCar, camera: Camera3D
+) -> void:
+	if not LoadingOverlay.is_showing() or track.samples.is_empty() or not player:
+		return
+	var preview := Camera3D.new()
+	preview.name = "WebDrivePreview"
+	preview.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	preview.fov = 104.0
+	preview.near = camera.near
+	preview.far = camera.far * 1.25
+	world.add_child(preview)
+	var samples := _material_samples(world, track, player)
+	preview.add_child(samples)
+
+	# Keep the starting grid fixed, including free roam with auto-acceleration.
+	var paused_cars: Array[ArcadeCar] = []
+	for car in track.light_cars:
+		if is_instance_valid(car) and car.is_physics_processing():
+			paused_cars.append(car)
+			car.set_physics_process(false)
+	var lights: Array[SpotLight3D] = []
+	var travel_lights := Node3D.new()
+	preview.add_child(travel_lights)
+	for lamp in player._headlights:
+		if lamp.visible:
+			lights.append(lamp)
+			var copy := lamp.duplicate() as SpotLight3D
+			copy.position -= CHASE_OFFSET
+			travel_lights.add_child(copy)
+
+	# One extra light at the grid warms the car paint, which the travelling
+	# camera alone cannot cover. Do not move the real car into the tunnel.
+	var overhead := OmniLight3D.new()
+	overhead.omni_range = 34.0
+	overhead.position = Vector3(0, 4, -10)
+	preview.add_child(overhead)
+	var views := _road_views(track)
+	var grid_frames := 2 if track.tunnels.is_empty() else 4
+	var count := grid_frames + views.size()
+	var tree := world.get_tree()
+	for i in count:
+		if not is_instance_valid(world) or not world.is_inside_tree():
+			return
+		if not LoadingOverlay.is_showing():
+			break
+		LoadingOverlay.set_progress(lerpf(0.97, 0.995, float(i) / count), "正在预热赛道光照与材质…")
+		var at_grid := i < grid_frames
+		var pose := player.global_transform if at_grid else views[i - grid_frames]
+		preview.global_transform = pose.translated_local(CHASE_OFFSET)
+		preview.make_current()
+		# Draw once with the headlights on, then once with them off.
+		samples.visible = i < 2
+		overhead.visible = at_grid and i >= 2
+		travel_lights.visible = not at_grid
+		for light in lights:
+			light.visible = at_grid and i % 2 == 0
+		track.update_tunnel_lights(preview.global_position - preview.global_basis.z * 14.0)
+		await RenderingServer.frame_post_draw
+		await tree.process_frame
+
+	if not is_instance_valid(world) or not world.is_inside_tree():
+		return
+	for light in lights:
+		light.show()
+	for car in paused_cars:
+		car.set_physics_process(true)
+	camera.make_current()
+	preview.hide()
+	preview.queue_free()
+	track.update_tunnel_lights(camera.global_position - camera.global_basis.z * 14.0)
+	track.update_road_lights()
+
+
+static func _road_views(track: HuandaoTrackBuilder) -> Array[Transform3D]:
+	var start := track.get_start_sample_index()
+	var finish := track.get_finish_sample_index()
+	var origin := track.get_sample_distance(start)
+	var limit := minf(origin + MAX_PREVIEW_DISTANCE, track.get_sample_distance(finish))
+	var distances: Array[float] = []
+	# Cover the approach, first light activation, portal and interior. Use
+	# sample distances so moving the spawn or changing the route still works.
+	for tunnel: Dictionary in track.tunnels:
+		var entry := track.get_sample_distance(int(tunnel.get("covered_start_idx", tunnel.start_idx)))
+		if entry < origin or entry > limit:
+			continue
+		for offset: float in [-94.0, -78.0, -44.0, -24.0, -4.0, 80.0]:
+			distances.append(entry + offset)
+		# The exit mixes the last overhead lights with open-road materials.
+		# Only preview the first tunnel, even if its far portal is past the
+		# approach window. The preview never moves the streaming center.
+		var exit_s := track.get_sample_distance(int(tunnel.get("covered_end_idx", tunnel.end_idx)))
+		for offset: float in [-64.0, -42.0, 0.0, 36.0]:
+			distances.append(exit_s + offset)
+		limit = entry - 110.0
+		break
+	var next := origin + 15.0
+	while next <= limit:
+		distances.append(next)
+		next += 210.0
+	distances.sort()
+	var views: Array[Transform3D] = []
+	var idx := start
+	for distance in distances:
+		if distance < origin or distance > track.get_sample_distance(finish):
+			continue
+		while idx < finish and track.get_sample_distance(idx) < distance:
+			idx += 1
+		views.append(track.get_sample_transform(idx))
+	return views
+
+
+static func _material_samples(
+	world: XiamenWorldManager, track: HuandaoTrackBuilder, player: ArcadeCar
+) -> Node3D:
+	var root := Node3D.new()
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.35, 0.35)
+	# Cover first boost (including AI) and buildings entering the headlight cone.
+	if player._jet_material:
+		_sample_mesh(root, quad, player._jet_material, Vector3(0, -1, -16))
+	for key in ["facade", "bldg_struct"]:
+		var mat := world._bldg_mats.get(key) as Material
+		if mat:
+			_sample_mesh(root, quad, mat, Vector3(1, -1, -16))
+
+	# The towers can first appear kilometres later. Use their existing materials
+	# outside the headlight cone, including the directional shadow pass.
+	var towers := world._twin_towers_root
+	if towers:
+		for key in ["tower_mat", "emall_glass_mat", "sign_mat"]:
+			_sample_mesh(root, quad, towers.get_meta(key), Vector3(20, 4, -16), true)
+
+	var sky := world.get_sky_atmosphere()
+	if sky and sky._heli_night_fx:
+		for item in sky._heli_night_fx.get_children():
+			if item is MeshInstance3D:
+				_sample_mesh(root, quad, item.mesh.surface_get_material(0), Vector3(1, 1, -70))
+	# During dynamic dusk the lens crosses its visibility threshold just after
+	# launch. The spray and lens shaders each need only one representative draw.
+	if player._night_front_flare_mat:
+		_sample_mesh(root, quad, player._night_front_flare_mat, Vector3(0, 0, -12))
+	for car in track.light_cars:
+		if is_instance_valid(car) and car._rain_wetness > 0.0 and car._spray_allowed and car._spray_trail and car._spray_material:
+			var spray_mm := MultiMesh.new()
+			spray_mm.transform_format = MultiMesh.TRANSFORM_3D
+			spray_mm.use_colors = true
+			spray_mm.use_custom_data = true
+			spray_mm.mesh = quad
+			spray_mm.instance_count = 1
+			spray_mm.set_instance_transform(0, Transform3D.IDENTITY)
+			spray_mm.set_instance_color(0, Color(1.0, 0.5, 0.0, 0.0))
+			spray_mm.set_instance_custom_data(0, Color(0.0, 0.5, 1.2, 0.5))
+			var spray_sample := MultiMeshInstance3D.new()
+			spray_sample.multimesh = spray_mm
+			spray_sample.material_override = car._spray_material
+			spray_sample.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			spray_sample.position = Vector3(0, 0, -12)
+			root.add_child(spray_sample)
+			break
+
+	# Use the same materials and instanced path as the streamed models, without
+	# loading extra assets or constructing the distant regions themselves.
+	var scatter := world.get_scatter_manager()
+	var materials := {}
+	for parts in scatter._proto_parts.values() + track._prop_protos.values():
+		for part in parts:
+			if part.mat:
+				materials[part.mat] = true
+	for part in scatter._distant_trees.values():
+		if part.mat:
+			materials[part.mat] = true
+	var group := MultiMesh.new()
+	group.transform_format = MultiMesh.TRANSFORM_3D
+	group.mesh = quad
+	group.instance_count = 1
+	group.set_instance_transform(0, Transform3D.IDENTITY)
+	var i := 0
+	for material: Material in materials:
+		var sample := MultiMeshInstance3D.new()
+		sample.multimesh = group
+		sample.material_override = material
+		# Inside the cone as well as the camera frustum, even in daylight.
+		sample.position = Vector3((i % 16 - 8) * 0.4, floorf(i / 16.0) * 0.4 - 2.0, -18)
+		root.add_child(sample)
+		i += 1
+	return root
+
+
+static func _sample_mesh(
+	parent: Node3D, mesh: Mesh, material: Material, pos: Vector3, cast_shadows := false
+) -> void:
+	var sample := MeshInstance3D.new()
+	sample.mesh = mesh
+	sample.material_override = material
+	if not cast_shadows:
+		sample.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	sample.position = pos
+	parent.add_child(sample)

@@ -14,6 +14,15 @@ const DEFAULT_UNLOCKED_STAGE_COUNT: int = 8  # All 8 stages unlocked for immedia
 const CAMERA_VIEW_COUNT: int = 4
 const CONTROL_MODE_TILT: String = "tilt"
 const CONTROL_MODE_BUTTONS: String = "buttons"
+const WEB_TILT_HINTS := {
+	"gesture": "轻触屏幕，允许访问运动传感器",
+	"permission": "请允许浏览器访问运动传感器",
+	"waiting": "正在连接重力感应",
+	"insecure": "重力感应需要 HTTPS 安全连接",
+	"denied": "请允许网站访问运动传感器后重试",
+	"timeout": "未收到运动数据，点击操控方式重试",
+	"unsupported": "此浏览器无法使用重力感应",
+}
 const RACE_MODE_SPRINT: String = "sprint"
 const RACE_MODE_TIME_TRIAL: String = "time_trial"
 const TIME_MODE_DAY: String = "day"
@@ -62,11 +71,13 @@ const RACE_STAGES: Array[Dictionary] = [
 		"hero_title": "鹭江老城初试",
 		"subtitle_en": "LUJIANG HARBOR · STAGE 01",
 		"location": "双子塔 → 鹭江道 → 思明老城",
-		"length_km": 3.7,
+		"length_km": 3.8,
 		"difficulty": 2,
 		"target_rank": 3,
 		"time_mode": "fixed",
 		"time_hours": 17.85,
+		"weather": "rain",
+		"rain_intensity": 0.88,
 		"is_circuit": false,
 		"race_mode": RACE_MODE_SPRINT,
 		"bg_texture": "res://assets/ui/race_select/bg_stage_01.jpg",
@@ -134,7 +145,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"hero_title": "梅海岭盘山战",
 		"subtitle_en": "MEIHAILING TOUGE · STAGE 05",
 		"location": "文屏 → 梅海岭登顶 → 东山水库",
-		"length_km": 4.1,
+		"length_km": 4.2,
 		"difficulty": 4,
 		"target_rank": 2,
 		"time_mode": "fixed",
@@ -326,6 +337,11 @@ var unlocked_race_stage_count: int = DEFAULT_UNLOCKED_STAGE_COUNT
 var time_of_day: String = TIME_MODE_DYNAMIC
 var dynamic_time_hours: float = 16.0  # Starts in golden afternoon -> flows smoothly into sunset & night
 var mobile_control_mode: String = CONTROL_MODE_BUTTONS
+var web_tilt_hint: String = ""
+var web_tilt_deg: float = NAN
+var _web_tilt: JavaScriptObject
+var _web_ipad_checked: bool = false
+var _web_is_ipad: bool = false
 var tilt_sensitivity: float = 1.0
 var tilt_zero_offset_deg: float = 0.0
 var desktop_auto_accelerate: bool = false
@@ -363,6 +379,7 @@ func _ready() -> void:
 	_reset_settings_to_defaults()
 	_reset_progress_state_to_defaults()
 	_load_user_settings()
+	_sync_web_tilt()
 	_load_user_progress()
 	apply_audio_settings()
 	apply_frame_rate_settings()
@@ -390,6 +407,8 @@ func _notification(what: int) -> void:
 
 
 func _process(delta: float) -> void:
+	if _web_tilt != null:
+		_poll_web_tilt()
 	if _fps_layer == null or not show_fps_overlay:
 		return
 	_fps_accum_t += delta
@@ -547,12 +566,77 @@ func _update_fps_overlay_dock() -> void:
 
 
 func is_mobile_platform() -> bool:
-	return (
+	if (
 		OS.has_feature("android")
 		or OS.has_feature("ios")
 		or OS.has_feature("web_android")
 		or OS.has_feature("web_ios")
-	)
+	):
+		return true
+	if OS.has_feature("web"):
+		if not _web_ipad_checked:
+			_web_ipad_checked = true
+			if Engine.has_singleton("JavaScriptBridge"):
+				var bridge: Object = Engine.get_singleton("JavaScriptBridge")
+				_web_is_ipad = bool(
+					bridge.call(
+						"eval",
+						"navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1",
+						true
+					)
+				)
+		return _web_is_ipad
+	return false
+
+
+func _stop_web_tilt() -> void:
+	if _web_tilt != null:
+		_web_tilt.stop()
+		_web_tilt = null
+	web_tilt_deg = NAN
+
+
+func _exit_tree() -> void:
+	_stop_web_tilt()
+
+
+func _sync_web_tilt() -> void:
+	_stop_web_tilt()
+	web_tilt_hint = ""
+	if not OS.has_feature("web") or not is_mobile_platform() or mobile_control_mode != CONTROL_MODE_TILT:
+		return
+	if Engine.has_singleton("JavaScriptBridge"):
+		var bridge: Object = Engine.get_singleton("JavaScriptBridge")
+		if not bool(bridge.call("eval", "Boolean(window.ludaoTilt)", true)):
+			bridge.call("eval", FileAccess.get_file_as_string("res://scripts/web_tilt.js"), true)
+		_web_tilt = bridge.call("get_interface", "ludaoTilt")
+	if _web_tilt == null:
+		web_tilt_hint = WEB_TILT_HINTS["unsupported"]
+		return
+	_web_tilt.start()
+	_poll_web_tilt(false)
+
+
+func _poll_web_tilt(notify: bool = true) -> void:
+	var sample: Variant = _web_tilt.read()
+	web_tilt_deg = NAN
+	if sample == null:
+		return
+	var previous_hint := web_tilt_hint
+	if sample is float or sample is int:
+		web_tilt_deg = float(sample)
+		web_tilt_hint = ""
+	else:
+		web_tilt_hint = WEB_TILT_HINTS.get(sample, WEB_TILT_HINTS["unsupported"])
+		if sample not in ["gesture", "permission", "waiting"]:
+			_stop_web_tilt()
+	if notify and previous_hint != web_tilt_hint:
+		mobile_controls_changed.emit()
+
+
+func get_active_mobile_control_mode() -> String:
+	# Keep the saved preference intact when this browser cannot deliver tilt.
+	return mobile_control_mode if web_tilt_hint.is_empty() else CONTROL_MODE_BUTTONS
 
 
 func set_mobile_control_mode(mode: String) -> void:
@@ -560,18 +644,24 @@ func set_mobile_control_mode(mode: String) -> void:
 	if mobile_control_mode == norm:
 		return
 	mobile_control_mode = norm
+	_sync_web_tilt()
 	_save_user_settings()
 	mobile_controls_changed.emit()
 
 
 func toggle_mobile_control_mode() -> String:
+	if not web_tilt_hint.is_empty():
+		if _web_tilt == null:
+			_sync_web_tilt()
+			mobile_controls_changed.emit()
+		return get_active_mobile_control_mode()
 	var next_mode := CONTROL_MODE_BUTTONS if mobile_control_mode == CONTROL_MODE_TILT else CONTROL_MODE_TILT
 	set_mobile_control_mode(next_mode)
-	return mobile_control_mode
+	return get_active_mobile_control_mode()
 
 
 func get_mobile_control_mode_label() -> String:
-	return "重力感应" if mobile_control_mode == CONTROL_MODE_TILT else "屏幕按键"
+	return "重力感应" if get_active_mobile_control_mode() == CONTROL_MODE_TILT else "屏幕按键"
 
 
 func set_tilt_sensitivity(val: float) -> void:
@@ -927,6 +1017,7 @@ func reload_user_data() -> void:
 	_reset_settings_to_defaults()
 	_reset_progress_state_to_defaults()
 	_load_user_settings()
+	_sync_web_tilt()
 	_load_user_progress()
 	if not _garage_cars.is_empty() and not has_garage_car(selected_car_id):
 		selected_car_id = str(_garage_cars[0]["id"])
@@ -1375,7 +1466,11 @@ func apply_graphics_settings_to_viewport(vp: Viewport = null, is_showroom: bool 
 	target_vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 	target_vp.scaling_3d_scale = scale_3d
 	target_vp.msaa_3d = int(prof["msaa_3d"]) as Viewport.MSAA
-	target_vp.screen_space_aa = int(prof["screen_space_aa"]) as Viewport.ScreenSpaceAA
+	target_vp.screen_space_aa = (
+		Viewport.SCREEN_SPACE_AA_DISABLED
+		if OS.has_feature("web")
+		else (int(prof["screen_space_aa"]) as Viewport.ScreenSpaceAA)
+	)
 	target_vp.anisotropic_filtering_level = int(prof["anisotropy"]) as Viewport.AnisotropicFiltering
 	target_vp.use_debanding = bool(prof["debanding"])
 

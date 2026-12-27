@@ -10,6 +10,7 @@ extends CharacterBody3D
 #   and DriftAngularFactor=0.005 yaw isolation (`0x112630`)
 # - DriftController (`0xf6060..0xf6e4e`): 0.75s arming window, continuous slide hold, smooth grip regain
 # - Engine (`0xe65d0`) & Nitro (`0xef600`) with strict drift-only nitro recharge
+const TireSprayTrailScript := preload("res://scripts/tire_spray_trail.gd")
 const WORLD_SPEED_DIVISOR: float = 1.45
 const TIRE_SUBSTEPS: int = 4
 const GRAVITY: float = 28.0
@@ -253,6 +254,14 @@ var _night_front_flare_mat: ShaderMaterial
 var _night_rear_flare_mat: ShaderMaterial
 var _is_night_mode: bool = false
 var _lights_factor: float = 0.0
+var _rain_wetness: float = 0.0
+var _spray_allowed: bool = true
+var _spray_trail: TireSprayTrail = null
+var _spray_material: ShaderMaterial = null
+var _spray_color: Color = Color(0.68, 0.72, 0.78)
+var _rear_spray_local_l: Vector3 = Vector3(-0.74, 0.03, 1.45)
+var _rear_spray_local_r: Vector3 = Vector3(0.74, 0.03, 1.45)
+var _in_tunnel_spray_dry: bool = false
 var _skid_marks: SkidMarkTrail
 var _accent_color: Color = Color(0.96, 0.45, 0.14, 1.0)
 
@@ -465,6 +474,9 @@ func reset_to_transform(xf: Transform3D) -> void:
 		(wr["spin_pivot"] as Node3D).rotation = Vector3.ZERO
 	if _skid_marks != null:
 		_skid_marks.clear_marks()
+	if _spray_trail != null:
+		_spray_trail.clear_spray()
+	_in_tunnel_spray_dry = false
 	reset_physics_interpolation()
 
 
@@ -487,6 +499,9 @@ func _setup_car() -> void:
 	_night_fx_root = null
 	_night_front_flare_mat = null
 	_night_rear_flare_mat = null
+	_spray_trail = null
+	_spray_material = null
+	_in_tunnel_spray_dry = false
 	_is_night_mode = GameState.is_night_mode()
 	_lights_factor = 1.0 if _is_night_mode else 0.0
 
@@ -698,6 +713,39 @@ func _add_lights_and_fx(bsize: Vector3) -> void:
 		_visual_pivot.add_child(flame)
 		_nitro_flames.append(flame)
 
+	_build_tire_spray_fx(bsize)
+
+
+func _build_tire_spray_fx(bsize: Vector3) -> void:
+	# Anchor spray strictly to each model's real RL / RR rear tire contact patches (inside fenders).
+	var fallback_x := maxf(bsize.x * 0.36, 0.64)
+	var fallback_z := bsize.z * 0.34
+	_rear_spray_local_l = Vector3(-fallback_x, 0.03, fallback_z)
+	_rear_spray_local_r = Vector3(fallback_x, 0.03, fallback_z)
+	for wr in _wheel_rigs:
+		var ck: String = str(wr.get("corner", ""))
+		if ck == "RL" or ck == "RR":
+			var hub: Vector3 = wr["hub"]
+			var rad: float = maxf(float(wr.get("radius", 0.33)), 0.24)
+			var contact := Vector3(hub.x, 0.03, hub.z + rad * 0.72)
+			if ck == "RL":
+				_rear_spray_local_l = contact
+			else:
+				_rear_spray_local_r = contact
+
+	_spray_trail = TireSprayTrailScript.new()
+	_spray_trail.name = "RearTireRainSpray"
+	_spray_trail.configure(is_player)
+	add_child(_spray_trail)
+	_spray_material = _spray_trail.spray_material
+	_spray_trail.set_spray_color(_spray_color)
+
+
+func set_rain_spray_enabled(enabled: bool) -> void:
+	_spray_allowed = enabled
+	if not enabled and _spray_trail != null:
+		_spray_trail.clear_spray()
+
 
 func _set_headlight(spot: SpotLight3D, lf: float) -> void:
 	# The two existing spots still light opponents, walls and signs.
@@ -764,9 +812,18 @@ func apply_time_of_day(state: Dictionary) -> void:
 	if state.is_empty():
 		return
 	var lf := clampf(float(state.get("lights_factor", 0.0)), 0.0, 1.0)
+	var wet := clampf(float(state.get("road_wetness", 0.0)), 0.0, 1.0)
+	var nf := clampf(float(state.get("night_factor", 0.0)), 0.0, 1.0)
 	_lights_factor = lf
+	_rain_wetness = wet
 	_is_night_mode = lf >= 0.35
 	var show_fx := lf > 0.03
+
+	_spray_color = Color(0.74, 0.79, 0.84).lerp(Color(0.24, 0.30, 0.40), nf)
+	if _spray_trail != null:
+		_spray_trail.set_spray_color(_spray_color)
+	if _car_visual != null and is_instance_valid(_car_visual):
+		CarPaintEnhancer.set_rain_wetness(_car_visual, wet)
 
 	if _night_fx_root != null and is_instance_valid(_night_fx_root):
 		_night_fx_root.visible = show_fx
@@ -1761,10 +1818,55 @@ func _update_visuals(delta: float, steer: float, braking: bool, slip_deg: float)
 		_jet_material.set_shader_parameter("phase", _jet_phase)
 		_jet_material.set_shader_parameter("jet_length", maxf(0.12, jet_length * boost_power))
 
+func _process(delta: float) -> void:
+	if _spray_trail == null:
+		return
+	if _rain_wetness <= 0.05 and not _spray_trail.visible:
+		return
+	_spray_trail.advance_time(delta)
+	var want_spray := (
+		_spray_allowed
+		and _rain_wetness > 0.05
+		and not _in_tunnel_spray_dry
+		and is_on_floor()
+		and _v_long > 5.0
+		and displayed_kmh > 22.0
+	)
+	if not want_spray:
+		_spray_trail.break_trail()
+		return
+	if not is_player:
+		var cam := get_viewport().get_camera_3d()
+		if cam != null and global_position.distance_squared_to(cam.global_position) > 4900.0:
+			_spray_trail.break_trail()
+			return
+	var xf := get_global_transform_interpolated()
+	var left_w := xf * _rear_spray_local_l
+	var right_w := xf * _rear_spray_local_r
+	var car_right := xf.basis.x.normalized()
+	var road_up := get_floor_normal() if is_on_floor() else Vector3.UP
+	var vel_dir := get_world_velocity_dir()
+	var tail_lit := 0.35 * _lights_factor + (0.65 if _brake_active_state else 0.0)
+	_spray_trail.emit_rear_wheels(
+		left_w,
+		right_w,
+		car_right,
+		road_up,
+		vel_dir,
+		displayed_kmh,
+		_rain_wetness,
+		drift_factor,
+		clampf(tail_lit, 0.0, 1.0)
+	)
+
 
 func _update_ground_surface(delta: float) -> void:
 	var query_interval := 3 if is_player else 10
 	_surf_query_tick = (_surf_query_tick + 1) % query_interval
+	if _surf_query_tick == 0 and _track_builder != null and _rain_wetness > 0.05:
+		_in_tunnel_spray_dry = _track_builder.is_position_in_tunnel(global_position, _track_hint_idx)
+	elif _rain_wetness <= 0.05:
+		_in_tunnel_spray_dry = false
 	if is_on_floor() and _surf_query_tick == 0 and get_world_3d() != null:
 		var detected := ""
 		var space := get_world_3d().direct_space_state
@@ -2032,5 +2134,7 @@ func _apply_brake_lights(braking: bool) -> void:
 				mat.emission = Color(0.95, 0.12, 0.06, 1.0)
 				mat.emission_energy_multiplier = 0.95
 			else:
-				mat.emission_enabled = false
+				# On Web, keep the same shader when a car first brakes in daylight.
+				# Zero energy turns the lens off without relinking the program.
+				mat.emission_enabled = OS.has_feature("web")
 				mat.emission_energy_multiplier = 0.0

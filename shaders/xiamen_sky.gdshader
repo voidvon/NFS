@@ -13,6 +13,8 @@ uniform vec3 horizon_tint : source_color = vec3(0.76, 0.89, 0.98);
 uniform vec3 ocean_bounce : source_color = vec3(0.16, 0.46, 0.68);
 uniform float horizon_blend_strength : hint_range(0.0, 1.0) = 0.42;
 uniform float sun_glow_strength : hint_range(0.0, 4.0) = 1.6;
+uniform float rain_intensity : hint_range(0.0, 1.0) = 0.0;
+uniform vec3 rain_cloud_tint : source_color = vec3(0.30, 0.34, 0.42);
 
 vec3 sample_panel(sampler2D atlas, float panel_v0, float u_local, float v_local) {
 	float u = clamp(u_local, 0.003, 0.997);
@@ -82,9 +84,22 @@ void sky() {
 	vec3 sun_col = sun_color * (pow(sdot, 360.0) * 1.15 + pow(sdot, 24.0) * 0.10 * sun_glow_strength);
 	sky_col += sun_col;
 
+	// Lightweight overcast storm veil when raining (zero extra textures, WebGL 2 safe).
+	if (rain_intensity > 0.001) {
+		float luma = dot(sky_col, vec3(0.299, 0.587, 0.114));
+		sky_col = mix(sky_col, vec3(luma) * 0.94, rain_intensity * 0.46);
+		float dome = smoothstep(0.04, 0.58, max(dir.y, 0.0));
+		vec3 storm_col = mix(horizon_tint * 0.96, rain_cloud_tint, dome);
+		sky_col = mix(sky_col, storm_col, rain_intensity * mix(0.42, 0.72, dome));
+	}
+
 	if (dir.y < 0.0) {
 		float g = clamp(-dir.y * 4.5, 0.0, 1.0);
-		COLOR = mix(horizon_tint * 0.9, ocean_bounce, g);
+		vec3 lower = mix(horizon_tint * 0.9, ocean_bounce, g);
+		if (rain_intensity > 0.001) {
+			lower = mix(lower, rain_cloud_tint * 0.55, rain_intensity * 0.35);
+		}
+		COLOR = lower;
 	} else {
 		COLOR = sky_col;
 	}

@@ -49,6 +49,29 @@ static func set_studio_mode(root: Node, is_studio: bool) -> void:
 			stack.push_back(child)
 
 
+## Updates wet-clearcoat response on an already-enhanced car visual (zero extra texture cost).
+static func set_rain_wetness(root: Node, wetness: float) -> void:
+	if root == null:
+		return
+	var w := clampf(wetness, 0.0, 1.0)
+	var paint_shader := _get_shader()
+	var stack: Array[Node] = [root]
+	while not stack.is_empty():
+		var node: Node = stack.pop_back()
+		if node is MeshInstance3D:
+			var mi := node as MeshInstance3D
+			var mesh := mi.mesh
+			if mesh != null:
+				for s in range(mesh.get_surface_count()):
+					var mat := mi.get_surface_override_material(s)
+					if mat is ShaderMaterial:
+						var sm := mat as ShaderMaterial
+						if sm.shader == paint_shader:
+							sm.set_shader_parameter("rain_wetness", w)
+		for child in node.get_children():
+			stack.push_back(child)
+
+
 static func _walk_and_enhance(node: Node, paint_shader: Shader, is_studio: bool) -> void:
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D

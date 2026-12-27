@@ -109,13 +109,42 @@ void fragment() {
 	vec3 col = mix(road, white_col, white_paint);
 	col = mix(col, yellow_col, yellow_paint);
 	float any_paint = clamp(white_paint + yellow_paint, 0.0, 1.0);
+
+	// Zero-extra-texture rain wetness & organic puddle masks reusing patches/streaks/wheel-paths.
+	// On ring_road COLOR.b marks tunnel interior; keep tunnel asphalt dry inside.
+	float tunnel_dry = ring_road ? smoothstep(0.05, 0.45, COLOR.b) : 0.0;
+	float wet = rain_wetness * (1.0 - tunnel_dry);
+	float puddle = 0.0;
+	if (wet > 0.001) {
+		// Natural mottled puddles pool along wheel ruts, low aggregate patches, and curb gutters.
+		float puddle_field = -patches * 2.55 + streaks * 0.95 + polish * 0.22 + verge * 0.14 - grit * 0.45;
+		puddle = smoothstep(0.08, 0.48, puddle_field) * wet;
+		// Wet asphalt darkens due to internal water-film light absorption while lane markings stay legible.
+		float darken = mix(0.60, 0.86, any_paint);
+		col *= mix(1.0, darken, wet * (0.72 + 0.28 * puddle));
+
+		// Near-camera procedural raindrop ripples inside puddles (skipped beyond 36 m).
+		vec2 slope = rain_puddle_slope(road_position.xz, puddle, length(VERTEX));
+		if (dot(slope, slope) > 1e-6) {
+			vec3 n_world_rip = normalize(vec3(slope.x, 1.0, slope.y));
+			vec3 n_view_rip = normalize((VIEW_MATRIX * vec4(n_world_rip, 0.0)).xyz);
+			NORMAL = normalize(mix(NORMAL, n_view_rip, 0.75));
+		}
+	}
+
 	ALBEDO = OUTPUT_IS_SRGB ? sqrt(col) : col;
 	float texture_wear = 0.70 * grit + 0.68 * patches - 0.07 * polish;
-	ROUGHNESS = clamp(asphalt_roughness() + texture_wear, 0.65, 0.98) - 0.13 * metal;
-	SPECULAR = mix(asphalt_specular(), 0.10, any_paint);
+	float dry_rough = clamp(asphalt_roughness() + texture_wear, 0.65, 0.98) - 0.13 * metal;
+	float wet_rough = mix(clamp(0.32 + 0.34 * grit + 0.22 * patches, 0.24, 0.46), 0.075, puddle);
+	ROUGHNESS = mix(dry_rough, wet_rough, wet);
+	float base_spec = mix(asphalt_specular(), 0.10, any_paint);
+	SPECULAR = mix(base_spec, mix(0.58, 0.88, puddle), wet);
 	float nx = x / hw;
 	float pool = ring_road ? street_light(nx, COLOR.rg) : street_light(nx, COLOR.bb);
-	vec3 em = road_light(ALBEDO, pool);
+	vec3 em = road_light_ex(ALBEDO, pool, puddle, wet);
+	if (wet > 0.001) {
+		em += rain_sky_reflection(normalize(VIEW), normalize(NORMAL), INV_VIEW_MATRIX, puddle, wet);
+	}
 	if (ring_road) {
 		// Ceiling lights remain on in daytime, including on sloped tunnel approaches.
 		float led = smoothstep(0.0, 1.0, COLOR.b) * (1.0 - 0.64 * nx * nx);

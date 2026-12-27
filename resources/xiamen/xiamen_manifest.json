@@ -13,7 +13,7 @@
   "counts": {
     "coast_pts": 473,
     "islets": 4,
-    "roads": 1646,
+    "roads": 1641,
     "buildings": 4066,
     "land_polys": 250,
     "chunks": 160
@@ -26,7 +26,7 @@
     "hangar": 401,
     "coastal_stucco": 62
   },
-  "total_chunk_bytes": 1836129,
+  "total_chunk_bytes": 1836454,
   "overview_file": "res://resources/xiamen/xiamen_overview.json",
   "chunks": [
     {
@@ -288,7 +288,7 @@
       "roads": 12,
       "buildings": 32,
       "land": 3,
-      "bytes": 15101
+      "bytes": 15147
     },
     {
       "cx": -4,
@@ -420,10 +420,10 @@
       "cx": -3,
       "cz": 3,
       "file": "res://resources/xiamen/chunks/chunk_-3_3.json",
-      "roads": 14,
+      "roads": 12,
       "buildings": 0,
       "land": 2,
-      "bytes": 5061
+      "bytes": 4869
     },
     {
       "cx": -3,
@@ -555,10 +555,10 @@
       "cx": -2,
       "cz": 3,
       "file": "res://resources/xiamen/chunks/chunk_-2_3.json",
-      "roads": 14,
+      "roads": 11,
       "buildings": 0,
       "land": 1,
-      "bytes": 6802
+      "bytes": 7273
     },
     {
       "cx": -2,

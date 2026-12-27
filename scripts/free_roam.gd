@@ -1,10 +1,14 @@
 extends Node3D
 
+const RainFxScript := preload("res://scripts/rain_fx_controller.gd")
+const WebDriveWarmup := preload("res://scripts/web_drive_warmup.gd")
+
 var _world: XiamenWorldManager
 var _huandao: HuandaoTrackBuilder
 var _env_bundle: Dictionary = {}
 var _player_car: ArcadeCar
 var _camera: ChaseCamera
+var _rain_fx: Node3D = null
 var _pause_overlay: PauseOverlay
 var _touch_controls: TouchControls
 var _touch_user_enabled: bool = false
@@ -14,6 +18,7 @@ var _hud_area_accum: float = 1.0
 var _last_hud_zone: String = "演武大桥"
 var _time_hours: float = XiamenTimeOfDay.HOUR_DAY
 var _tod_update_accum: float = 0.0
+var _rain_intensity: float = 0.0
 var _accum_drive_dist_m: float = 0.0
 
 @onready var _hud: RacingHud = $HUD/RacingHud
@@ -130,8 +135,14 @@ func _ready() -> void:
 
 	_camera = ChaseCamera.new()
 	add_child(_camera)
-	_apply_graphics_quality()
 	_camera.set_target(_player_car)
+
+	_rain_fx = RainFxScript.new()
+	_rain_fx.name = "RainFxController"
+	add_child(_rain_fx)
+	_rain_fx.setup(_camera, _player_car, _huandao)
+	_rain_fx.set_rain_intensity(_rain_intensity)
+	_apply_graphics_quality()
 
 	_pause_overlay = PauseOverlay.new()
 	_pause_overlay.full_map.waypoint_selected.connect(_jump_to_track_waypoint)
@@ -149,6 +160,7 @@ func _ready() -> void:
 				{"key": "M", "label": "全岛地图"},
 				{"key": "C", "label": "视角"},
 				{"key": "N", "label": "时段"},
+				{"key": "Y", "label": "晴/雨"},
 				{"key": "ESC", "label": "继续"},
 			]
 		)
@@ -168,6 +180,11 @@ func _ready() -> void:
 	if not GameState.graphics_quality_changed.is_connected(_on_graphics_quality_changed):
 		GameState.graphics_quality_changed.connect(_on_graphics_quality_changed)
 	_on_time_mode_changed(GameState.time_of_day)
+
+	if OS.has_feature("web"):
+		await WebDriveWarmup.run(_world, _huandao, _player_car, _camera)
+		if not is_inside_tree():
+			return
 
 	AudioManager.play_music_mode("drive")
 	AudioManager.attach_player_car(_player_car, car_id)
@@ -203,6 +220,21 @@ func _apply_graphics_quality() -> void:
 	XiamenTimeOfDay.apply_graphics_quality(_env_bundle, prof)
 	if _camera != null:
 		_camera.far = float(prof.get("camera_far", 1050.0))
+	var q := GameState.graphics_quality
+	var ripple_q := 0.0 if q == GameState.GRAPHICS_QUALITY_LOW else (
+		0.52 if q == GameState.GRAPHICS_QUALITY_MEDIUM else 1.0
+	)
+	if _huandao != null and is_instance_valid(_huandao):
+		_huandao.set_rain_ripple_quality(ripple_q)
+	if _rain_fx != null and is_instance_valid(_rain_fx):
+		_rain_fx.apply_graphics_quality(q)
+	if _player_car != null and is_instance_valid(_player_car):
+		_player_car.set_rain_spray_enabled(q != GameState.GRAPHICS_QUALITY_LOW)
+
+
+func _toggle_rain_weather() -> void:
+	_rain_intensity = 0.0 if _rain_intensity > 0.05 else 0.88
+	_apply_time_hours(_time_hours)
 
 
 func _on_time_mode_changed(_mode: String) -> void:
@@ -213,11 +245,18 @@ func _on_time_mode_changed(_mode: String) -> void:
 
 func _apply_time_hours(hours: float) -> void:
 	var cars: Array = [_player_car] if _player_car != null else []
-	var state := XiamenTimeOfDay.apply_time_to_scene(_env_bundle, hours, _world, _huandao, cars)
+	var state := XiamenTimeOfDay.apply_time_to_scene(
+		_env_bundle, hours, _world, _huandao, cars, _rain_intensity
+	)
+	if _rain_fx != null and is_instance_valid(_rain_fx):
+		_rain_fx.set_rain_intensity(_rain_intensity)
+		_rain_fx.apply_time_of_day(state)
 	if _hud != null:
 		var clk := XiamenTimeOfDay.format_clock(hours)
 		var phase := str(state.get("phase_name", ""))
 		var suffix := " · 动态" if GameState.is_dynamic_time_mode() else ""
+		if _rain_intensity > 0.05:
+			suffix += " · 雨"
 		_hud.set_time_label("%s %s%s" % [clk, phase, suffix])
 
 
@@ -271,6 +310,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_N:
 		GameState.cycle_time_of_day()
 		return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_Y:
+		_toggle_rain_weather()
+		return
 	if event.is_action_pressed("game_pause"):
 		_pause_overlay.toggle()
 	elif event.is_action_pressed("drive_camera"):
@@ -299,7 +341,7 @@ func _process(delta: float) -> void:
 			if _accum_drive_dist_m >= 500.0:
 				GameState.add_driven_distance_km(_accum_drive_dist_m / 1000.0)
 				_accum_drive_dist_m = 0.0
-		_world.update_streaming(_player_car.global_position)
+		_world.update_streaming(_player_car.global_position, _player_car.velocity)
 		if _player_car.global_position.y < -14.0:
 			_teleport_home()
 	_update_hud(delta)

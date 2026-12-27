@@ -12,12 +12,9 @@ const BUS_SFX: String = "SFX"
 const BUS_AMBIENCE: String = "Ambience"
 const BUS_UI: String = "UI"
 
-const FRONTEND_TRACK: String = "music/frontend_01.mp3"
+const FRONTEND_TRACK: String = "music/race_chase.mp3"
 const RACE_TRACKS: Array[String] = [
 	"music/race_chase.mp3",
-	"music/race_red_lights.mp3",
-	"music/race_electric.mp3",
-	"music/race_galvanize.mp3",
 ]
 
 # Each layer dict:
@@ -532,8 +529,12 @@ func _start_music_async(rel_path: String, looped: bool, token: int) -> void:
 	if st is AudioStreamMP3:
 		var mp3 := st as AudioStreamMP3
 		mp3.loop = looped
+		var target_db := 0.0 if _music_mode == "frontend" else -3.0
+		if _music_player.stream == mp3 and _music_player.playing:
+			_music_player.volume_db = target_db
+			return
 		_music_player.stream = mp3
-		_music_player.volume_db = 0.0 if _music_mode == "frontend" else -3.0
+		_music_player.volume_db = target_db
 		_music_player.play()
 
 
@@ -545,7 +546,7 @@ func _play_next_race_track(token: int = -1) -> void:
 		token = _music_load_token
 	var pick := RACE_TRACKS[_race_track_idx % RACE_TRACKS.size()]
 	_race_track_idx = (_race_track_idx + 1) % RACE_TRACKS.size()
-	_start_music_async(pick, false, token)
+	_start_music_async(pick, RACE_TRACKS.size() == 1, token)
 
 
 func _on_music_finished() -> void:

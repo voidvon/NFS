@@ -1,5 +1,8 @@
 extends Node3D
 
+const RainFxScript := preload("res://scripts/rain_fx_controller.gd")
+const WebDriveWarmup := preload("res://scripts/web_drive_warmup.gd")
+
 const MIN_TOTAL_RACERS: int = 5
 const NUM_AI: int = 5
 const COUNTDOWN_SECONDS: float = 3.0
@@ -12,6 +15,7 @@ var _huandao: HuandaoTrackBuilder
 var _env_bundle: Dictionary = {}
 var _player_car: ArcadeCar
 var _camera: ChaseCamera
+var _rain_fx: Node3D = null
 var _pause_overlay: PauseOverlay
 var _finish_overlay: FinishOverlay
 var _touch_controls: TouchControls
@@ -42,6 +46,8 @@ var _hud_area_accum: float = 1.0
 var _last_area_name: String = "鹭江初试"
 var _time_hours: float = XiamenTimeOfDay.HOUR_DAY
 var _tod_update_accum: float = 0.0
+var _rain_intensity: float = 0.0
+var _user_overrode_rain: bool = false
 var _ai_sample_radius: PackedFloat32Array = PackedFloat32Array()
 var _ai_sample_turn_sign: PackedFloat32Array = PackedFloat32Array()
 var _stage_difficulty: int = 3
@@ -60,6 +66,8 @@ func _ready() -> void:
 	_stage_id = str(_stage.get("id", "stage_01"))
 	_stage_dynamic_time = str(_stage.get("time_mode", "fixed")) == "dynamic"
 	_user_overrode_time = false
+	_rain_intensity = clampf(float(_stage.get("rain_intensity", 0.0)), 0.0, 1.0)
+	_user_overrode_rain = false
 	_is_time_trial = (
 		GameState.current_race_mode == GameState.RACE_MODE_TIME_TRIAL
 		or GameState.is_stage_time_trial(_stage)
@@ -203,6 +211,7 @@ func _ready() -> void:
 				{"key": "C", "label": "视角"},
 				{"key": "R", "label": "复位"},
 				{"key": "N", "label": "时段"},
+				{"key": "Y", "label": "晴/雨"},
 				{"key": "ESC", "label": "继续"},
 			]
 		)
@@ -226,6 +235,13 @@ func _ready() -> void:
 
 	_spawn_racers()
 
+	_rain_fx = RainFxScript.new()
+	_rain_fx.name = "RainFxController"
+	add_child(_rain_fx)
+	_rain_fx.setup(_camera, _player_car, _huandao)
+	_rain_fx.set_rain_intensity(_rain_intensity)
+	_apply_graphics_quality()
+
 	_touch_controls = TouchControls.new()
 	add_child(_touch_controls)
 	_pause_overlay.bind_touch_controls(_touch_controls)
@@ -240,6 +256,11 @@ func _ready() -> void:
 	if not GameState.graphics_quality_changed.is_connected(_on_graphics_quality_changed):
 		GameState.graphics_quality_changed.connect(_on_graphics_quality_changed)
 	_apply_time_hours(_time_hours)
+
+	if OS.has_feature("web"):
+		await WebDriveWarmup.run(_world, _huandao, _player_car, _camera)
+		if not is_inside_tree():
+			return
 
 	AudioManager.play_music_mode("drive")
 	if _player_car != null:
@@ -293,7 +314,9 @@ func _perform_in_place_restart() -> void:
 	if not _user_overrode_time:
 		_time_hours = float(_stage.get("time_hours", GameState.get_active_time_hours()))
 		_tod_update_accum = 0.0
-		_apply_time_hours(_time_hours)
+	if not _user_overrode_rain:
+		_rain_intensity = clampf(float(_stage.get("rain_intensity", 0.0)), 0.0, 1.0)
+	_apply_time_hours(_time_hours)
 
 	for i in range(_racers.size()):
 		var r: Dictionary = _racers[i]
@@ -347,6 +370,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		_toggle_touch_controls()
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_N:
 		GameState.cycle_time_of_day()
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_Y:
+		_toggle_rain_weather()
 	elif event.is_action_pressed("drive_camera"):
 		_camera.cycle_view()
 	elif event.is_action_pressed("drive_auto_accel") and _player_car != null:
@@ -375,7 +400,7 @@ func _process(delta: float) -> void:
 			_apply_time_hours(_time_hours)
 	if _player_car != null:
 		if _world != null:
-			_world.update_streaming(_player_car.global_position)
+			_world.update_streaming(_player_car.global_position, _player_car.velocity)
 		var p_track_y := _get_racer_track_y(true)
 		if _player_car.global_position.y < p_track_y - 14.0:
 			_reset_player_to_track()
@@ -859,6 +884,36 @@ func _apply_graphics_quality() -> void:
 	XiamenTimeOfDay.apply_graphics_quality(_env_bundle, prof)
 	if _camera != null:
 		_camera.far = float(prof.get("camera_far", 1050.0))
+	var q := GameState.graphics_quality
+	var ripple_q := 0.0 if q == GameState.GRAPHICS_QUALITY_LOW else (
+		0.52 if q == GameState.GRAPHICS_QUALITY_MEDIUM else 1.0
+	)
+	if _huandao != null and is_instance_valid(_huandao):
+		_huandao.set_rain_ripple_quality(ripple_q)
+	if _rain_fx != null and is_instance_valid(_rain_fx):
+		_rain_fx.apply_graphics_quality(q)
+	for r in _racers:
+		var c := r.get("car") as ArcadeCar
+		if c != null and is_instance_valid(c):
+			var is_p := bool(r.get("is_player", false))
+			var allow_spray := (
+				q == GameState.GRAPHICS_QUALITY_HIGH
+				or (q == GameState.GRAPHICS_QUALITY_MEDIUM and is_p)
+			)
+			c.set_rain_spray_enabled(allow_spray)
+
+
+func _toggle_rain_weather() -> void:
+	_user_overrode_rain = true
+	var default_rain := clampf(float(_stage.get("rain_intensity", 0.88)), 0.65, 1.0)
+	_rain_intensity = 0.0 if _rain_intensity > 0.05 else default_rain
+	_apply_time_hours(_time_hours)
+
+
+func set_rain_intensity_override(intensity: float) -> void:
+	_user_overrode_rain = true
+	_rain_intensity = clampf(intensity, 0.0, 1.0)
+	_apply_time_hours(_time_hours)
 
 
 func _on_time_mode_changed(_mode: String) -> void:
@@ -874,12 +929,19 @@ func _apply_time_hours(hours: float) -> void:
 		var c := r.get("car") as ArcadeCar
 		if c != null:
 			cars.append(c)
-	var state := XiamenTimeOfDay.apply_time_to_scene(_env_bundle, hours, _world, _huandao, cars)
+	var state := XiamenTimeOfDay.apply_time_to_scene(
+		_env_bundle, hours, _world, _huandao, cars, _rain_intensity
+	)
+	if _rain_fx != null and is_instance_valid(_rain_fx):
+		_rain_fx.set_rain_intensity(_rain_intensity)
+		_rain_fx.apply_time_of_day(state)
 	if _hud != null:
 		var clk := XiamenTimeOfDay.format_clock(hours)
 		var phase := str(state.get("phase_name", ""))
 		var is_dyn := GameState.is_dynamic_time_mode() if _user_overrode_time else _stage_dynamic_time
 		var suffix := " · 动态" if is_dyn else ""
+		if _rain_intensity > 0.05:
+			suffix += " · 雨"
 		_hud.set_time_label("%s %s%s" % [clk, phase, suffix])
 
 

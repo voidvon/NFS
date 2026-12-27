@@ -21,6 +21,7 @@ uniform float reflection_boost : hint_range(0.0, 1.2) = 0.42;
 uniform float flop_strength : hint_range(0.0, 0.65) = 0.34;
 uniform float flake_strength : hint_range(0.0, 0.25) = 0.015;
 uniform float flake_scale = 420.0;
+uniform float rain_wetness : hint_range(0.0, 1.0) = 0.0;
 
 varying vec3 v_local_pos;
 
@@ -105,19 +106,26 @@ void fragment() {
 	vec3 r_view = reflect(-normalize(VIEW), normalize(NORMAL));
 	vec3 r_world = normalize((INV_VIEW_MATRIX * vec4(r_view, 0.0)).xyz);
 	vec3 virt_refl = sample_virtual_reflection(r_world, studio_mode);
+	float outdoor_wet = rain_wetness * (1.0 - studio_mode);
+	if (outdoor_wet > 0.001) {
+		// Rain-slicked clearcoat reflects cooler overcast sky & sharper wet horizon glints.
+		vec3 rain_env = mix(vec3(0.05, 0.07, 0.10), vec3(0.54, 0.60, 0.72), smoothstep(-0.08, 0.42, r_world.y));
+		virt_refl = mix(virt_refl, rain_env, outdoor_wet * 0.55);
+	}
 
 	// Clearcoat dielectric Fresnel (F0 = 0.045) + subtle base metallic reflection contribution
 	float coat_fresnel = 0.045 + 0.955 * fresnel;
 	// Attenuate reflection inside deeply occluded panel crevices (very low luma AO seams)
 	float ao_guard = smoothstep(0.012, 0.065, luma);
 	vec3 refl_tint = mix(vec3(1.0), base_col * 1.15 + vec3(0.18), 0.28 * paint_mask);
-	vec3 clearcoat_glint = virt_refl * refl_tint * coat_fresnel * reflection_boost * (0.45 + 0.55 * ao_guard);
+	float wet_boost = 1.0 + 0.42 * outdoor_wet;
+	vec3 clearcoat_glint = virt_refl * refl_tint * coat_fresnel * reflection_boost * wet_boost * (0.45 + 0.55 * ao_guard);
 
-	ALBEDO = clamp(shaded_albedo, vec3(0.0), vec3(1.0));
+	ALBEDO = clamp(shaded_albedo * mix(1.0, 0.92, outdoor_wet), vec3(0.0), vec3(1.0));
 	METALLIC = dyn_metallic;
-	ROUGHNESS = dyn_roughness;
-	SPECULAR = 0.72;
+	ROUGHNESS = mix(dyn_roughness, max(dyn_roughness * 0.72, 0.08), outdoor_wet);
+	SPECULAR = mix(0.72, 0.92, outdoor_wet);
 	CLEARCOAT = clearcoat_amount;
-	CLEARCOAT_ROUGHNESS = clearcoat_rough;
+	CLEARCOAT_ROUGHNESS = mix(clearcoat_rough, 0.018, outdoor_wet);
 	EMISSION = clearcoat_glint;
 }

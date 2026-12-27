@@ -44,6 +44,7 @@ var _return_card: Button
 var _mode_card: Button
 var _mode_badge_panel: PanelContainer
 var _mode_badge_label: Label
+var _mode_sub_label: Label
 
 var _sens_slot: Control
 var _sens_card: PanelContainer
@@ -149,7 +150,7 @@ func open() -> void:
 	if _sens_tween != null and _sens_tween.is_valid():
 		_sens_tween.kill()
 
-	_last_tilt_visible = GameState.mobile_control_mode == GameState.CONTROL_MODE_TILT
+	_last_tilt_visible = GameState.get_active_mobile_control_mode() == GameState.CONTROL_MODE_TILT
 	refresh()
 	visible = true
 
@@ -286,8 +287,9 @@ func refresh() -> void:
 	if _mode_badge_label == null:
 		return
 
-	var is_tilt := GameState.mobile_control_mode == GameState.CONTROL_MODE_TILT
-	_mode_badge_label.text = "重力感应" if is_tilt else "屏幕按键"
+	var is_tilt := GameState.get_active_mobile_control_mode() == GameState.CONTROL_MODE_TILT
+	_mode_badge_label.text = GameState.get_mobile_control_mode_label()
+	_mode_sub_label.text = "MOBILE CONTROLS · 点击切换" if GameState.web_tilt_hint.is_empty() else GameState.web_tilt_hint
 	_apply_badge_style(_mode_badge_panel, _mode_badge_label, true, COLOR_CYAN)
 
 	var tilt_changed := is_tilt != _last_tilt_visible
@@ -516,6 +518,7 @@ func _build_left_stack() -> void:
 			GameState.toggle_mobile_control_mode()
 	)
 	_mode_card = mode_item["button"] as Button
+	_mode_sub_label = mode_item["sub_label"] as Label
 	_mode_badge_panel = mode_item["badge_panel"] as PanelContainer
 	_mode_badge_label = mode_item["badge_label"] as Label
 

@@ -23,14 +23,9 @@ OUT_ROOT = REPO_ROOT / "assets" / "audio"
 
 FREQ_MAP = {1: 8000, 2: 11000, 3: 11025, 4: 16000, 5: 22050, 6: 24000, 7: 32000, 8: 44100, 9: 48000}
 
-# Curated BGM MP3s (~27 MB total, native Godot AudioStreamMP3)
+# Single curated BGM MP3 (~4.4 MB, 192 kbps, native Godot AudioStreamMP3)
 MUSIC_PICKS = {
-    "frontend_01.mp3": "frontend_01.mp3",
-    "loading_01.mp3": "loading_01.mp3",
     "c_d - the chase.mp3": "race_chase.mp3",
-    "03_Stop When The Red Lights Flash.mp3": "race_red_lights.mp3",
-    "Heavans Basement I Am ElectricCLEAN.mp3": "race_electric.mp3",
-    "Chemical Bros--GalvanizeCLEAN.mp3": "race_galvanize.mp3",
 }
 
 # FSB5 extraction plan:

@@ -460,10 +460,9 @@ func close() -> void:
 	for i in range(card_count):
 		var btn := _card_entries[i]["button"] as Control
 		var delay := float(card_count - 1 - i) * 0.012
-		_tw(
+		_tw_card_slide_y(
 			_transition_tween,
 			btn,
-			"position:y",
 			BOTTOM_SLIDE_OFF_Y,
 			0.22,
 			delay,
@@ -520,7 +519,7 @@ func _slide_out_ui_only() -> void:
 	for i in range(card_count):
 		var btn := _card_entries[i]["button"] as Control
 		var delay := float(card_count - 1 - i) * 0.008
-		_tw(_transition_tween, btn, "position:y", BOTTOM_SLIDE_OFF_Y, 0.18, delay, Tween.TRANS_QUAD, Tween.EASE_IN)
+		_tw_card_slide_y(_transition_tween, btn, BOTTOM_SLIDE_OFF_Y, 0.18, delay, Tween.TRANS_QUAD, Tween.EASE_IN)
 		_tw(_transition_tween, btn, "modulate:a", 0.0, 0.12, delay, Tween.TRANS_QUAD, Tween.EASE_IN)
 
 
@@ -552,7 +551,7 @@ func _set_offscreen_state() -> void:
 	_connector_canvas.modulate.a = 0.0
 	for entry in _card_entries:
 		var btn := entry["button"] as Control
-		btn.position.y = BOTTOM_SLIDE_OFF_Y
+		_set_card_slide_y(btn, BOTTOM_SLIDE_OFF_Y)
 		btn.modulate.a = 0.0
 
 
@@ -650,10 +649,9 @@ func _play_enter_animation(fade_bg: bool = true) -> void:
 	for i in range(_card_entries.size()):
 		var btn := _card_entries[i]["button"] as Control
 		var delay := 0.10 + float(i) * 0.022
-		_tw(
+		_tw_card_slide_y(
 			_transition_tween,
 			btn,
-			"position:y",
 			0.0,
 			0.34,
 			delay,
@@ -709,6 +707,28 @@ func _tw(
 	var tweener := tw.tween_property(obj, prop, val, dur).set_trans(trans).set_ease(ease_type)
 	if delay > 0.0:
 		tweener.set_delay(delay)
+
+
+func _set_card_slide_y(btn: Control, y: float) -> void:
+	btn.offset_left = 0.0
+	btn.offset_right = 0.0
+	btn.offset_top = y
+	btn.offset_bottom = y
+
+
+func _tw_card_slide_y(
+	tw: Tween,
+	btn: Control,
+	target_y: float,
+	dur: float,
+	delay: float,
+	trans: Tween.TransitionType,
+	ease_type: Tween.EaseType
+) -> void:
+	btn.offset_left = 0.0
+	btn.offset_right = 0.0
+	_tw(tw, btn, "offset_top", target_y, dur, delay, trans, ease_type)
+	_tw(tw, btn, "offset_bottom", target_y, dur, delay, trans, ease_type)
 
 
 func _input(event: InputEvent) -> void:
@@ -1600,6 +1620,7 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 		"clear_badge_lbl": clear_badge_lbl,
 		"fx": card_fx,
 		"hover_tw": null,
+		"height_tw": null,
 	}
 
 	btn.mouse_entered.connect(
@@ -1611,7 +1632,7 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 				old_tw.kill()
 			var tw := create_tween().set_parallel(true)
 			entry["hover_tw"] = tw
-			tw.tween_property(btn, "position:y", -6.0, 0.16).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+			_tw_card_slide_y(tw, btn, -6.0, 0.16, 0.0, Tween.TRANS_EXPO, Tween.EASE_OUT)
 			tw.tween_property(curve_thumb_tex, "modulate", Color(0.76, 0.98, 0.96, 1.0), 0.16)
 	)
 	btn.mouse_exited.connect(
@@ -1623,7 +1644,7 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 				old_tw.kill()
 			var tw := create_tween().set_parallel(true)
 			entry["hover_tw"] = tw
-			tw.tween_property(btn, "position:y", 0.0, 0.16).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			_tw_card_slide_y(tw, btn, 0.0, 0.16, 0.0, Tween.TRANS_CUBIC, Tween.EASE_OUT)
 			var is_open := GameState.is_race_stage_unlocked(idx)
 			var rest_mod := Color(1.0, 1.0, 1.0, 0.96 if idx == _selected_idx else (0.92 if is_open else 0.72))
 			tw.tween_property(curve_thumb_tex, "modulate", rest_mod, 0.16)
@@ -1900,14 +1921,21 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 				clear_badge_lbl.text = "第 %d 名" % best_rank if best_rank > 0 else "已通关"
 
 		var target_h := CARD_SELECTED_H if is_sel else CARD_UNSELECTED_H
+		var old_h_tw: Tween = entry.get("height_tw", null)
+		if old_h_tw != null and old_h_tw.is_valid():
+			old_h_tw.kill()
 		if animate:
 			var tw := create_tween().set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+			entry["height_tw"] = tw
 			tw.tween_property(slot, "custom_minimum_size:y", target_h, 0.20)
 		else:
 			slot.custom_minimum_size = Vector2(0.0, target_h)
 
 		if not _is_animating:
-			btn.position.y = 0.0
+			var old_hover_tw: Tween = entry.get("hover_tw", null)
+			if old_hover_tw != null and old_hover_tw.is_valid():
+				old_hover_tw.kill()
+			_set_card_slide_y(btn, 0.0)
 
 		if is_sel:
 			if card_fx != null:
@@ -2335,7 +2363,7 @@ func enter_in_place_loading(
 	for i in range(card_count):
 		var btn := _card_entries[i]["button"] as Control
 		var delay := float(card_count - 1 - i) * 0.012
-		_tw(_loading_morph_tween, btn, "position:y", BOTTOM_SLIDE_OFF_Y, 0.22, delay, Tween.TRANS_QUAD, Tween.EASE_IN)
+		_tw_card_slide_y(_loading_morph_tween, btn, BOTTOM_SLIDE_OFF_Y, 0.22, delay, Tween.TRANS_QUAD, Tween.EASE_IN)
 		_tw(_loading_morph_tween, btn, "modulate:a", 0.0, 0.15, delay, Tween.TRANS_QUAD, Tween.EASE_IN)
 
 	# 4. Backdrop pushes subtly forward + asymmetric LeftScrim cross-morphs into centered focus veil

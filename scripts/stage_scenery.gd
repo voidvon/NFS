@@ -329,17 +329,29 @@ func _strip(
 	)
 
 
-func build_region(key: Vector2i, parent: Node3D) -> void:
-	if not _regions.has(key) and not _decks.has(key):
-		return
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for deck: Transform3D in _decks.get(key, []):
-		_viewing_deck(st, deck)
-	for i: int in _regions.get(key, []):
-		for side: int in [-1, 1]:
-			_roadside(st, i, side)
-	commit(st, parent, "Roadside", 310.0 if _low else 465.0)
+func advance_region(batch: XiamenScatterManager.RegionBatch, deadline: int) -> bool:
+	if not _regions.has(batch.key) and not _decks.has(batch.key):
+		return true
+	if deadline and Time.get_ticks_usec() >= deadline:
+		return false
+	# Keep one mesh per region. A warp that discards the region also drops its surface.
+	if batch.roadside == null:
+		batch.roadside = SurfaceTool.new()
+		batch.roadside.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for deck: Transform3D in _decks.get(batch.key, []):
+			_viewing_deck(batch.roadside, deck)
+	var samples: Array = _regions.get(batch.key, [])
+	while batch.road_cursor < samples.size():
+		if deadline and Time.get_ticks_usec() >= deadline:
+			return false
+		var i: int = samples[batch.road_cursor]
+		_roadside(batch.roadside, i, -1)
+		_roadside(batch.roadside, i, 1)
+		batch.road_cursor += 1
+	if deadline and Time.get_ticks_usec() >= deadline:
+		return false
+	commit(batch.roadside, batch.node, "Roadside", 310.0 if _low else 465.0)
+	return true
 
 
 func _viewing_deck(st: SurfaceTool, xf: Transform3D) -> void:

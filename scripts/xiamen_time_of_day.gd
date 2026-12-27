@@ -330,7 +330,8 @@ static func _blend_presets(a: Dictionary, b: Dictionary, raw_t: float, hours: fl
 
 
 ## Evaluates continuous 24h lighting/sky/material parameters for any clock hour in [0, 24).
-static func evaluate_time(time_hours: float) -> Dictionary:
+## Optional rain_intensity in [0, 1] layers a zero-extra-texture overcast rain atmosphere on top.
+static func evaluate_time(time_hours: float, rain_intensity: float = 0.0) -> Dictionary:
 	var h := fposmod(time_hours, 24.0)
 	var day := _preset_day()
 	# Match both ends of the daytime arc to the adjacent twilight keyframes.
@@ -372,7 +373,89 @@ static func evaluate_time(time_hours: float) -> Dictionary:
 	state["sun_dir"] = Basis.from_euler(angles * (PI / 180.0)).z
 	state["twin_sun_dir"] = state["sun_dir"]
 	state["phase_name"] = get_phase_name(h)
+	_apply_rain_modulation(state, clampf(rain_intensity, 0.0, 1.0))
 	return state
+
+
+static func _apply_rain_modulation(state: Dictionary, r: float) -> void:
+	state["rain_intensity"] = r
+	state["road_wetness"] = clampf(r * 1.05, 0.0, 1.0)
+	var nf := clampf(float(state.get("night_factor", 0.0)), 0.0, 1.0)
+	var dusk_w := sin(nf * PI)  # peaks around sunset / dawn (nf ~ 0.5)
+
+	var cloud_day := Color(0.34, 0.40, 0.48, 1.0)
+	var cloud_dusk := Color(0.24, 0.27, 0.37, 1.0)
+	var cloud_night := Color(0.055, 0.082, 0.145, 1.0)
+	var rain_cloud := cloud_day.lerp(cloud_night, nf).lerp(cloud_dusk, dusk_w * 0.65)
+	state["rain_cloud_tint"] = rain_cloud
+
+	var sky_zenith := Color(0.24, 0.30, 0.39).lerp(Color(0.055, 0.088, 0.165), nf).lerp(
+		Color(0.22, 0.24, 0.36), dusk_w * 0.55
+	)
+	var sky_horizon := Color(0.56, 0.63, 0.72).lerp(Color(0.14, 0.20, 0.32), nf).lerp(
+		Color(0.52, 0.44, 0.46), dusk_w * 0.55
+	)
+	state["rain_sky_zenith"] = sky_zenith
+	state["rain_sky_horizon"] = sky_horizon
+
+	if r <= 0.001:
+		return
+
+	var mist_day := Color(0.49, 0.56, 0.64, 1.0)
+	var mist_dusk := Color(0.39, 0.40, 0.50, 1.0)
+	var mist_night := Color(0.068, 0.102, 0.178, 1.0)
+	var rain_mist := mist_day.lerp(mist_night, nf).lerp(mist_dusk, dusk_w * 0.65)
+
+	state["sky_exposure"] = float(state["sky_exposure"]) * lerpf(1.0, 0.78, r)
+	state["sun_glow_strength"] = float(state["sun_glow_strength"]) * lerpf(1.0, 0.14, r)
+	var hbs := float(state["horizon_blend_strength"])
+	state["horizon_blend_strength"] = lerpf(hbs, maxf(hbs, 0.68), r)
+	state["horizon_tint"] = (state["horizon_tint"] as Color).lerp(rain_mist, 0.52 * r)
+	state["ocean_bounce"] = (state["ocean_bounce"] as Color).lerp(rain_cloud * 0.45, 0.45 * r)
+
+	state["fog_color"] = (state["fog_color"] as Color).lerp(rain_mist, 0.60 * r)
+	var base_fog := float(state["fog_density"])
+	state["fog_density"] = lerpf(base_fog, maxf(base_fog * 2.25, 0.00142), r)
+	state["fog_sky_affect"] = lerpf(float(state["fog_sky_affect"]), 0.40, r)
+
+	var light_col := state["light_color"] as Color
+	var cool_sun := Color(0.76, 0.83, 0.92).lerp(Color(0.58, 0.72, 0.92), nf)
+	state["light_color"] = light_col.lerp(cool_sun, 0.55 * r)
+	state["light_energy"] = float(state["light_energy"]) * lerpf(1.0, 0.52, r)
+
+	state["ambient_color"] = (state["ambient_color"] as Color).lerp(rain_mist, 0.42 * r)
+	state["ambient_sky_contrib"] = lerpf(float(state["ambient_sky_contrib"]), 0.55, r)
+	state["ambient_energy"] = lerpf(
+		float(state["ambient_energy"]), maxf(float(state["ambient_energy"]) * 0.96, 0.68), r
+	)
+
+	# Rain automatically brings headlights, taillights, and coastal lamps online for vivid wet reflections.
+	state["lights_factor"] = maxf(float(state["lights_factor"]), 0.82 * r)
+	state["road_sheen"] = maxf(float(state["road_sheen"]), 0.92 * r)
+	state["glow_intensity"] = maxf(float(state["glow_intensity"]), 0.40 * r)
+	state["glow_strength"] = maxf(float(state["glow_strength"]), 0.88)
+	state["glow_bloom"] = maxf(float(state["glow_bloom"]), 0.11 * r)
+	state["glow_hdr_threshold"] = minf(float(state["glow_hdr_threshold"]), lerpf(1.25, 1.06, r))
+
+	# Hide sunny-day sky actors (balloons, paragliders, seagulls) during rain -> free FPS savings!
+	var hide_t := _smooth01((r - 0.12) / 0.28)
+	state["day_actors_visible"] = float(state["day_actors_visible"]) * (1.0 - hide_t)
+
+	var cc := state["cloud_color"] as Color
+	var rain_cc := Color(rain_cloud.r * 1.15, rain_cloud.g * 1.18, rain_cloud.b * 1.22, minf(cc.a + 0.18, 0.84))
+	state["cloud_color"] = cc.lerp(rain_cc, r)
+
+	# Dampen ocean sun sparkle & deepen coastal sea tone under overcast rain.
+	state["ocean_glint"] = float(state["ocean_glint"]) * lerpf(1.0, 0.30, r)
+	state["ocean_sss"] = float(state["ocean_sss"]) * lerpf(1.0, 0.45, r)
+	state["ocean_horizon"] = (state["ocean_horizon"] as Color).lerp(rain_mist, 0.55 * r)
+	state["ocean_shallow"] = (state["ocean_shallow"] as Color).lerp(Color(0.032, 0.14, 0.19), 0.45 * r)
+	state["ocean_mid"] = (state["ocean_mid"] as Color).lerp(Color(0.018, 0.085, 0.16), 0.42 * r)
+
+	# Make Twin Towers signage and illuminated curtain wall stand out cleanly through rain haze.
+	state["twin_emit"] = maxf(float(state["twin_emit"]), lerpf(1.35, 2.35, r))
+	state["twin_sky_zenith"] = (state["twin_sky_zenith"] as Color).lerp(sky_zenith, 0.55 * r)
+	state["twin_sky_horizon"] = (state["twin_sky_horizon"] as Color).lerp(sky_horizon, 0.55 * r)
 
 
 static func get_phase_name(time_hours: float) -> String:
@@ -510,6 +593,10 @@ static func apply_environment_state(bundle: Dictionary, state: Dictionary) -> vo
 	sky_mat.set_shader_parameter("ocean_bounce", state.get("ocean_bounce", Color(0.16, 0.46, 0.68, 1.0)))
 	sky_mat.set_shader_parameter("horizon_blend_strength", float(state.get("horizon_blend_strength", 0.42)))
 	sky_mat.set_shader_parameter("sun_glow_strength", float(state.get("sun_glow_strength", 1.6)))
+	sky_mat.set_shader_parameter("rain_intensity", float(state.get("rain_intensity", 0.0)))
+	sky_mat.set_shader_parameter(
+		"rain_cloud_tint", state.get("rain_cloud_tint", Color(0.30, 0.34, 0.42, 1.0))
+	)
 
 	var sky_contrib := float(state.get("ambient_sky_contrib", 1.0))
 	if sky_contrib >= 0.98:
@@ -557,9 +644,10 @@ static func apply_time_to_scene(
 	time_hours: float,
 	world: XiamenWorldManager = null,
 	track: HuandaoTrackBuilder = null,
-	cars: Array = []
+	cars: Array = [],
+	rain_intensity: float = 0.0
 ) -> Dictionary:
-	var state := evaluate_time(time_hours)
+	var state := evaluate_time(time_hours, rain_intensity)
 	apply_environment_state(bundle, state)
 	if world != null and is_instance_valid(world):
 		world.apply_time_of_day(state)

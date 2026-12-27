@@ -194,7 +194,7 @@ func open() -> void:
 	AudioManager.play_ui_click()
 
 	_kill_anim_tweens()
-	_last_tilt_visible = GameState.mobile_control_mode == GameState.CONTROL_MODE_TILT
+	_last_tilt_visible = GameState.get_active_mobile_control_mode() == GameState.CONTROL_MODE_TILT
 	_main_page.visible = true
 	_settings_page.visible = false
 	_refresh_ui()
@@ -280,7 +280,7 @@ func _switch_page(target: Page) -> void:
 func _enter_page(target: Page) -> void:
 	if not _is_open:
 		return
-	_last_tilt_visible = GameState.mobile_control_mode == GameState.CONTROL_MODE_TILT
+	_last_tilt_visible = GameState.get_active_mobile_control_mode() == GameState.CONTROL_MODE_TILT
 	_main_page.visible = target == Page.MAIN
 	_settings_page.visible = target == Page.SETTINGS
 	_refresh_ui()
@@ -415,8 +415,8 @@ func _on_time_of_day_changed(_mode: String) -> void:
 func _refresh_ui() -> void:
 	if _badges.is_empty():
 		return
-	var is_tilt := GameState.mobile_control_mode == GameState.CONTROL_MODE_TILT
-	var mode_text := "重力感应" if is_tilt else "屏幕按键"
+	var is_tilt := GameState.get_active_mobile_control_mode() == GameState.CONTROL_MODE_TILT
+	var mode_text := GameState.get_mobile_control_mode_label()
 	var quality_text := GameState.get_graphics_quality_label()
 	var fps_limit_text := GameState.get_target_fps_label()
 	var tod_text := GameState.get_time_mode_label()
@@ -427,6 +427,8 @@ func _refresh_ui() -> void:
 		)
 	if _mode_sub_label != null:
 		_mode_sub_label.text = ("自动油门 · 倾斜转向 · 左刹右漂 · 上滑氮气" if is_tilt else "自动油门 · 左下转向 · 右下刹漂氮 · 上滑氮气")
+		if not GameState.web_tilt_hint.is_empty():
+			_mode_sub_label.text = GameState.web_tilt_hint
 	if _quality_sub_label != null:
 		_quality_sub_label.text = "GRAPHICS · %s" % GameState.get_graphics_quality_summary()
 	if _fps_limit_sub_label != null:
@@ -543,17 +545,20 @@ func _on_home_pressed() -> void:
 
 func _on_calibrate_pressed() -> void:
 	AudioManager.play_ui_click()
-	var offset := 0.0
+	var offset := NAN
 	if _touch_controls != null and is_instance_valid(_touch_controls):
 		offset = _touch_controls.calibrate_tilt_zero()
-	else:
+	elif not OS.has_feature("web"):
 		var g := Input.get_gravity()
 		if g.length_squared() < 0.01:
 			g = Input.get_accelerometer()
 		if g.length() >= 0.25:
 			offset = rad_to_deg(asin(clampf(g.x / g.length(), -1.0, 1.0)))
-		GameState.set_tilt_zero_offset_deg(offset)
+			GameState.set_tilt_zero_offset_deg(offset)
 	if _calib_btn != null:
+		if not is_finite(offset):
+			_calib_btn.text = "暂无数据"
+			return
 		_calib_btn.text = "已校准"
 		_calib_btn.add_theme_stylebox_override("normal", _styles["calib_done"] as StyleBox)
 

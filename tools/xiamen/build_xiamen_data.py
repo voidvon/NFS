@@ -68,6 +68,10 @@ REPLACED_COASTAL_INTERCHANGE_WAYS = {
     106281064, 127162577,
     # Fragmented Yanwu Bridge coastal stubs replaced by continuous stage-clipped backdrop deck
     127162581, 1551188285, 177861871,
+    # Wenping Interchange (文屏立交) Chenggong Ave valley viaducts & upper ramp crossing over Wenping Rd
+    128159894, 177694982, 177694945,
+    127162583, 177694985, 177695012,
+    127162269, 177694989,
 }
 
 
@@ -466,6 +470,131 @@ def build_yanwu_coastal_interchanges(track_samples: List[dict], hmap: HeightSamp
             "pts": bpts,
             "ys": bys,
         })
+
+    return out
+
+
+def build_wenping_interchange(hmap: HeightSampler) -> List[dict]:
+    """Build elevation-engineered viaduct spans for Wenping Interchange (文屏立交),
+    where Chenggong Ave (成功大道) and its upper flyover ramp cross cleanly ~6 m overhead
+    between Wucun Tunnel and Wanshishan Tunnel above ground-level Wenping Rd (文屏路)."""
+
+    def make_viaduct(
+        rid: int,
+        name: str,
+        rclass: str,
+        ctrl: List[Tuple[float, float]],
+        width: float,
+        elev_fn,
+        step: float = 5.0,
+    ) -> dict:
+        xy = _catmull_rom_resample(ctrl, step=step)
+        segs = np.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1]))
+        arc = np.concatenate([[0.0], np.cumsum(segs)])
+        tot = float(arc[-1])
+        ys = np.array([elev_fn(float(arc[i]), tot) for i in range(len(xy))], dtype=np.float64)
+        for _ in range(6):
+            nxt = ys.copy()
+            nxt[1:-1] = 0.25 * ys[:-2] + 0.50 * ys[1:-1] + 0.25 * ys[2:]
+            ys = nxt
+        return {
+            "id": rid,
+            "name": name,
+            "class": rclass,
+            "width": width,
+            "elevation": round(float(np.max(ys)), 1),
+            "bridge": True,
+            "preserve_y": True,
+            "stub": False,
+            "oneway": True,
+            "pts": [[round(float(p[0]), 2), round(float(p[1]), 2)] for p in xy],
+            "ys": [round(float(v), 2) for v in ys],
+        }
+
+    out: List[dict] = []
+
+    # 1. Chenggong Ave Southbound (Wucun Tunnel -> Wanshishan Tunnel)
+    sb_ctrl = [
+        (-891.1, 1565.9),
+        (-912.0, 1578.6),
+        (-928.5, 1588.6),
+        (-948.2, 1602.4),
+        (-972.0, 1625.7),
+        (-988.2, 1647.1),
+        (-999.2, 1667.3),
+        (-1007.5, 1683.9),
+    ]
+    sb_y0 = hmap.sample(*sb_ctrl[0]) + 0.12
+    sb_y1 = hmap.sample(*sb_ctrl[-1]) + 0.12
+    out.append(
+        make_viaduct(
+            177694982,
+            "成功大道",
+            "trunk",
+            sb_ctrl,
+            8.6,
+            lambda a, tot: sb_y0 + (sb_y1 - sb_y0) * (a / max(tot, 1.0)) + 0.65 * math.sin((a / max(tot, 1.0)) * math.pi),
+            step=6.0,
+        )
+    )
+
+    # 2. Chenggong Ave Northbound (Wanshishan Tunnel -> Wucun Tunnel)
+    nb_ctrl = [
+        (-997.7, 1680.3),
+        (-990.0, 1663.6),
+        (-978.0, 1648.0),
+        (-964.2, 1632.0),
+        (-941.2, 1609.8),
+        (-924.5, 1596.1),
+        (-909.8, 1586.0),
+        (-887.8, 1574.1),
+    ]
+    nb_y0 = hmap.sample(*nb_ctrl[0]) + 0.12
+    nb_y1 = hmap.sample(*nb_ctrl[-1]) + 0.12
+    out.append(
+        make_viaduct(
+            177694985,
+            "成功大道",
+            "trunk",
+            nb_ctrl,
+            8.6,
+            lambda a, tot: nb_y0 + (nb_y1 - nb_y0) * (a / max(tot, 1.0)) + 1.25 * math.sin((a / max(tot, 1.0)) * math.pi),
+            step=6.0,
+        )
+    )
+
+    # 3. Wenping Interchange Upper Flyover Ramp (Houdixi/ramp -> Wanshishan Tunnel merge)
+    ramp_ctrl = [
+        (-1036.4, 1603.5),
+        (-1028.5, 1610.2),
+        (-1021.7, 1616.0),
+        (-1012.1, 1621.9),
+        (-1004.1, 1628.2),
+        (-996.3, 1639.7),
+        (-997.9, 1647.3),
+        (-1004.4, 1663.4),
+        (-1006.9, 1671.4),
+        (-1005.7, 1680.4),
+    ]
+    rm_y0 = hmap.sample(*ramp_ctrl[0]) + 0.10
+    rm_y1 = hmap.sample(*ramp_ctrl[-1]) + 0.12
+
+    def ramp_elev(a: float, tot: float) -> float:
+        if a <= 52.0:
+            return rm_y0 + (21.5 - rm_y0) * _smoothstep01(a / 52.0)
+        return 21.5 + (rm_y1 - 21.5) * _smoothstep01((a - 52.0) / max(tot - 52.0, 1.0))
+
+    out.append(
+        make_viaduct(
+            127162269,
+            "文屏立交匝道",
+            "trunk_link",
+            ramp_ctrl,
+            6.8,
+            ramp_elev,
+            step=5.0,
+        )
+    )
 
     return out
 
@@ -1190,10 +1319,12 @@ def main() -> int:
                 k = j
     print(f"Injected {injected_stage_roads} shared 8-stage mountain/old-town road runs into Free Roam chunks")
 
-    # 2c. Inject complete, elevation-engineered Yanwu & Chenggong coastal interchange ramps
+    # 2c. Inject complete, elevation-engineered Yanwu, Chenggong & Wenping interchange viaducts
     coastal_ramps = build_yanwu_coastal_interchanges(tsamples, hmap)
     roads.extend(coastal_ramps)
-    print(f"Built {len(coastal_ramps)} coastal interchange ramps (Yanwu & Chenggong)")
+    wenping_viaducts = build_wenping_interchange(hmap)
+    roads.extend(wenping_viaducts)
+    print(f"Built {len(coastal_ramps)} coastal interchange ramps (Yanwu & Chenggong) + {len(wenping_viaducts)} Wenping viaducts")
 
     # 3. Landuse polygons (water, park, forest/wood, beach)
     land_polys = []

@@ -83,6 +83,8 @@ var _loaded_regions: Dictionary = {} # Vector2i -> Node3D
 var _region_queue: Array[Vector2i] = []
 var _last_region_ck: Vector2i = Vector2i(99999, 99999)
 
+var _ahead_region := Vector2i(99999, 99999)
+var _region_batch: RegionBatch
 var _static_root: Node3D
 var _region_root: Node3D
 var _landmark_root: Node3D
@@ -312,19 +314,30 @@ func build_priority_regions_async(spawn_pos: Vector3, on_progress: Callable = Ca
 	_stats["regions_loaded"] = _loaded_regions.size()
 
 
-func update_streaming(player_pos: Vector3) -> void:
+func _queue_regions(center: Vector2i) -> void:
+	for dz in range(-ACTIVE_REGION_RADIUS, ACTIVE_REGION_RADIUS + 1):
+		for dx in range(-ACTIVE_REGION_RADIUS, ACTIVE_REGION_RADIUS + 1):
+			var rk := center + Vector2i(dx, dz)
+			if _region_data.has(rk) and not _loaded_regions.has(rk) and not _region_queue.has(rk):
+				_region_queue.append(rk)
+
+
+func update_streaming(player_pos: Vector3, lookahead := Vector3.ZERO, deadline := 0) -> void:
 	if _region_data.is_empty():
 		return
 	var ck := _pos_to_region(player_pos)
-	if ck != _last_region_ck:
-		_last_region_ck = ck
-		for dz in range(-ACTIVE_REGION_RADIUS, ACTIVE_REGION_RADIUS + 1):
-			for dx in range(-ACTIVE_REGION_RADIUS, ACTIVE_REGION_RADIUS + 1):
-				var rk := Vector2i(ck.x + dx, ck.y + dz)
-				if _region_data.has(rk) and not _loaded_regions.has(rk) and not _region_queue.has(rk):
-					_region_queue.append(rk)
+	var next := _pos_to_region(player_pos + lookahead)
+	var changed := ck != _last_region_ck
+	if changed or next != _ahead_region:
+		_ahead_region = next
+		if changed:
+			_queue_regions(ck)
+		if next != ck:
+			_queue_regions(next)
 		_sort_region_queue(ck)
 
+	if changed:
+		_last_region_ck = ck
 		var drop: Array[Vector2i] = []
 		for rk_var in _loaded_regions.keys():
 			var rk: Vector2i = rk_var
@@ -333,20 +346,33 @@ func update_streaming(player_pos: Vector3) -> void:
 		for rk in drop:
 			(_loaded_regions[rk] as Node3D).queue_free()
 			_loaded_regions.erase(rk)
+			if _region_batch and rk == _region_batch.key:
+				_region_batch = null
 
 	var built := 0
-	while built < MAX_REGIONS_PER_FRAME and not _region_queue.is_empty():
+	while built < MAX_REGIONS_PER_FRAME and (_region_batch or not _region_queue.is_empty()):
+		if deadline and Time.get_ticks_usec() >= deadline:
+			break
+		if _region_batch:
+			if not _advance_region(_region_batch, deadline):
+				break
+			_region_batch = null
+			built += 1
+			continue
 		var nxt: Vector2i = _region_queue.pop_front()
 		if _loaded_regions.has(nxt) or not _region_data.has(nxt):
 			continue
 		if maxi(absi(nxt.x - ck.x), absi(nxt.y - ck.y)) > UNLOAD_REGION_RADIUS:
 			continue
-		_instantiate_region(nxt)
+		_instantiate_region(nxt, deadline)
 		built += 1
 	_stats["regions_loaded"] = _loaded_regions.size()
 
 
 func force_load_all_regions() -> void:
+	if _region_batch:
+		_advance_region(_region_batch, 0)
+		_region_batch = null
 	for rk_var in _region_data.keys():
 		var rk: Vector2i = rk_var
 		if not _loaded_regions.has(rk):
@@ -1733,12 +1759,35 @@ func _spawn_glb_node(mid: String, pos: Vector3, yaw: float, sc: float, cast_shad
 	return true
 
 
-func _instantiate_region(rk: Vector2i) -> void:
+class RegionBatch:
 	var node := Node3D.new()
-	node.name = "ScatterRegion_%d_%d" % [rk.x, rk.y]
-	var bucket: Dictionary = _region_data[rk]
-	for mid_var in bucket.keys():
-		var mid: String = str(mid_var)
+	var key: Vector2i
+	var models: Array
+	var cursor := 0
+	var roadside: SurfaceTool
+	var road_cursor := 0
+
+
+func _instantiate_region(rk: Vector2i, deadline := 0) -> void:
+	var batch := RegionBatch.new()
+	batch.key = rk
+	batch.models = _region_data[rk].keys()
+	batch.node.name = "ScatterRegion_%d_%d" % [rk.x, rk.y]
+	# Parent immediately for cleanup on warp/exit, but reveal the complete cell at once.
+	batch.node.hide()
+	_region_root.add_child(batch.node)
+	_loaded_regions[rk] = batch.node
+	if not _advance_region(batch, deadline):
+		_region_batch = batch
+
+
+func _advance_region(batch: RegionBatch, deadline: int) -> bool:
+	var bucket: Dictionary = _region_data[batch.key]
+	while batch.cursor < batch.models.size():
+		if deadline and Time.get_ticks_usec() >= deadline:
+			return false
+		var mid := str(batch.models[batch.cursor])
+		batch.cursor += 1
 		var entry: Dictionary = bucket[mid]
 		var vis_end := VIS_END_FAR if (mid == "tree_pine_chn" or mid == "rock_mountain_big" or mid == "tree_evergreen") else VIS_END_NEAR
 		if mid == "waterline":
@@ -1747,11 +1796,11 @@ func _instantiate_region(rk: Vector2i) -> void:
 			vis_end = 240.0 if _quality == "low" or OS.has_feature("web") else 350.0
 		# Use the existing short-range sun cascade for trunks and crowns on desktop.
 		var shadow := mid.begins_with("tree_") and _quality != "low" and not OS.has_feature("web")
-		_emit_proto_multimesh(node, mid, entry["xforms"], entry["colors"], vis_end, shadow)
-	if _world.stage_scenery != null:
-		_world.stage_scenery.build_region(rk, node)
-	_region_root.add_child(node)
-	_loaded_regions[rk] = node
+		_emit_proto_multimesh(batch.node, mid, entry["xforms"], entry["colors"], vis_end, shadow)
+	if _world.stage_scenery != null and not _world.stage_scenery.advance_region(batch, deadline):
+		return false
+	batch.node.show()
+	return true
 
 
 func _uses_instance_color(mid: String) -> bool:

@@ -26,6 +26,9 @@ const CHUNK_SIZE: float = 500.0
 const LOAD_RADIUS: int = 2  # 5x5 active streaming window (~2.5 km)
 const UNLOAD_RADIUS: int = 3
 const MAX_CHUNKS_PER_FRAME: int = 2
+# Soft deadline. A road/collider pair or a single mesh commit is indivisible.
+const WEB_STREAM_USEC := 2400
+const WEB_SCATTER_RESERVE_USEC := 750
 
 const SEA_Y: float = -1.6
 const LAKE_Y: float = 0.15
@@ -42,6 +45,8 @@ var landmarks: Array[Dictionary] = []
 var excluded_way_ids: Dictionary = {}  # int -> true (consumed by HuandaoTrackBuilder)
 
 var _last_center_chunk: Vector2i = Vector2i(99999, 99999)
+var _last_ahead_chunk := Vector2i(99999, 99999)
+var _building_batches: Array[BuildingBatch] = []
 var _materials: Dictionary = {}
 var _road_mats: Dictionary = {}
 var _bldg_mats: Dictionary = {}
@@ -57,6 +62,8 @@ var _home_spawn: Transform3D = Transform3D.IDENTITY
 var _island_poly: PackedVector2Array = PackedVector2Array()
 var _landmark_spawns: Dictionary = {}
 var _track_builder: HuandaoTrackBuilder
+var _bridge_ranges: Dictionary[Vector2i, Vector2i] = {}
+var _bridge_cell_size := 64.0
 var stage_scenery: StageScenery
 var _scatter: XiamenScatterManager
 var _sky_atmo: XiamenSkyAtmosphere
@@ -82,6 +89,7 @@ var _lake_polys_cache: Array[PackedVector2Array] = []
 func set_track_builder(track: HuandaoTrackBuilder) -> void:
 	_track_builder = track
 	_cache_underpass_ramps()
+	_cache_bridge_ranges()
 
 
 func get_scatter_manager() -> XiamenScatterManager:
@@ -274,18 +282,32 @@ func build_world_async(on_progress: Callable = Callable()) -> void:
 	await get_tree().process_frame
 
 
-func update_streaming(player_pos: Vector3) -> void:
-	var ck := _pos_to_chunk(player_pos)
-	if ck != _last_center_chunk:
-		_last_center_chunk = ck
-		# Queue chunks entering load radius.
-		for dz in range(-LOAD_RADIUS, LOAD_RADIUS + 1):
-			for dx in range(-LOAD_RADIUS, LOAD_RADIUS + 1):
-				var k := Vector2i(ck.x + dx, ck.y + dz)
-				if chunk_index.has(k) and not loaded_chunks.has(k) and not pending_queue.has(k):
-					pending_queue.append(k)
-		_sort_pending_queue(ck)
+func _queue_chunks(center: Vector2i) -> void:
+	for dz in range(-LOAD_RADIUS, LOAD_RADIUS + 1):
+		for dx in range(-LOAD_RADIUS, LOAD_RADIUS + 1):
+			var k := center + Vector2i(dx, dz)
+			if chunk_index.has(k) and not loaded_chunks.has(k) and not pending_queue.has(k):
+				pending_queue.append(k)
 
+
+func update_streaming(player_pos: Vector3, velocity := Vector3.ZERO) -> void:
+	var web := OS.has_feature("web")
+	var deadline := Time.get_ticks_usec() + WEB_STREAM_USEC if web else 0
+	var ck := _pos_to_chunk(player_pos)
+	# Request the next strip before crossing a boundary. The real player
+	# position still controls unloading, including immediately after a warp.
+	var lookahead := velocity.limit_length(65.0) if web else Vector3.ZERO
+	var ahead_key := _pos_to_chunk(player_pos + lookahead)
+	var changed := ck != _last_center_chunk
+	if changed or ahead_key != _last_ahead_chunk:
+		_last_ahead_chunk = ahead_key
+		if changed:
+			_queue_chunks(ck)
+		if ahead_key != ck:
+			_queue_chunks(ahead_key)
+		_sort_pending_queue(ck)
+	if changed:
+		_last_center_chunk = ck
 		# Unload distant chunks to keep mobile RAM tightly bounded.
 		var to_remove: Array[Vector2i] = []
 		for k_var in loaded_chunks.keys():
@@ -296,19 +318,37 @@ func update_streaming(player_pos: Vector3) -> void:
 			var node: Node3D = loaded_chunks[k]
 			loaded_chunks.erase(k)
 			node.queue_free()
+		for i in range(_building_batches.size() - 1, -1, -1):
+			if _building_batches[i].node.is_queued_for_deletion():
+				_building_batches.remove_at(i)
 
+	var chunk_deadline := deadline - WEB_SCATTER_RESERVE_USEC if web else 0
 	var built := 0
-	while built < MAX_CHUNKS_PER_FRAME and not pending_queue.is_empty():
+	# Only a teleport can interrupt a partially built chunk. Install the new
+	# road immediately and give its buildings priority over the previous batch.
+	if web and changed and chunk_index.has(ck) and not loaded_chunks.has(ck):
+		pending_queue.erase(ck)
+		_instantiate_chunk(ck, chunk_deadline)
+		built += 1
+	while built < MAX_CHUNKS_PER_FRAME and (not _building_batches.is_empty() or not pending_queue.is_empty()):
+		if web and Time.get_ticks_usec() >= chunk_deadline:
+			break
+		if not _building_batches.is_empty():
+			if not _advance_buildings(_building_batches.front(), chunk_deadline):
+				break
+			_building_batches.pop_front()
+			built += 1
+			continue
 		var nxt: Vector2i = pending_queue.pop_front()
 		if loaded_chunks.has(nxt) or not chunk_index.has(nxt):
 			continue
 		if maxi(absi(nxt.x - ck.x), absi(nxt.y - ck.y)) > UNLOAD_RADIUS:
 			continue
-		_instantiate_chunk(nxt)
+		_instantiate_chunk(nxt, chunk_deadline)
 		built += 1
 
 	if _scatter != null:
-		_scatter.update_streaming(player_pos)
+		_scatter.update_streaming(player_pos, lookahead, deadline)
 
 
 func get_home_spawn_transform() -> Transform3D:
@@ -1686,7 +1726,20 @@ static func is_way_excluded(rid: int, excluded: Dictionary) -> bool:
 	return excluded.has(rid) or excluded.has(int(rid / 10)) or excluded.has(int(rid / 100))
 
 
-func _instantiate_chunk(key: Vector2i) -> void:
+class BuildingBatch:
+	var node: Node3D
+	var buildings: Array
+	var cursor := 0
+	var storefronts := SurfaceTool.new()
+	var has_shops := false
+	var facades := {}
+	var structure := SurfaceTool.new()
+	var roof := SurfaceTool.new()
+	var struct_tris := 0
+	var roof_tris := 0
+
+
+func _instantiate_chunk(key: Vector2i, deadline := 0) -> void:
 	var meta: Dictionary = chunk_index[key]
 	var data := _read_json(str(meta["file"]))
 	var chunk_node := Node3D.new()
@@ -1819,6 +1872,8 @@ func _instantiate_chunk(key: Vector2i) -> void:
 						if preserve_y and (i < 2 or i >= r_pts.size() - 3):
 							continue
 						var top_py := r_ys[i + 1] + y_base - 0.55
+						if _track_builder != null and _track_builder.is_within_stage_corridor(p2.x, p2.y, 4.5):
+							continue
 						# Keep interchange crossing zones and mainline decks clear of upper ramp piers.
 						if preserve_y:
 							if (
@@ -1827,8 +1882,8 @@ func _instantiate_chunk(key: Vector2i) -> void:
 								or p2.distance_to(Vector2(-2396.0, 2666.0)) < 26.0
 							):
 								continue
-							if _track_builder != null and not _track_builder.samples.is_empty():
-								var n_idx := _track_builder.get_closest_sample_index(Vector3(p2.x, 0.0, p2.y))
+							var n_idx := _bridge_track_index(p2)
+							if n_idx >= 0:
 								var sp := _track_builder.get_sample_pos(n_idx)
 								var hd := Vector2(p2.x - sp.x, p2.y - sp.z).length()
 								if hd < _track_builder.get_sample_half_width(n_idx) + 4.5 and top_py > sp.y - 1.0:
@@ -1940,24 +1995,30 @@ func _instantiate_chunk(key: Vector2i) -> void:
 		mmi_rpier.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		chunk_node.add_child(mmi_rpier)
 
-	# 2. Detailed multi-part buildings grouped by facade material style + unified structural/roof buckets
-	var storefronts := SurfaceTool.new()
-	var has_shops := false
-	if stage_scenery != null:
-		storefronts.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# Roads and their collision enter the tree together. Buildings can follow.
+	_chunk_root.add_child(chunk_node)
+	loaded_chunks[key] = chunk_node
 	var buildings: Array = data.get("buildings", [])
-	var bldg_sts: Dictionary = {}
-	var struct_st := SurfaceTool.new()
-	struct_st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	struct_st.set_smooth_group(-1)
-	var roof_tile_st := SurfaceTool.new()
-	roof_tile_st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	roof_tile_st.set_smooth_group(-1)
-	var struct_tris := 0
-	var roof_tile_tris := 0
+	if buildings.is_empty():
+		return
+	var batch := BuildingBatch.new()
+	batch.node = chunk_node
+	batch.buildings = buildings
+	if stage_scenery != null:
+		batch.storefronts.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for surface: SurfaceTool in [batch.structure, batch.roof]:
+		surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+		surface.set_smooth_group(-1)
+	if not _advance_buildings(batch, deadline):
+		_building_batches.push_front(batch)
 
-	for b_var in buildings:
-		var b: Dictionary = b_var
+
+func _advance_buildings(batch: BuildingBatch, deadline: int) -> bool:
+	while batch.cursor < batch.buildings.size():
+		if deadline and Time.get_ticks_usec() >= deadline:
+			return false
+		var b: Dictionary = batch.buildings[batch.cursor]
+		batch.cursor += 1
 		var style := str(b.get("style", "modern_light"))
 		var district := str(b.get("district", ""))
 		if not _bays.layers.has(style):
@@ -1978,23 +2039,23 @@ func _instantiate_chunk(key: Vector2i) -> void:
 			and _nearest_stage_sample(cx, cz, 40.0).x < 40.0
 		)
 		if streetside and base_y < 28.0:
-			if stage_scenery.storefront(storefronts, _ensure_cw_xz(pts), base_y, seed_h):
-				has_shops = true
+			if stage_scenery.storefront(batch.storefronts, _ensure_cw_xz(pts), base_y, seed_h):
+				batch.has_shops = true
 		var mat_key := _pick_building_facade_key(style, h, seed_h)
 		var lobby_st: SurfaceTool
 		if style in ["hangar", "concrete_port"]:
 			# Loading bays only belong on the ground. Tall depots get office
 			# windows above the doors; low sheds are a single high span.
 			if h > 13.0:
-				lobby_st = _facade_surface(bldg_sts, style)
+				lobby_st = _facade_surface(batch.facades, style)
 				mat_key = "office_fins"
 		elif h >= 8.5:
-			lobby_st = _facade_surface(bldg_sts, "lobby")
+			lobby_st = _facade_surface(batch.facades, "lobby")
 		var added := _append_building_detailed(
-			_facade_surface(bldg_sts, mat_key),
+			_facade_surface(batch.facades, mat_key),
 			lobby_st,
-			struct_st,
-			roof_tile_st,
+			batch.structure,
+			batch.roof,
 			pts,
 			base_y,
 			h,
@@ -2003,13 +2064,19 @@ func _instantiate_chunk(key: Vector2i) -> void:
 			seed_h,
 			streetside
 		)
-		struct_tris += int(added.x)
-		roof_tile_tris += int(added.y)
+		batch.struct_tris += int(added.x)
+		batch.roof_tris += int(added.y)
 
-	if has_shops:
-		stage_scenery.commit(storefronts, chunk_node, "ShopFronts", 310.0)
-	for mat_key in bldg_sts.keys():
-		var bst: SurfaceTool = bldg_sts[mat_key]
+	# Commit each surface once, even when generation spans many frames.
+	if deadline and Time.get_ticks_usec() >= deadline:
+		return false
+	if batch.has_shops:
+		stage_scenery.commit(batch.storefronts, batch.node, "ShopFronts", 310.0)
+		batch.has_shops = false
+	for mat_key in batch.facades.keys():
+		if deadline and Time.get_ticks_usec() >= deadline:
+			return false
+		var bst: SurfaceTool = batch.facades[mat_key]
 		bst.generate_normals()
 		bst.index()
 		var bmesh := bst.commit()
@@ -2023,32 +2090,37 @@ func _instantiate_chunk(key: Vector2i) -> void:
 			if mat_key == "shop"
 			else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		)
-		chunk_node.add_child(bmi)
+		batch.node.add_child(bmi)
+		batch.facades.erase(mat_key)
 
-	if struct_tris > 0:
-		struct_st.generate_normals()
-		struct_st.index()
-		var smesh := struct_st.commit()
+	if batch.struct_tris > 0:
+		if deadline and Time.get_ticks_usec() >= deadline:
+			return false
+		batch.structure.generate_normals()
+		batch.structure.index()
+		var smesh := batch.structure.commit()
 		smesh.surface_set_material(0, _bldg_mats["bldg_struct"])
 		var smi := MeshInstance3D.new()
 		smi.name = "Bldg_Struct"
 		smi.mesh = smesh
 		smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		chunk_node.add_child(smi)
+		batch.node.add_child(smi)
+		batch.struct_tris = 0
 
-	if roof_tile_tris > 0:
-		roof_tile_st.generate_normals()
-		roof_tile_st.index()
-		var rtmesh := roof_tile_st.commit()
+	if batch.roof_tris > 0:
+		if deadline and Time.get_ticks_usec() >= deadline:
+			return false
+		batch.roof.generate_normals()
+		batch.roof.index()
+		var rtmesh := batch.roof.commit()
 		rtmesh.surface_set_material(0, _bldg_mats["bldg_roof_tile"])
 		var rtmi := MeshInstance3D.new()
 		rtmi.name = "Bldg_RoofTile"
 		rtmi.mesh = rtmesh
 		rtmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		chunk_node.add_child(rtmi)
+		batch.node.add_child(rtmi)
 
-	_chunk_root.add_child(chunk_node)
-	loaded_chunks[key] = chunk_node
+	return true
 
 
 func _facade_surface(surfaces: Dictionary, style: String) -> SurfaceTool:
@@ -2839,6 +2911,44 @@ func _push_oriented_quad(
 		st.add_vertex(p2)
 
 
+func _cache_bridge_ranges() -> void:
+	# Index only the current centreline; the free-roam corridor also includes
+	# other routes. Each cell stores a half-open span in original sample order.
+	_bridge_ranges.clear()
+	if _track_builder == null:
+		return
+	# Even the widest parapet test only reaches 4.8 m past the track edge.
+	_bridge_cell_size = maxf(64.0, maxf(_track_builder.stage_clear_hw, _track_builder.road_half_width) + 5.0)
+	for i in _track_builder.samples.size():
+		var p := _track_builder.get_sample_pos(i)
+		var cell := Vector2i(floori(p.x / _bridge_cell_size), floori(p.z / _bridge_cell_size))
+		var span: Vector2i = _bridge_ranges.get(cell, Vector2i(i, i + 1))
+		_bridge_ranges[cell] = Vector2i(span.x, i + 1)
+
+
+func _bridge_track_index(point: Vector2) -> int:
+	if _bridge_ranges.is_empty():
+		return -1
+	# Reject distant race samples cheaply using the existing 40 m corridor grid.
+	if _track_builder.is_stage_track and _track_builder.stage_clear_hw + 5.0 <= 40.0:
+		if not _track_builder.is_within_stage_corridor(point.x, point.y, 5.0):
+			return -1
+	# Any omitted sample is at least one cell width away in X or Z.
+	var center := Vector2i(floori(point.x / _bridge_cell_size), floori(point.y / _bridge_cell_size))
+	var first := _track_builder.samples.size()
+	var end := 0
+	for dz in range(-1, 2):
+		for dx in range(-1, 2):
+			var key := center + Vector2i(dx, dz)
+			if _bridge_ranges.has(key):
+				var span := _bridge_ranges[key]
+				first = mini(first, span.x)
+				end = maxi(end, span.y)
+	if first >= end:
+		return -1
+	return _track_builder.get_bridge_sample_index(Vector3(point.x, 0.0, point.y), first, end, _bridge_cell_size)
+
+
 func _append_bridge_deck_structure(
 	st: SurfaceTool,
 	pts: PackedVector2Array,
@@ -2888,55 +2998,33 @@ func _append_bridge_deck_structure(
 				unit_offs[j] = miter / denom
 
 	var tris := 0
-	for i in range(m - 1):
+	var buried_b := false
+	var rail_b := 0.0
+	for j in range(m):
+		# A shared endpoint has the same height and clearance on both segments.
+		# Carry it forward even when the preceding girder was buried.
+		var buried_a := buried_b
+		var rail_a := rail_b
+		buried_b = false
+		rail_b = 0.55 if is_backdrop else (0.0 if j <= 2 or j >= m - 3 else 0.48)
+		var b := clean[j]
+		var yb := clean_y[j]
+		var idx := _bridge_track_index(b)
+		if idx >= 0:
+			var sp := _track_builder.get_sample_pos(idx)
+			if is_backdrop or absf(yb - sp.y) < 2.2:
+				var hw := _track_builder.get_sample_half_width(idx)
+				var dist := b.distance_to(Vector2(sp.x, sp.z))
+				buried_b = dist < hw - (0.5 if is_backdrop else 1.2)
+				if dist < hw + (4.0 if is_backdrop else 4.8):
+					rail_b = 0.0
+		if j == 0 or (buried_a and buried_b):
+			continue
+		var i := j - 1
 		var a := clean[i]
-		var b := clean[i + 1]
 		var ya := clean_y[i]
-		var yb := clean_y[i + 1]
 		var ua := unit_offs[i]
-		var ub := unit_offs[i + 1]
-		# Taper parapet flush at merge/junction ends and beside the mainline curb so side walls
-		# never clip into intersecting decks or road junctions.
-		var rail_a := 0.55 if is_backdrop else (0.0 if (i <= 2 or i >= m - 3) else 0.48)
-		var rail_b := 0.55 if is_backdrop else (0.0 if (i + 1 <= 2 or i + 1 >= m - 3) else 0.48)
-		if is_backdrop and _track_builder != null and not _track_builder.samples.is_empty():
-			var na_b := _track_builder.get_closest_sample_index(Vector3(a.x, 0.0, a.y))
-			var spa_b := _track_builder.get_sample_pos(na_b)
-			var hwa_b := _track_builder.get_sample_half_width(na_b)
-			var hda_b := Vector2(a.x - spa_b.x, a.y - spa_b.z).length()
-			var nb_b := _track_builder.get_closest_sample_index(Vector3(b.x, 0.0, b.y))
-			var spb_b := _track_builder.get_sample_pos(nb_b)
-			var hwb_b := _track_builder.get_sample_half_width(nb_b)
-			var hdb_b := Vector2(b.x - spb_b.x, b.y - spb_b.z).length()
-			if hda_b < hwa_b - 0.5 and hdb_b < hwb_b - 0.5:
-				continue
-			if hda_b < hwa_b + 4.0:
-				rail_a = 0.0
-			if hdb_b < hwb_b + 4.0:
-				rail_b = 0.0
-		if not is_backdrop and _track_builder != null and not _track_builder.samples.is_empty():
-			var na := _track_builder.get_closest_sample_index(Vector3(a.x, 0.0, a.y))
-			var spa := _track_builder.get_sample_pos(na)
-			var hwa := _track_builder.get_sample_half_width(na)
-			var hda := Vector2(a.x - spa.x, a.y - spa.z).length()
-			var at_grade_a := absf(ya - spa.y) < 2.2
-			var nb := _track_builder.get_closest_sample_index(Vector3(b.x, 0.0, b.y))
-			var spb := _track_builder.get_sample_pos(nb)
-			var hwb := _track_builder.get_sample_half_width(nb)
-			var hdb := Vector2(b.x - spb.x, b.y - spb.z).length()
-			var at_grade_b := absf(yb - spb.y) < 2.2
-			# Omit buried girder segments fully inside the active track's deck footprint.
-			if (
-				hda < hwa - 1.2
-				and at_grade_a
-				and hdb < hwb - 1.2
-				and at_grade_b
-			):
-				continue
-			if hda < hwa + 4.8 and at_grade_a:
-				rail_a = 0.0
-			if hdb < hwb + 4.8 and at_grade_b:
-				rail_b = 0.0
+		var ub := unit_offs[j]
 		var bot_la := Vector3(a.x - ua.x * half_out, ya - deck_depth, a.y - ua.y * half_out)
 		var bot_ra := Vector3(a.x + ua.x * half_out, ya - deck_depth, a.y + ua.y * half_out)
 		var bot_rb := Vector3(b.x + ub.x * half_out, yb - deck_depth, b.y + ub.y * half_out)

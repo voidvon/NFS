@@ -901,7 +901,7 @@ def main() -> None:
             "ai_skill_min": 0.72,
             "ai_skill_max": 0.84,
             "lead_edge": ("F1", True),   # Real Yanwu Bridge SE->TWIN approach!
-            "runoff_edge": ("F4", False), # Real Wenping Rd continuation!
+            "runoff_edge": ("F3", True), # Continue SE along Wenping Rd past Wenping IC!
             "edges": [("S1", False), ("S2", False), ("S3", False), ("S4", False)],
         },
         {
@@ -984,7 +984,7 @@ def main() -> None:
             "is_circuit": False,
             "ai_skill_min": 0.82,
             "ai_skill_max": 0.93,
-            "lead_edge": ("S4", False),   # Real approach from Huyuan/Wenyuan into Wenping IC
+            "lead_edge": ("F3", False),  # Real NW Wenping Rd approach into Wenping IC!
             "runoff_edge": ("M4", False), # Real continuation past Dongshan Reservoir
             "edges": [("F4", False), ("M2", True), ("M3", False)],
         },

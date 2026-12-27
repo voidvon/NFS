@@ -55,6 +55,8 @@ var _tunnel_light_positions: PackedVector3Array = PackedVector3Array()
 var _tunnel_omni_pool: Array[OmniLight3D] = []
 var _is_night_mode: bool = false
 var _lights_factor: float = 0.0
+var _rain_wetness: float = 0.0
+var _rain_ripple_strength: float = 0.55
 
 # One bounded set of projected lights shared by all drivable road surfaces.
 const MAX_LIGHT_CARS := 6
@@ -386,7 +388,19 @@ func get_closest_sample_index(world_pos: Vector3, hint_idx: int = -1, window: in
 				best_idx = i
 		if best_d2 < 1600.0:
 			return best_idx
-	for i in range(0, n, 4):
+	return _scan_samples(world_pos, 0, n, best_idx, best_d2)
+
+
+# A bridge can rule out coarse samples beyond its search cells. Fall back
+# to the full scan if the local result isn't closer than the omitted points.
+func get_bridge_sample_index(world_pos: Vector3, first: int, end: int, radius: float) -> int:
+	var idx := _scan_samples(world_pos, first - first % 4, end, -1, radius * radius)
+	return idx if idx >= 0 else get_closest_sample_index(world_pos)
+
+
+func _scan_samples(world_pos: Vector3, first: int, end: int, best_idx: int, best_d2: float) -> int:
+	var y_weight := 4.0 if is_stage_track else 0.0
+	for i in range(first, end, 4):
 		var s: Dictionary = samples[i]
 		var dx := world_pos.x - float(s["x"])
 		var dz := world_pos.z - float(s["z"])
@@ -395,8 +409,10 @@ func get_closest_sample_index(world_pos: Vector3, hint_idx: int = -1, window: in
 		if d2 < best_d2:
 			best_d2 = d2
 			best_idx = i
+	if best_idx < 0:
+		return -1
 	var rlo := maxi(0, best_idx - 5)
-	var rhi := mini(n - 1, best_idx + 5)
+	var rhi := mini(samples.size() - 1, best_idx + 5)
 	for i in range(rlo, rhi + 1):
 		var s: Dictionary = samples[i]
 		var dx := world_pos.x - float(s["x"])
@@ -2369,7 +2385,11 @@ func apply_time_of_day(state: Dictionary) -> void:
 		return
 	var lf := clampf(float(state.get("lights_factor", 0.0)), 0.0, 1.0)
 	var sheen := clampf(float(state.get("road_sheen", lf)), 0.0, 1.0)
+	var wet := clampf(float(state.get("road_wetness", 0.0)), 0.0, 1.0)
+	var rain_zenith := state.get("rain_sky_zenith", Color(0.18, 0.22, 0.32)) as Color
+	var rain_horizon := state.get("rain_sky_horizon", Color(0.46, 0.44, 0.50)) as Color
 	_lights_factor = lf
+	_rain_wetness = wet
 	_is_night_mode = lf >= 0.5
 	var show_fx := lf > 0.02
 
@@ -2383,6 +2403,10 @@ func apply_time_of_day(state: Dictionary) -> void:
 	for asphalt in _road_materials:
 		asphalt.set_shader_parameter("sheen", sheen)
 		asphalt.set_shader_parameter("lamps", lf)
+		asphalt.set_shader_parameter("rain_wetness", wet)
+		asphalt.set_shader_parameter("rain_ripple_strength", _rain_ripple_strength * wet)
+		asphalt.set_shader_parameter("rain_sky_zenith", rain_zenith)
+		asphalt.set_shader_parameter("rain_sky_horizon", rain_horizon)
 
 	var bulb := _mats.get("lamp_bulb") as StandardMaterial3D
 	if bulb != null:
@@ -2427,6 +2451,27 @@ func apply_time_of_day(state: Dictionary) -> void:
 	for cmat in _chevron_glow_mats:
 		if cmat != null:
 			cmat.emission_energy_multiplier = lerpf(0.65, 2.5, lf)
+
+
+## Adjusts near-camera puddle raindrop ripple detail per graphics quality profile (0 on low).
+func set_rain_ripple_quality(strength: float) -> void:
+	_rain_ripple_strength = clampf(strength, 0.0, 1.0)
+	for asphalt in _road_materials:
+		asphalt.set_shader_parameter("rain_ripple_strength", _rain_ripple_strength * _rain_wetness)
+
+
+## Zero-raycast tunnel shelter check so overhead rain curtains fade cleanly inside tunnels.
+func is_position_in_tunnel(pos: Vector3, hint_idx: int = -1) -> bool:
+	if samples.is_empty() or tunnels.is_empty():
+		return false
+	var idx := get_closest_sample_index(pos, hint_idx, 24)
+	var s: Dictionary = samples[idx]
+	if str(s.get("kind", "")) != "tunnel":
+		return false
+	var dx := pos.x - float(s["x"])
+	var dz := pos.z - float(s["z"])
+	var hw := get_sample_half_width(idx) + 4.5
+	return (dx * dx + dz * dz) <= (hw * hw)
 
 
 func _make_chevron_tex(turn_right: bool) -> ImageTexture:

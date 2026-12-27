@@ -44,6 +44,7 @@ const TIPS: Array[String] = [
 
 # Minimum showcase time so fast SSD launches still feel poised rather than flickering.
 const MIN_SHOWCASE_SEC: float = 1.65
+const MIN_SHOWCASE_SEC_WEB: float = 0.55
 const SEGMENT_COUNT: int = 48
 
 var _layer: CanvasLayer
@@ -69,6 +70,7 @@ var _car_ready_tag: Label
 var _step_rows: Array[Dictionary] = []
 
 var _elapsed: float = 0.0
+var _godot_elapsed: float = 0.0
 var _target_progress: float = 0.0
 var _displayed_progress: float = 0.0
 var _bg_fade: float = 0.0
@@ -82,18 +84,72 @@ var _tip_index: int = 0
 var _tip_timer: float = 0.0
 var _selected_car_name: String = ""
 var _selected_car_short: String = ""
+var _is_web: bool = false
+var _web_has_shell: bool = false
+var _web_handover_sent: bool = false
+var _web_base_progress: float = 0.0
+var _stage_offset: int = 0
 
 
 func _ready() -> void:
 	name = "BootLoading"
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	_is_web = OS.has_feature("web")
+	_sync_from_web_shell()
 	var car := GameState.get_selected_car()
 	_selected_car_name = _format_car_display_name(car)
 	_selected_car_short = str(car.get("short_name", GameState.selected_car_id))
 
 	_build_ui()
-	_play_intro_stagger()
+	if not _web_has_shell:
+		_play_intro_stagger()
 	call_deferred("_run_boot_pipeline")
+
+
+func _exit_tree() -> void:
+	_notify_web_shell_handover()
+
+
+func _sync_from_web_shell() -> void:
+	if not _is_web or not Engine.has_singleton("JavaScriptBridge"):
+		return
+	var bridge: Object = Engine.get_singleton("JavaScriptBridge")
+	var has_shell := bool(
+		bridge.call(
+			"eval",
+			"Boolean(window.__ludaoBootShell && window.__ludaoBootShell.isActive())",
+			true
+		)
+	)
+	if not has_shell:
+		return
+	_web_has_shell = true
+	_stage_offset = 1
+	_web_base_progress = maxf(
+		_web_base_progress,
+		clampf(
+			float(bridge.call("eval", "window.__ludaoBootShell.getProgress()", true)),
+			0.50,
+			0.64
+		)
+	)
+	_displayed_progress = maxf(_displayed_progress, _web_base_progress)
+	_target_progress = maxf(_target_progress, _web_base_progress)
+	var html_elapsed := float(bridge.call("eval", "window.__ludaoBootShell.getElapsed()", true))
+	if html_elapsed > 0.0 and html_elapsed < 3600.0:
+		_elapsed = html_elapsed
+	var html_tip := int(bridge.call("eval", "window.__ludaoBootShell.getTipIndex()", true))
+	if html_tip >= 0 and html_tip < TIPS.size():
+		_tip_index = html_tip
+
+
+func _notify_web_shell_handover() -> void:
+	if not _web_has_shell or _web_handover_sent:
+		return
+	_web_handover_sent = true
+	if Engine.has_singleton("JavaScriptBridge"):
+		var bridge: Object = Engine.get_singleton("JavaScriptBridge")
+		bridge.call("eval", "window.__ludaoBootShell && window.__ludaoBootShell.handover()", true)
 
 
 func _input(event: InputEvent) -> void:
@@ -106,6 +162,7 @@ func _input(event: InputEvent) -> void:
 
 func _process(delta: float) -> void:
 	_elapsed += delta
+	_godot_elapsed += delta
 
 	# Smoothly track displayed progress without jitter or backward steps.
 	var rate := 8.5 if not _is_revealing else 18.0
@@ -175,9 +232,13 @@ func _format_car_display_name(car: Dictionary) -> String:
 
 
 func _set_stage_state(idx: int, state: String) -> void:
-	if idx < 0 or idx >= _step_rows.size():
+	_apply_row_state(idx + _stage_offset, state)
+
+
+func _apply_row_state(row_idx: int, state: String) -> void:
+	if row_idx < 0 or row_idx >= _step_rows.size():
 		return
-	var row: Dictionary = _step_rows[idx]
+	var row: Dictionary = _step_rows[row_idx]
 	row["state"] = state
 	var num_lbl := row["num"] as Label
 	var title_lbl := row["title"] as Label
@@ -195,7 +256,7 @@ func _set_stage_state(idx: int, state: String) -> void:
 			title_lbl.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 0.98))
 			tag_lbl.add_theme_color_override("font_color", Color(0.76, 0.88, 0.92, 0.86))
 		"active":
-			_active_step_idx = idx
+			_active_step_idx = row_idx
 			badge_box.modulate.a = 1.0
 			badge_box.add_theme_stylebox_override(
 				"panel", _make_flat(Color(0.08, 0.19, 0.24, 0.96), 2, 1, COLOR_CYAN)
@@ -206,7 +267,7 @@ func _set_stage_state(idx: int, state: String) -> void:
 			title_lbl.add_theme_color_override("font_color", Color.WHITE)
 			tag_lbl.add_theme_color_override("font_color", COLOR_CYAN)
 			if _phase_badge_label != null:
-				_phase_badge_label.text = "STAGE %02d / 04" % (idx + 1)
+				_phase_badge_label.text = "STAGE %02d / %02d" % [row_idx + 1, _step_rows.size()]
 		_:
 			badge_box.modulate.a = 1.0
 			badge_box.add_theme_stylebox_override(
@@ -220,7 +281,9 @@ func _set_stage_state(idx: int, state: String) -> void:
 
 
 func _set_boot_progress(ratio: float, status_text: String = "") -> void:
-	_target_progress = maxf(_target_progress, clampf(ratio, 0.0, 1.0))
+	var clamped := clampf(ratio, 0.0, 1.0)
+	var mapped := lerpf(_web_base_progress, 1.0, clamped) if _web_has_shell else clamped
+	_target_progress = maxf(_target_progress, mapped)
 	if not status_text.is_empty() and _status_label != null:
 		_status_label.text = status_text
 
@@ -247,13 +310,51 @@ func _run_boot_pipeline() -> void:
 	if not is_inside_tree():
 		return
 
-	# Quickly stream the lightweight 172 KB Xiamen Twin Towers backdrop so it blooms in smoothly.
-	var bg_res := await GameState.preload_resource_async(HERO_BG_PATH, "Texture2D")
-	if bg_res is Texture2D and _backdrop_mat != null:
-		var tex := bg_res as Texture2D
-		_backdrop_mat.set_shader_parameter("bg_tex", tex)
-		_backdrop_mat.set_shader_parameter("tex_size", Vector2(tex.get_size()))
-		_bg_fade_target = 1.0
+	if _web_has_shell:
+		# Load the lightweight Xiamen Twin Towers backdrop BEFORE fading out the HTML shell
+		# and show it at full opacity immediately so the crossfade has zero dark flash.
+		var bg_res := await GameState.preload_resource_async(HERO_BG_PATH, "Texture2D")
+		if not is_inside_tree():
+			return
+		if bg_res is Texture2D and _backdrop_mat != null:
+			var tex := bg_res as Texture2D
+			_backdrop_mat.set_shader_parameter("bg_tex", tex)
+			_backdrop_mat.set_shader_parameter("tex_size", Vector2(tex.get_size()))
+			_bg_fade = 1.0
+			_bg_fade_target = 1.0
+			_backdrop_mat.set_shader_parameter("bg_fade", 1.0)
+
+		# Re-sync progress, animation clock, and tip right before handover so both frames match 1:1.
+		_sync_from_web_shell()
+		if _tip_label != null and _tip_index >= 0 and _tip_index < TIPS.size():
+			_tip_label.text = TIPS[_tip_index]
+		if _percent_label != null:
+			_percent_label.text = "%02d%%" % int(roundf(clampf(_displayed_progress, 0.0, 1.0) * 100.0))
+		if _backdrop_mat != null:
+			_backdrop_mat.set_shader_parameter("time_sec", _elapsed)
+			_backdrop_mat.set_shader_parameter("progress", _displayed_progress)
+			_backdrop_mat.set_shader_parameter("viewport_size", get_viewport().get_visible_rect().size)
+		if _fx_canvas != null:
+			_fx_canvas.queue_redraw()
+		if _progress_bar != null:
+			_progress_bar.queue_redraw()
+
+		# Present at least 2 WebGL frames with the fully-matched backdrop before crossfading out the HTML shell.
+		await get_tree().process_frame
+		if not is_inside_tree():
+			return
+		await get_tree().process_frame
+		if not is_inside_tree():
+			return
+		_notify_web_shell_handover()
+	else:
+		# Desktop / native: quickly stream the lightweight Xiamen Twin Towers backdrop so it blooms in smoothly.
+		var bg_res := await GameState.preload_resource_async(HERO_BG_PATH, "Texture2D")
+		if bg_res is Texture2D and _backdrop_mat != null:
+			var tex := bg_res as Texture2D
+			_backdrop_mat.set_shader_parameter("bg_tex", tex)
+			_backdrop_mat.set_shader_parameter("tex_size", Vector2(tex.get_size()))
+			_bg_fade_target = 1.0
 
 	# --- STAGE 1 (0.02 -> 0.20): Core PBR shaders & frontend audio ---
 	_set_stage_state(0, "active")
@@ -349,8 +450,9 @@ func _run_boot_pipeline() -> void:
 			await get_tree().process_frame
 
 	# Respect a clean minimum showcase beat on ultra-fast SSDs so the intro reads smoothly.
-	while _elapsed < MIN_SHOWCASE_SEC:
-		var remain_t := clampf(_elapsed / MIN_SHOWCASE_SEC, 0.0, 1.0)
+	var min_showcase := MIN_SHOWCASE_SEC_WEB if _web_has_shell else MIN_SHOWCASE_SEC
+	while _godot_elapsed < min_showcase:
+		var remain_t := clampf(_godot_elapsed / maxf(min_showcase, 0.01), 0.0, 1.0)
 		_set_boot_progress(lerpf(0.94, 0.995, remain_t))
 		await get_tree().process_frame
 
@@ -476,6 +578,11 @@ func _build_ui() -> void:
 	_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_backdrop_mat = ShaderMaterial.new()
 	_backdrop_mat.shader = BACKDROP_SHADER
+	_backdrop_mat.set_shader_parameter("time_sec", _elapsed)
+	_backdrop_mat.set_shader_parameter("progress", _displayed_progress)
+	var init_vp := get_viewport()
+	if init_vp != null:
+		_backdrop_mat.set_shader_parameter("viewport_size", init_vp.get_visible_rect().size)
 	_backdrop.material = _backdrop_mat
 	_root.add_child(_backdrop)
 
@@ -549,7 +656,10 @@ func _build_ui() -> void:
 	phase_sb.content_margin_bottom = 4.0
 	phase_panel.add_theme_stylebox_override("panel", phase_sb)
 	_top_bar.add_child(phase_panel)
-	_phase_badge_label = _make_label("STAGE 01 / 04", NUMERIC_FONT, 10, COLOR_CYAN)
+	var total_stages := 4 + _stage_offset
+	_phase_badge_label = _make_label(
+		"STAGE %02d / %02d" % [_stage_offset + 1, total_stages], NUMERIC_FONT, 10, COLOR_CYAN
+	)
 	phase_panel.add_child(_phase_badge_label)
 
 	var sp_mid_top := Control.new()
@@ -558,9 +668,9 @@ func _build_ui() -> void:
 	sp_mid_top.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	main_vb.add_child(sp_mid_top)
 
-	# 2. CENTER-LEFT BRAND LOCKUP & LIVE 4-STAGE PIPELINE CHECKLIST
+	# 2. CENTER-LEFT BRAND LOCKUP & LIVE PIPELINE CHECKLIST
 	var center_slot := Control.new()
-	center_slot.custom_minimum_size = Vector2(540.0, 342.0)
+	center_slot.custom_minimum_size = Vector2(540.0, 374.0 if _web_has_shell else 342.0)
 	center_slot.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	center_slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	main_vb.add_child(center_slot)
@@ -653,12 +763,15 @@ func _build_ui() -> void:
 	pipe_vb.add_theme_constant_override("separation", 9)
 	pipe_margin.add_child(pipe_vb)
 
-	var step_defs := [
-		{"num": "01", "title": "渲染管线与音频系统", "tag": "SHADERS & AUDIO"},
-		{"num": "02", "title": "3D 展厅与光影资产", "tag": "SHOWROOM PBR"},
-		{"num": "03", "title": "默认座驾 3D 车模", "tag": _selected_car_short.to_upper()},
-		{"num": "04", "title": "首页装配与首帧预热", "tag": "SCENE & GPU WARMUP"},
-	]
+	var step_defs: Array[Dictionary] = []
+	if _web_has_shell:
+		step_defs.append({"num": "01", "title": "网页引擎与核心资源包", "tag": "WASM & PCK"})
+	step_defs.append_array([
+		{"num": "%02d" % (_stage_offset + 1), "title": "渲染管线与音频系统", "tag": "SHADERS & AUDIO"},
+		{"num": "%02d" % (_stage_offset + 2), "title": "3D 展厅与光影资产", "tag": "SHOWROOM PBR"},
+		{"num": "%02d" % (_stage_offset + 3), "title": "默认座驾 3D 车模", "tag": _selected_car_short.to_upper()},
+		{"num": "%02d" % (_stage_offset + 4), "title": "首页装配与首帧预热", "tag": "SCENE & GPU WARMUP"},
+	])
 	for sd in step_defs:
 		var r := HBoxContainer.new()
 		r.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -735,10 +848,12 @@ func _build_ui() -> void:
 	head_row.add_child(left_stat)
 
 	left_stat.add_child(_make_label("SYSTEM STREAMING // 异步流式资源装载", NUMERIC_FONT, 10, COLOR_CYAN))
-	_status_label = _make_label("正在初始化引擎资源…", BODY_FONT, 15, Color.WHITE)
+	var init_status := "正在初始化渲染管线与音频系统…" if _web_has_shell else "正在初始化引擎资源…"
+	_status_label = _make_label(init_status, BODY_FONT, 15, Color.WHITE)
 	left_stat.add_child(_status_label)
 
-	_percent_label = _make_label("00%", NUMERIC_FONT, 44, Color.WHITE)
+	var init_pct := int(roundf(clampf(_displayed_progress, 0.0, 1.0) * 100.0))
+	_percent_label = _make_label("%02d%%" % init_pct, NUMERIC_FONT, 44, Color.WHITE)
 	_percent_label.size_flags_vertical = Control.SIZE_SHRINK_END
 	_percent_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_percent_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.45))
@@ -768,7 +883,7 @@ func _build_ui() -> void:
 	tip_sb.content_margin_bottom = 7.0
 	tip_panel.add_theme_stylebox_override("panel", tip_sb)
 	foot_row.add_child(tip_panel)
-	_tip_label = _make_label(TIPS[0], BODY_FONT, 12, Color(0.84, 0.89, 0.95, 0.92))
+	_tip_label = _make_label(TIPS[_tip_index], BODY_FONT, 12, Color(0.84, 0.89, 0.95, 0.92))
 	tip_panel.add_child(_tip_label)
 
 	var foot_spacer := Control.new()
@@ -795,6 +910,10 @@ func _build_ui() -> void:
 	car_hb.add_child(_car_ready_tag)
 	_car_ready_label = _make_label(_selected_car_name, BODY_FONT, 12, Color.WHITE)
 	car_hb.add_child(_car_ready_label)
+
+	if _web_has_shell:
+		_apply_row_state(0, "done")
+		_apply_row_state(1, "active")
 
 
 func _draw_hud_fx() -> void:
