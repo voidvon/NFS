@@ -1,5 +1,5 @@
 {
-  "source": "NFS: Most Wanted (2012 Mobile / Firemonkeys) tweaks.sb + cars/configs/*.config + prefabs/cars/*.prefabs.sb",
+  "source": "NFS: Most Wanted (2012 Mobile / Firemonkeys) tweaks.sb + cars/configs/*.config, recalibrated with 32s asymptotic high-speed drag curves for Xiamen Island",
   "tweaks": {
     "steering_correction_torque_scale": [
       [
@@ -120,10 +120,10 @@
     "reverse_off_accel_scale": 2.5,
     "reverse_off_speed_scale": 2.5,
     "nitro_capacity_sec": 4.0,
-    "nitro_min_accel_scale": 1.75,
-    "nitro_max_accel_scale": 1.95,
-    "nitro_min_speed_scale": 1.1,
-    "nitro_max_speed_scale": 1.25,
+    "nitro_min_accel_scale": 2.5,
+    "nitro_max_accel_scale": 2.7,
+    "nitro_min_speed_scale": 1.15,
+    "nitro_max_speed_scale": 1.17,
     "wall_collision_angular_factor": 0.0,
     "max_accelerometer_steering_angle_deg": 50.0,
     "accelerometer_steering_map": [
@@ -204,7 +204,9 @@
     "pointer_rise_rate": 2.0,
     "pointer_opposite_rise_rate": 4.48,
     "pointer_fall_rate": 1.0,
-    "pointer_input_filter_rate": 0.5
+    "pointer_input_filter_rate": 0.5,
+    "nitro_ai_speed_scale": 1.17,
+    "nitro_ai_accel_scale": 2.65
   },
   "chase_camera": {
     "use_car_direction": true,
@@ -261,17 +263,17 @@
       "wheel_radius": 0.358,
       "chassis_rest_height": 0.435,
       "max_steering_angle_deg": 31.0,
-      "brake_decel_kph_s": 136.0,
+      "brake_decel_kph_s": 132.0,
       "chassis_roll_damping": 0.88,
       "angular_velocity_damping": 0.96,
-      "downforce_coeff": 1.05,
-      "drag_coeff": 1.72,
+      "downforce_coeff": 1.0,
+      "drag_coeff": 1.95,
       "max_steering_correction_torque": 31500.0,
       "drift_steering_torque_scale": 1.04,
       "drift_grip_scale": 1.04,
       "drift_speed_loss_scale": 0.96,
-      "front_friction_scale": 2.42,
-      "rear_friction_scale": 2.44,
+      "front_friction_scale": 2.38,
+      "rear_friction_scale": 2.4,
       "front_friction_curve": [
         [
           0.0,
@@ -325,12 +327,12 @@
         ]
       ],
       "gear_top_speeds_kph": [
-        125.0,
-        168.0,
-        210.0,
-        252.0,
-        294.0,
-        332.0
+        84.0,
+        124.0,
+        164.0,
+        202.0,
+        238.0,
+        268.0
       ],
       "accel_curve_t_kph": [
         [
@@ -338,28 +340,28 @@
           0.001
         ],
         [
-          1.62,
-          144.0
+          2.6,
+          100.0
         ],
         [
-          3.55,
-          206.0
+          5.15,
+          160.0
         ],
         [
-          6.45,
-          264.0
+          8.15,
+          200.0
         ],
         [
-          12.1,
-          304.0
+          13.8,
+          232.0
         ],
         [
-          18.6,
-          325.0
+          21.5,
+          252.0
         ],
         [
-          28.0,
-          332.0
+          32.0,
+          268.0
         ]
       ],
       "ref_lat_accel": [
@@ -392,7 +394,7 @@
     "AMG_GT_BLACK_SERIES": {
       "source_config": "mercedesbenz_sls_amg_2010_default.config",
       "mass_kg": 1500.0,
-      "yaw_inertia": 3030.82,
+      "yaw_inertia": 3010.0,
       "half_extents": [
         0.9145,
         0.3464,
@@ -404,17 +406,17 @@
       "wheel_radius": 0.3314,
       "chassis_rest_height": 0.4504,
       "max_steering_angle_deg": 30.0,
-      "brake_decel_kph_s": 125.0,
+      "brake_decel_kph_s": 126.0,
       "chassis_roll_damping": 0.85,
       "angular_velocity_damping": 0.95,
-      "downforce_coeff": 0.85,
-      "drag_coeff": 1.8,
+      "downforce_coeff": 0.9,
+      "drag_coeff": 2.0,
       "max_steering_correction_torque": 30000.0,
       "drift_steering_torque_scale": 1.0,
       "drift_grip_scale": 1.0,
       "drift_speed_loss_scale": 1.0,
       "front_friction_scale": 2.32,
-      "rear_friction_scale": 2.32,
+      "rear_friction_scale": 2.34,
       "front_friction_curve": [
         [
           0.0,
@@ -468,12 +470,12 @@
         ]
       ],
       "gear_top_speeds_kph": [
-        120.0,
-        160.0,
+        82.0,
+        122.0,
+        162.0,
         200.0,
-        240.0,
-        280.0,
-        320.0
+        236.0,
+        266.0
       ],
       "accel_curve_t_kph": [
         [
@@ -481,28 +483,28 @@
           0.001
         ],
         [
-          1.7421,
-          138.55
+          2.72,
+          100.0
         ],
         [
-          3.8246,
-          197.676
+          5.35,
+          158.0
         ],
         [
-          6.9013,
-          254.038
+          8.4,
+          198.0
         ],
         [
-          13.0099,
-          292.036
+          14.15,
+          230.0
         ],
         [
-          19.8999,
-          312.472
+          21.9,
+          250.0
         ],
         [
-          30.0,
-          317.0
+          32.0,
+          266.0
         ]
       ],
       "ref_lat_accel": [
@@ -534,8 +536,8 @@
     },
     "BMWM3GTRE46": {
       "source_config": "bmw_m3_e46_gtr_2001_default.config",
-      "mass_kg": 1549.0,
-      "yaw_inertia": 3018.41,
+      "mass_kg": 1360.0,
+      "yaw_inertia": 2720.0,
       "half_extents": [
         0.9145,
         0.4227,
@@ -546,18 +548,18 @@
       "cg_to_rear": 1.4708,
       "wheel_radius": 0.3337,
       "chassis_rest_height": 0.4024,
-      "max_steering_angle_deg": 25.0,
-      "brake_decel_kph_s": 100.0,
+      "max_steering_angle_deg": 31.0,
+      "brake_decel_kph_s": 124.0,
       "chassis_roll_damping": 0.95,
       "angular_velocity_damping": 0.9,
-      "downforce_coeff": 0.8,
-      "drag_coeff": 2.2,
+      "downforce_coeff": 0.88,
+      "drag_coeff": 2.05,
       "max_steering_correction_torque": 28000.0,
-      "drift_steering_torque_scale": 0.85,
-      "drift_grip_scale": 0.85,
+      "drift_steering_torque_scale": 0.98,
+      "drift_grip_scale": 0.98,
       "drift_speed_loss_scale": 1.0,
-      "front_friction_scale": 2.26,
-      "rear_friction_scale": 2.26,
+      "front_friction_scale": 2.34,
+      "rear_friction_scale": 2.36,
       "front_friction_curve": [
         [
           0.0,
@@ -611,12 +613,12 @@
         ]
       ],
       "gear_top_speeds_kph": [
-        120.0,
-        170.0,
-        230.0,
-        270.0,
-        310.0,
-        350.0
+        80.0,
+        118.0,
+        156.0,
+        194.0,
+        228.0,
+        260.0
       ],
       "accel_curve_t_kph": [
         [
@@ -624,28 +626,28 @@
           0.001
         ],
         [
-          2.2808,
-          146.114
+          2.86,
+          100.0
         ],
         [
-          4.4518,
-          213.648
+          5.6,
+          156.0
         ],
         [
-          6.8432,
-          253.007
+          8.9,
+          196.0
         ],
         [
-          12.9369,
-          289.358
+          14.85,
+          225.0
         ],
         [
-          19.5384,
-          308.616
+          22.7,
+          244.0
         ],
         [
-          30.0,
-          325.0
+          32.0,
+          260.0
         ]
       ],
       "ref_lat_accel": [
@@ -677,8 +679,8 @@
     },
     "BMWM3GTR": {
       "source_config": "bmw_m3_e92_2009_default.config",
-      "mass_kg": 1690.0,
-      "yaw_inertia": 3395.28,
+      "mass_kg": 1480.0,
+      "yaw_inertia": 2960.0,
       "half_extents": [
         0.8903,
         0.385,
@@ -689,18 +691,18 @@
       "cg_to_rear": 1.5239,
       "wheel_radius": 0.3129,
       "chassis_rest_height": 0.366,
-      "max_steering_angle_deg": 40.0,
-      "brake_decel_kph_s": 100.0,
+      "max_steering_angle_deg": 32.0,
+      "brake_decel_kph_s": 118.0,
       "chassis_roll_damping": 0.76,
       "angular_velocity_damping": 0.9,
-      "downforce_coeff": 0.76,
-      "drag_coeff": 2.2,
+      "downforce_coeff": 0.8,
+      "drag_coeff": 2.1,
       "max_steering_correction_torque": 30000.0,
-      "drift_steering_torque_scale": 0.9,
-      "drift_grip_scale": 1.0,
+      "drift_steering_torque_scale": 0.95,
+      "drift_grip_scale": 0.96,
       "drift_speed_loss_scale": 1.0,
-      "front_friction_scale": 2.11,
-      "rear_friction_scale": 2.11,
+      "front_friction_scale": 2.24,
+      "rear_friction_scale": 2.26,
       "front_friction_curve": [
         [
           0.0,
@@ -754,12 +756,12 @@
         ]
       ],
       "gear_top_speeds_kph": [
-        100.0,
-        140.0,
-        180.0,
-        215.0,
-        250.0,
-        285.0
+        78.0,
+        116.0,
+        152.0,
+        188.0,
+        222.0,
+        255.0
       ],
       "accel_curve_t_kph": [
         [
@@ -767,28 +769,28 @@
           0.001
         ],
         [
-          1.7003,
-          102.137
+          3.05,
+          100.0
         ],
         [
-          3.5018,
-          160.214
+          5.95,
+          154.0
         ],
         [
-          8.0353,
-          210.377
+          9.35,
+          193.0
         ],
         [
-          15.3133,
-          250.052
+          15.4,
+          221.0
         ],
         [
-          21.2317,
-          260.33
+          23.2,
+          240.0
         ],
         [
-          30.0,
-          270.0
+          32.0,
+          255.0
         ]
       ],
       "ref_lat_accel": [
@@ -820,8 +822,8 @@
     },
     "911GT2": {
       "source_config": "mclaren_mp4_12c_2012_default.config",
-      "mass_kg": 1400.0,
-      "yaw_inertia": 2681.92,
+      "mass_kg": 1440.0,
+      "yaw_inertia": 2740.0,
       "half_extents": [
         0.9145,
         0.35,
@@ -832,18 +834,18 @@
       "cg_to_rear": 1.1649,
       "wheel_radius": 0.3139,
       "chassis_rest_height": 0.3683,
-      "max_steering_angle_deg": 25.0,
-      "brake_decel_kph_s": 100.0,
+      "max_steering_angle_deg": 30.0,
+      "brake_decel_kph_s": 124.0,
       "chassis_roll_damping": 0.9,
       "angular_velocity_damping": 0.85,
-      "downforce_coeff": 0.9,
+      "downforce_coeff": 0.92,
       "drag_coeff": 2.0,
       "max_steering_correction_torque": 30000.0,
       "drift_steering_torque_scale": 1.0,
       "drift_grip_scale": 1.0,
       "drift_speed_loss_scale": 1.0,
-      "front_friction_scale": 2.42,
-      "rear_friction_scale": 2.42,
+      "front_friction_scale": 2.34,
+      "rear_friction_scale": 2.34,
       "front_friction_curve": [
         [
           0.0,
@@ -897,12 +899,12 @@
         ]
       ],
       "gear_top_speeds_kph": [
-        110.0,
+        82.0,
+        122.0,
         160.0,
-        210.0,
-        250.0,
-        290.0,
-        334.0
+        198.0,
+        234.0,
+        265.0
       ],
       "accel_curve_t_kph": [
         [
@@ -910,28 +912,28 @@
           0.001
         ],
         [
-          0.6583,
-          105.894
+          2.5,
+          100.0
         ],
         [
-          2.9718,
-          203.089
+          5.1,
+          158.0
         ],
         [
-          6.0261,
-          251.101
+          8.3,
+          198.0
         ],
         [
-          12.0237,
-          295.203
+          14.1,
+          229.0
         ],
         [
-          20.2563,
-          316.59
+          22.0,
+          249.0
         ],
         [
-          30.0,
-          329.0
+          32.0,
+          265.0
         ]
       ],
       "ref_lat_accel": [
@@ -962,31 +964,31 @@
       ]
     },
     "911TURBO": {
-      "source_config": "porsche_panamera_turbos_2011_default.config",
-      "mass_kg": 1870.0,
-      "yaw_inertia": 4368.97,
+      "source_config": "porsche_911_turbo_s_xiamen_balanced.config",
+      "mass_kg": 1585.0,
+      "yaw_inertia": 3050.0,
       "half_extents": [
         0.9145,
         0.4109,
         2.4845
       ],
-      "wheel_base": 2.9231,
-      "cg_to_front": 1.4172,
-      "cg_to_rear": 1.5059,
+      "wheel_base": 2.45,
+      "cg_to_front": 1.2,
+      "cg_to_rear": 1.25,
       "wheel_radius": 0.3531,
       "chassis_rest_height": 0.4024,
-      "max_steering_angle_deg": 35.0,
-      "brake_decel_kph_s": 150.0,
+      "max_steering_angle_deg": 32.0,
+      "brake_decel_kph_s": 128.0,
       "chassis_roll_damping": 0.95,
       "angular_velocity_damping": 0.95,
-      "downforce_coeff": 0.8,
-      "drag_coeff": 2.25,
+      "downforce_coeff": 0.88,
+      "drag_coeff": 2.05,
       "max_steering_correction_torque": 31000.0,
       "drift_steering_torque_scale": 1.0,
       "drift_grip_scale": 1.0,
       "drift_speed_loss_scale": 1.0,
-      "front_friction_scale": 2.33,
-      "rear_friction_scale": 2.33,
+      "front_friction_scale": 2.32,
+      "rear_friction_scale": 2.35,
       "front_friction_curve": [
         [
           0.0,
@@ -1040,12 +1042,12 @@
         ]
       ],
       "gear_top_speeds_kph": [
-        110.0,
-        160.0,
-        210.0,
-        250.0,
-        290.0,
-        340.0
+        80.0,
+        118.0,
+        156.0,
+        194.0,
+        230.0,
+        261.0
       ],
       "accel_curve_t_kph": [
         [
@@ -1053,28 +1055,28 @@
           0.001
         ],
         [
-          2.1377,
-          130.417
+          2.78,
+          100.0
         ],
         [
-          4.3722,
-          185.224
+          5.5,
+          156.0
         ],
         [
-          8.2517,
-          251.843
+          8.75,
+          196.0
         ],
         [
-          15.5617,
-          288.579
+          14.7,
+          226.0
         ],
         [
-          21.3761,
-          303.109
+          22.5,
+          245.0
         ],
         [
-          30.0,
-          317.0
+          32.0,
+          261.0
         ]
       ],
       "ref_lat_accel": [
@@ -1105,31 +1107,31 @@
       ]
     },
     "997S": {
-      "source_config": "porsche_911turbo_930_1982_default.config",
-      "mass_kg": 1300.0,
-      "yaw_inertia": 2353.74,
+      "source_config": "porsche_997_carrera_s_xiamen_balanced.config",
+      "mass_kg": 1420.0,
+      "yaw_inertia": 2680.0,
       "half_extents": [
         0.877,
         0.3479,
         2.1593
       ],
-      "wheel_base": 2.2459,
-      "cg_to_front": 1.0283,
-      "cg_to_rear": 1.2176,
+      "wheel_base": 2.42,
+      "cg_to_front": 1.15,
+      "cg_to_rear": 1.27,
       "wheel_radius": 0.303,
       "chassis_rest_height": 0.4024,
-      "max_steering_angle_deg": 40.0,
-      "brake_decel_kph_s": 100.0,
+      "max_steering_angle_deg": 33.0,
+      "brake_decel_kph_s": 120.0,
       "chassis_roll_damping": 0.85,
       "angular_velocity_damping": 0.8,
-      "downforce_coeff": 0.85,
-      "drag_coeff": 2.35,
+      "downforce_coeff": 0.82,
+      "drag_coeff": 2.1,
       "max_steering_correction_torque": 27750.0,
       "drift_steering_torque_scale": 1.0,
       "drift_grip_scale": 1.0,
       "drift_speed_loss_scale": 1.0,
-      "front_friction_scale": 2.16,
-      "rear_friction_scale": 2.16,
+      "front_friction_scale": 2.26,
+      "rear_friction_scale": 2.28,
       "front_friction_curve": [
         [
           0.0,
@@ -1183,12 +1185,12 @@
         ]
       ],
       "gear_top_speeds_kph": [
-        90.0,
-        130.0,
-        170.0,
-        205.0,
-        240.0,
-        280.0
+        78.0,
+        114.0,
+        150.0,
+        186.0,
+        220.0,
+        253.0
       ],
       "accel_curve_t_kph": [
         [
@@ -1196,28 +1198,28 @@
           0.001
         ],
         [
-          2.199,
-          89.595
+          3.15,
+          100.0
         ],
         [
-          5.1076,
-          147.302
+          6.1,
+          153.0
         ],
         [
-          9.6,
-          196.723
+          9.55,
+          192.0
         ],
         [
-          15.9907,
-          235.635
+          15.65,
+          219.0
         ],
         [
-          22.0502,
-          247.471
+          23.5,
+          238.0
         ],
         [
-          30.0,
-          267.0
+          32.0,
+          253.0
         ]
       ],
       "ref_lat_accel": [

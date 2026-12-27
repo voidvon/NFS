@@ -48,6 +48,74 @@ MAX_GRADE = 0.175          # 17.5% max vertical grade (hugs steep Yunding summit
 LEAD_IN_M = 60.0           # real-road start grid lead-in
 RUNOFF_M = 50.0            # real-road finish runoff
 
+# Real-world 2 / 4 / 6 lane arcade-calibrated full carriageway widths (in metres):
+# - 2 lanes (mountain touge / reservoir hillside / old town): 12.0-12.4 m (~5.5 m/lane, allows 6-car racing & drift)
+# - 4 lanes (urban arterial / divided primary & secondary):   17.5 m      (~4.1 m/lane, classic 4-lane boulevard)
+# - 6 lanes (expressway / Yanwu Bridge / Lujiang / Xiahe):    22.0 m      (~3.5 m/lane, matches Huandao 22.0 m)
+WIDTH_2L_TOUGE = 12.0
+WIDTH_2L_CITY = 12.4
+WIDTH_4L = 17.5
+WIDTH_6L = 22.0
+BOULEVARD_6L_NAMES = ("演武大桥", "鹭江道", "厦禾路", "环岛干道", "成功大道")
+
+
+def _parse_osm_lanes(val: str) -> Optional[int]:
+    if not val:
+        return None
+    tok = str(val).split(";")[0].split(".")[0].strip()
+    try:
+        n = int(tok)
+        return n if n > 0 else None
+    except ValueError:
+        return None
+
+
+def classify_osm_segment(tags: dict, edge_id: str, seg_y: float) -> Tuple[int, float]:
+    """Classify an OSM way segment into real bidirectional lane count (2 / 4 / 6) & calibrated width."""
+    if edge_id in ("M1", "M2", "M3", "M4"):
+        return 2, WIDTH_2L_TOUGE
+    hw = str(tags.get("highway", ""))
+    nm = str(tags.get("name", ""))
+    ow = str(tags.get("oneway", "no")) == "yes"
+    osm_lanes = _parse_osm_lanes(tags.get("lanes", ""))
+
+    # Shangli Reservoir hillside climb (upper Longhushan Rd & Wenping Guaipo) is genuinely 2-lane.
+    if edge_id == "F2":
+        if seg_y >= 16.0 or hw in ("residential", "unclassified", "tertiary"):
+            return 2, WIDTH_2L_CITY
+        return 4, WIDTH_4L
+    if edge_id == "F3":
+        return 2, WIDTH_2L_CITY
+    if edge_id == "S6" and ("海山路" in nm or seg_y >= 12.0 or hw == "residential"):
+        return 2, WIDTH_2L_TOUGE
+
+    # Real Xiamen arterial overrides where OSM lane tags have local inconsistencies:
+    # - 文园路 & 白鹭洲路 are continuous 4-lane urban arterials (OSM splits had 2/4 mixed tags)
+    if "文园路" in nm or "白鹭洲路" in nm:
+        return 4, WIDTH_4L
+
+    # 6-lane major coastal/urban boulevards & expressways
+    if hw == "trunk" or any(b in nm for b in BOULEVARD_6L_NAMES):
+        return 6, WIDTH_6L
+    if ow and osm_lanes is not None and osm_lanes >= 3:
+        return 6, WIDTH_6L
+    if (not ow) and osm_lanes is not None and osm_lanes >= 6:
+        return 6, WIDTH_6L
+
+    # Explicit narrow / 2-lane roads
+    if ow and osm_lanes == 1:
+        return 2, WIDTH_2L_CITY
+    if (not ow) and osm_lanes is not None and osm_lanes <= 2:
+        return 2, WIDTH_2L_CITY
+
+    # 4-lane divided/undivided urban arterials
+    if (not ow) and osm_lanes is not None and osm_lanes >= 3:
+        return 4, WIDTH_4L
+    if hw in ("primary", "secondary"):
+        return 4, WIDTH_4L
+
+    return 2, WIDTH_2L_CITY
+
 
 def project(lat: float, lon: float) -> Tuple[float, float]:
     return (
@@ -112,31 +180,63 @@ def resample_xy(pts: np.ndarray, step: float) -> np.ndarray:
     return np.column_stack([rx, rz])
 
 
-def slice_by_distance(xy: np.ndarray, dist_m: float, from_start: bool = True) -> np.ndarray:
-    """Return a clean sub-polyline of length `dist_m` along an existing real road edge."""
+def resample_profile(
+    pts: np.ndarray, lanes: np.ndarray, widths: np.ndarray, step: float
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    segs = np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1]))
+    keep = np.concatenate([[True], segs > 1e-4])
+    pts = pts[keep]
+    lanes = lanes[keep]
+    widths = widths[keep]
+    if len(pts) < 2:
+        return pts.copy(), lanes.copy(), widths.copy()
+    segs = np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1]))
+    cum = np.concatenate([[0.0], np.cumsum(segs)])
+    total = float(cum[-1])
+    if total < step:
+        return pts.copy(), lanes.copy(), widths.copy()
+    n_steps = max(2, int(round(total / step)))
+    grid = np.linspace(0.0, total, n_steps + 1)
+    rx = np.interp(grid, cum, pts[:, 0])
+    rz = np.interp(grid, cum, pts[:, 1])
+    idx = np.clip(np.searchsorted(cum, grid, side="right") - 1, 0, len(pts) - 1)
+    return np.column_stack([rx, rz]), lanes[idx].copy(), widths[idx].copy()
+
+
+def slice_profile_by_distance(
+    xy: np.ndarray, lanes: np.ndarray, widths: np.ndarray, dist_m: float, from_start: bool = True
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return a clean sub-polyline and attributes of length `dist_m` along an existing real road edge."""
     if len(xy) < 2:
-        return xy.copy()
+        return xy.copy(), lanes.copy(), widths.copy()
     segs = np.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1]))
     if from_start:
         cum = np.concatenate([[0.0], np.cumsum(segs)])
         k = int(np.searchsorted(cum, dist_m))
         k = max(2, min(len(xy), k + 1))
-        return xy[:k].copy()
+        return xy[:k].copy(), lanes[:k].copy(), widths[:k].copy()
     else:
         rev = xy[::-1]
         cum = np.concatenate([[0.0], np.cumsum(segs[::-1])])
         k = int(np.searchsorted(cum, dist_m))
         k = max(2, min(len(xy), k + 1))
-        return rev[:k][::-1].copy()
+        return rev[:k][::-1].copy(), lanes[::-1][:k][::-1].copy(), widths[::-1][:k][::-1].copy()
 
 
-def trim_joint_backtrack(prev_xy: np.ndarray, next_xy: np.ndarray, max_trim_pts: int = 130) -> Tuple[np.ndarray, np.ndarray]:
-    """If an OSM junction node lies slightly off the true T-intersection, Edge A and Edge B
-    can backtrack along the same spur (~180° foldback). Trim both back to their clean split."""
-    a = prev_xy.copy()
-    b = next_xy.copy()
+def trim_joint_backtrack_with_attrs(
+    prev_xy: np.ndarray,
+    prev_l: np.ndarray,
+    prev_w: np.ndarray,
+    next_xy: np.ndarray,
+    next_l: np.ndarray,
+    next_w: np.ndarray,
+    max_trim_pts: int = 130,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Trim 180-deg OSM junction spur backtracks identically across XY, lanes, and widths."""
+    a, al, aw = prev_xy.copy(), prev_l.copy(), prev_w.copy()
+    b, bl, bw = next_xy.copy(), next_l.copy(), next_w.copy()
     if len(a) < 6 or len(b) < 6:
-        return a, b
+        return a, al, aw, b, bl, bw
 
     n_check = min(max_trim_pts, len(a) - 3, len(b) - 3)
     best_i = 0
@@ -153,23 +253,102 @@ def trim_joint_backtrack(prev_xy: np.ndarray, next_xy: np.ndarray, max_trim_pts:
 
     if best_gain >= 2:
         a = a[: len(a) - best_i]
+        al = al[: len(al) - best_i]
+        aw = aw[: len(aw) - best_i]
         b = b[best_j:]
+        bl = bl[best_j:]
+        bw = bw[best_j:]
         if len(a) > 0 and len(b) > 0 and math.hypot(a[-1, 0] - b[0, 0], a[-1, 1] - b[0, 1]) < 2.0:
-            b = b[1:]
-    return a, b
+            b, bl, bw = b[1:], bl[1:], bw[1:]
+    return a, al, aw, b, bl, bw
+
+
+def clean_lane_runs(
+    lanes: np.ndarray,
+    widths: np.ndarray,
+    step: float = SAMPLE_STEP,
+    min_interior_m: float = 135.0,
+    min_end_m: float = 95.0,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Absorb short (<135m) junction slivers into neighbors to avoid jerky road-edge pinching."""
+    ln = lanes.astype(np.int32).copy()
+    wd = widths.astype(np.float64).copy()
+    min_int = max(4, int(round(min_interior_m / step)))
+    min_end = max(4, int(round(min_end_m / step)))
+    for _ in range(32):
+        runs = []
+        i = 0
+        n = len(ln)
+        while i < n:
+            j = i + 1
+            while j < n and ln[j] == ln[i]:
+                j += 1
+            runs.append((i, j, int(ln[i])))
+            i = j
+        if len(runs) <= 1:
+            break
+        worst_idx = -1
+        worst_len = 10**9
+        for ri, (s0, s1, _lv) in enumerate(runs):
+            rlen = s1 - s0
+            thresh = min_end if (ri == 0 or ri == len(runs) - 1) else min_int
+            if rlen < thresh and rlen < worst_len:
+                worst_len = rlen
+                worst_idx = ri
+        if worst_idx < 0:
+            break
+        s0, s1, _ = runs[worst_idx]
+        if worst_idx == 0:
+            nbr = runs[1]
+        elif worst_idx == len(runs) - 1:
+            nbr = runs[-2]
+        else:
+            left_r, right_r = runs[worst_idx - 1], runs[worst_idx + 1]
+            nbr = left_r if (left_r[1] - left_r[0]) >= (right_r[1] - right_r[0]) else right_r
+        ln[s0:s1] = nbr[2]
+        wd[s0:s1] = float(np.median(wd[nbr[0]:nbr[1]]))
+    return ln, wd
+
+
+def smooth_width_and_lanes(
+    lanes: np.ndarray, widths: np.ndarray, step: float = SAMPLE_STEP, sigma_m: float = 20.0
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Apply matched Gaussian highway taper (~50-60m) to half-width, lane count, and signed lane signal.
+    `lane_sig` encodes: 0.0 = 2-lane, +1.0 = 4-lane, -1.0 = 6-lane (so 6L<->2L never ghosts 4L dashes)."""
+    hw = widths.astype(np.float64) * 0.5
+    lf = lanes.astype(np.float64)
+    lsig = np.where(lanes >= 6, -1.0, np.where(lanes >= 4, 1.0, 0.0))
+    n = len(hw)
+    if n < 3:
+        return hw, lf, lsig
+    sigma_idx = max(1.5, sigma_m / max(step, 1.0))
+    rad = int(math.ceil(sigma_idx * 2.6))
+    kx = np.arange(-rad, rad + 1, dtype=np.float64)
+    ker = np.exp(-0.5 * (kx / sigma_idx) ** 2)
+    ker /= np.sum(ker)
+    hw_sm = np.convolve(np.pad(hw, rad, mode="edge"), ker, mode="valid")
+    lf_sm = np.convolve(np.pad(lf, rad, mode="edge"), ker, mode="valid")
+    lsig_sm = np.convolve(np.pad(lsig, rad, mode="edge"), ker, mode="valid")
+    return hw_sm, lf_sm, lsig_sm
 
 
 def smooth_xy_curvature_safe(
     pts: np.ndarray,
     step: float,
-    min_radius: float,
+    min_radius,
     keep_ends: bool = True,
-    max_iters: int = 90,
+    max_iters: int = 120,
 ) -> np.ndarray:
-    """Smooth XY centerline so ribbon inner edges never fold over on sharp bends or joints."""
+    """Smooth XY centerline so ribbon inner edges never fold over on sharp bends or joints.
+    Supports either scalar or per-vertex `min_radius` array so 6-lane boulevards smooth
+    wider while 2-lane mountain hairpins keep tight switchbacks."""
     arr = resample_xy(pts, step)
     if len(arr) < 4:
         return arr
+
+    is_vec_rad = isinstance(min_radius, np.ndarray)
+    rad_src = min_radius.astype(np.float64) if is_vec_rad else None
+    u_src = np.linspace(0.0, 1.0, len(rad_src)) if is_vec_rad else None
 
     for _ in range(4):
         nxt = arr.copy()
@@ -177,7 +356,6 @@ def smooth_xy_curvature_safe(
         arr = nxt
     arr = resample_xy(arr, step)
 
-    max_turn_rad = step / max(min_radius, 8.0)
     for _ in range(max_iters):
         v1 = arr[1:-1] - arr[:-2]
         v2 = arr[2:] - arr[1:-1]
@@ -186,6 +364,11 @@ def smooth_xy_curvature_safe(
         valid = (l1 > 1e-3) & (l2 > 1e-3)
         dots = np.clip((v1[:, 0] * v2[:, 0] + v1[:, 1] * v2[:, 1]) / np.maximum(l1 * l2, 1e-6), -1.0, 1.0)
         angles = np.arccos(dots)
+        if is_vec_rad:
+            rad_cur = np.interp(np.linspace(0.0, 1.0, len(arr)), u_src, rad_src)[1:-1]
+            max_turn_rad = step / np.maximum(rad_cur, 8.0)
+        else:
+            max_turn_rad = step / max(float(min_radius), 8.0)
         bad = valid & (angles > max_turn_rad)
         if not np.any(bad):
             break
@@ -224,6 +407,8 @@ def compute_aligned_elevation_and_bridges(
     is_bridge = np.zeros(n, dtype=bool)
     is_sea_bridge = np.zeros(n, dtype=bool)
     is_lake_bridge = np.zeros(n, dtype=bool)
+    yanwu_lock = np.zeros(n, dtype=bool)
+    yanwu_lock_y = np.zeros(n, dtype=np.float64)
 
     for i in range(n):
         x, z = float(xy[i, 0]), float(xy[i, 1])
@@ -233,7 +418,7 @@ def compute_aligned_elevation_and_bridges(
         over_sea = not point_in_poly(x, z, island_poly)
         over_lake = (not over_sea) and any(point_in_poly(x, z, lp) for lp in coastal_lakes)
 
-        # Match HuandaoMainTrack's Yanwu Bridge exact deck elevation (3.80m) along southwest seafront!
+        # Match HuandaoMainTrack's Yanwu Bridge exact deck elevation (including Yanwu Interchange overpass!)
         near_yanwu = False
         yanwu_y = YANWU_BRIDGE_Y
         if len(huandao_bridge_xy) > 0 and x < -1300.0 and z > 2400.0:
@@ -242,6 +427,9 @@ def compute_aligned_elevation_and_bridges(
             if d2[mi] < 28.0 * 28.0:
                 near_yanwu = True
                 yanwu_y = float(huandao_bridge_y[mi])
+                if d2[mi] < 18.0 * 18.0:
+                    yanwu_lock[i] = True
+                    yanwu_lock_y[i] = yanwu_y
 
         if over_sea or near_yanwu:
             is_bridge[i] = True
@@ -269,6 +457,10 @@ def compute_aligned_elevation_and_bridges(
     ker = np.exp(-0.5 * (kx / sigma_idx) ** 2)
     ker /= np.sum(ker)
     sm = np.convolve(np.pad(target_y, rad, mode="edge"), ker, mode="valid")
+
+    # Lock stages directly riding Yanwu Bridge to HuandaoMainTrack's exact arch elevation
+    # so the Yanwu Interchange overpass keeps full headroom in every stage race as well.
+    sm = np.where(yanwu_lock, np.maximum(sm, yanwu_lock_y), sm)
 
     # Enforce minimum bridge deck clearance above sea & Yundang Lake
     sm = np.where(is_sea_bridge, np.maximum(sm, YANWU_BRIDGE_Y - 0.15), sm)
@@ -307,10 +499,10 @@ def compute_aligned_elevation_and_bridges(
 
 
 def audit_and_build_chevrons(
-    xy: np.ndarray, ys: np.ndarray, width_m: float, start_idx: int, finish_idx: int
+    xy: np.ndarray, ys: np.ndarray, hw_arr: np.ndarray, start_idx: int, finish_idx: int
 ) -> Tuple[dict, List[List[int]]]:
-    """Compute honest curvature/radius/grade metrics, verify zero ribbon folding, and detect
-    outer curve chevron marker locations."""
+    """Compute honest curvature/radius/grade metrics, verify zero ribbon folding under
+    per-sample variable road half-width, and detect outer curve chevron locations."""
     n = len(xy)
     segs = np.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1]))
     arc = np.concatenate([[0.0], np.cumsum(segs)])
@@ -325,10 +517,10 @@ def audit_and_build_chevrons(
         fwd[i] = d / max(l, 1e-6)
     right = np.column_stack([-fwd[:, 1], fwd[:, 0]])
 
-    shoulder_w = width_m * 0.5 + 1.55
+    shoulder_w = hw_arr + 1.55
     folded_count = 0
     for side in (-1.0, 1.0):
-        edge = xy + right * (side * shoulder_w)
+        edge = xy + right * (side * shoulder_w[:, None])
         de = edge[1:] - edge[:-1]
         dot_fwd = de[:, 0] * fwd[:-1, 0] + de[:, 1] * fwd[:-1, 1]
         folded_count += int(np.sum(dot_fwd <= 0.05))
@@ -355,6 +547,7 @@ def audit_and_build_chevrons(
                 hairpins += 1
 
     min_r = 1e9
+    min_clearance = 1e9
     max_grade_pct = 0.0
     chevrons: List[List[int]] = []
     last_chev_s = -999.0
@@ -370,6 +563,9 @@ def audit_and_build_chevrons(
                 r = 0.5 * (l1 + l2) / ang
                 if r < min_r:
                     min_r = r
+                clr = r - float(shoulder_w[i])
+                if clr < min_clearance:
+                    min_clearance = clr
                 if start_idx + 4 <= i <= finish_idx - 4 and r < 58.0 and (arc[i] - last_chev_s) >= 18.0:
                     turn_right = (v2[0] * right[i, 0] + v2[1] * right[i, 1]) > 0.0
                     outer_side = -1 if turn_right else 1
@@ -395,8 +591,9 @@ def audit_and_build_chevrons(
         "gain_m": round(gain, 1),
         "loss_m": round(loss, 1),
         "min_radius_m": round(min_r, 1),
+        "min_clearance_m": round(min_clearance, 1),
         "folded_edges": folded_count,
-        "ribbon_safe": bool(folded_count == 0 and min_r > shoulder_w + 1.5),
+        "ribbon_safe": bool(folded_count == 0 and min_clearance > 1.5),
         "max_grade_pct": round(max_grade_pct, 2),
         "chevron_count": len(chevrons),
     }
@@ -452,6 +649,7 @@ def main() -> None:
     # adj[u] = [(v, dist, name, highway, tunnel, way_id)]
     adj: Dict[int, List[Tuple[int, float, str, str, bool, int]]] = {}
     npos: Dict[int, Tuple[float, float]] = {}
+    way_tags: Dict[int, dict] = {}
     for el in osm.get("elements", []):
         if el.get("type") != "way" or "geometry" not in el:
             continue
@@ -460,6 +658,7 @@ def main() -> None:
         if not hw:
             continue
         wid = int(el.get("id", -1))
+        way_tags[wid] = tags
         nm = tags.get("name", "")
         tun = tags.get("tunnel", "") in ("yes", "covered", "building_passage")
         nds = el.get("nodes", [])
@@ -490,12 +689,13 @@ def main() -> None:
     def trace_path(
         u0: int,
         u1: int,
+        edge_id: str,
         prefer_names: Optional[List[str]] = None,
         avoid_names: Optional[List[str]] = None,
         prefer_hw: Optional[List[str]] = None,
         avoid_hw: Optional[set] = None,
         prefer_hill: bool = False,
-    ) -> Tuple[np.ndarray, Set[int]]:
+    ) -> Tuple[np.ndarray, Set[int], np.ndarray, np.ndarray]:
         pq = [(0.0, u0)]
         dist = {u0: 0.0}
         prev: Dict[int, Tuple[int, int]] = {}
@@ -529,17 +729,30 @@ def main() -> None:
         if u1 not in prev:
             raise RuntimeError(f"Disconnected OSM nodes: {u0} -> {u1}")
         pts = []
+        seg_wids: List[int] = []
         wids: Set[int] = set()
         cur = u1
         while cur != u0:
             pts.append(npos[cur])
             p_u, wid = prev[cur]
+            seg_wids.append(wid)
             if wid > 0:
                 wids.add(wid)
             cur = p_u
         pts.append(npos[u0])
         pts.reverse()
-        return np.asarray(pts, dtype=np.float64), wids
+        seg_wids.reverse()
+        raw_xy = np.asarray(pts, dtype=np.float64)
+        # Assign per-vertex real lane count & calibrated width from each traversed OSM way
+        raw_lanes = np.zeros(len(pts), dtype=np.int32)
+        raw_widths = np.zeros(len(pts), dtype=np.float64)
+        for i in range(len(pts)):
+            wid_i = seg_wids[min(i, len(seg_wids) - 1)]
+            sy_i = hmap.sample(float(raw_xy[i, 0]), float(raw_xy[i, 1]))
+            ln_i, wd_i = classify_osm_segment(way_tags.get(wid_i, {}), edge_id, sy_i)
+            raw_lanes[i] = ln_i
+            raw_widths[i] = wd_i
+        return raw_xy, wids, raw_lanes, raw_widths
 
     nodes = {
         "TWIN":        nearest_nid(-2174.0, 3011.0),
@@ -592,34 +805,49 @@ def main() -> None:
 
     osm_paths: Dict[str, np.ndarray] = {}
     edges_raw_xy: Dict[str, np.ndarray] = {}
+    edges_raw_lanes: Dict[str, np.ndarray] = {}
+    edges_raw_widths: Dict[str, np.ndarray] = {}
     edge_wids: Dict[str, Set[int]] = {}
     edge_meta: Dict[str, dict] = {}
     edge_verts: Dict[str, Tuple[str, str]] = {}
     shared_edges_out: List[dict] = []
 
-    print("=== EXTRACTING 15 SHARED ATOMIC EDGES (ALIGNED TO FREE ROAM MAP) ===")
-    for eid, (a, b, label, rkind, width_m, pref, av, phw, ahw, phill) in edge_specs.items():
-        raw_xy, wids = trace_path(nodes[a], nodes[b], pref, av, phw, ahw, phill)
+    print("=== EXTRACTING 15 SHARED ATOMIC EDGES (REAL 2/4/6-LANE ALIGNED) ===")
+    for eid, (a, b, label, rkind, _legacy_w, pref, av, phw, ahw, phill) in edge_specs.items():
+        raw_xy, wids, raw_ln, raw_wd = trace_path(nodes[a], nodes[b], eid, pref, av, phw, ahw, phill)
         osm_paths[eid] = raw_xy
-        res_xy = resample_xy(raw_xy, SAMPLE_STEP)
+        res_xy, res_ln, res_wd = resample_profile(raw_xy, raw_ln, raw_wd, SAMPLE_STEP)
         edges_raw_xy[eid] = res_xy
+        edges_raw_lanes[eid] = res_ln
+        edges_raw_widths[eid] = res_wd
         edge_wids[eid] = wids
         edge_verts[eid] = (a, b)
 
-        # Also build a smoothed terrain-aligned version of each shared edge for Free Roam chunks & terrain mesh!
-        min_rad_e = max(width_m * 0.5 + 9.0, 16.0)
+        # Build smoothed terrain-aligned shared edge with variable 2/4/6-lane half-widths
+        cl_ln, cl_wd = clean_lane_runs(res_ln, res_wd, SAMPLE_STEP, min_interior_m=130.0, min_end_m=100.0)
+        hw_e_pre, lf_e_pre, _lsig_e = smooth_width_and_lanes(cl_ln, cl_wd, SAMPLE_STEP, sigma_m=20.0)
+        min_rad_e = np.maximum(hw_e_pre + 8.5, 16.0)
         sm_xy = smooth_xy_curvature_safe(res_xy, SAMPLE_STEP, min_radius=min_rad_e, keep_ends=True)
+        u_pre = np.linspace(0.0, 1.0, len(hw_e_pre))
+        u_sm = np.linspace(0.0, 1.0, len(sm_xy))
+        hw_e = np.interp(u_sm, u_pre, hw_e_pre)
+        lf_e = np.interp(u_sm, u_pre, lf_e_pre)
         sm_y, _sm_sy, sm_br = compute_aligned_elevation_and_bridges(
             sm_xy, hmap, island_poly, coastal_lakes, huandao_bridge_xy, huandao_bridge_y
         )
         edge_len = float(np.sum(np.hypot(np.diff(sm_xy[:, 0]), np.diff(sm_xy[:, 1]))))
+        mean_w = round(float(np.mean(hw_e) * 2.0), 1)
+        max_w = round(float(np.max(hw_e) * 2.0), 1)
+        min_w = round(float(np.min(hw_e) * 2.0), 1)
         edge_meta[eid] = {
             "id": eid,
             "from": a,
             "to": b,
             "label": label,
             "road_kind": rkind,
-            "width_m": width_m,
+            "width_m": mean_w,
+            "min_width_m": min_w,
+            "max_width_m": max_w,
             "raw_len_m": round(edge_len, 1),
             "way_ids": sorted(wids),
         }
@@ -629,15 +857,27 @@ def main() -> None:
             "to": b,
             "label": label,
             "road_kind": rkind,
-            "width_m": width_m,
+            "width_m": mean_w,
+            "min_width_m": min_w,
+            "max_width_m": max_w,
             "length_m": round(edge_len, 1),
             "way_ids": sorted(wids),
             "pts": [
-                [round(float(sm_xy[i, 0]), 2), round(float(sm_y[i]), 2), round(float(sm_xy[i, 1]), 2), int(sm_br[i])]
+                [
+                    round(float(sm_xy[i, 0]), 2),
+                    round(float(sm_y[i]), 2),
+                    round(float(sm_xy[i, 1]), 2),
+                    int(sm_br[i]),
+                    round(float(hw_e[i]), 2),
+                    round(float(lf_e[i]), 2),
+                ]
                 for i in range(len(sm_xy))
             ],
         })
-        print(f"  {eid:3s} | {label:16s} | {edge_len/1000.0:4.2f} km | y={sm_y.min():4.1f}..{sm_y.max():5.1f}m | bridges={int(sm_br.sum()):3d} | ways={len(wids)}")
+        print(
+            f"  {eid:3s} | {label:16s} | {edge_len/1000.0:4.2f} km | w={min_w:4.1f}..{max_w:4.1f}m"
+            f" | y={sm_y.min():4.1f}..{sm_y.max():5.1f}m | bridges={int(sm_br.sum()):3d} | ways={len(wids)}"
+        )
 
     # Each stage optionally defines a REAL-ROAD lead-in edge (slice ending at start node)
     # and a REAL-ROAD runoff edge (slice starting at finish node), OR None to keep start/finish
@@ -656,7 +896,7 @@ def main() -> None:
             "target_rank": 3,
             "width_m": 14.0,
             "time_mode": "fixed",
-            "time_hours": 10.5,
+            "time_hours": 17.85,
             "is_circuit": False,
             "ai_skill_min": 0.72,
             "ai_skill_max": 0.84,
@@ -823,6 +1063,8 @@ def main() -> None:
     for sd in stage_defs:
         cur_node: Optional[str] = None
         acc_xy: Optional[np.ndarray] = None
+        acc_ln: Optional[np.ndarray] = None
+        acc_wd: Optional[np.ndarray] = None
         label_markers: List[Tuple[float, str]] = []
         edge_refs: List[dict] = []
         stage_wids: Set[int] = set()
@@ -832,8 +1074,9 @@ def main() -> None:
         if sd["lead_edge"] is not None:
             leid, lrev = sd["lead_edge"]
             lxy = edges_raw_xy[leid][::-1].copy() if lrev else edges_raw_xy[leid].copy()
-            lead_slice = slice_by_distance(lxy, LEAD_IN_M, from_start=False)
-            acc_xy = lead_slice
+            lln = edges_raw_lanes[leid][::-1].copy() if lrev else edges_raw_lanes[leid].copy()
+            lwd = edges_raw_widths[leid][::-1].copy() if lrev else edges_raw_widths[leid].copy()
+            acc_xy, acc_ln, acc_wd = slice_profile_by_distance(lxy, lln, lwd, LEAD_IN_M, from_start=False)
             lead_len_actual = float(np.sum(np.hypot(np.diff(acc_xy[:, 0]), np.diff(acc_xy[:, 1]))))
             stage_wids |= edge_wids[leid]
 
@@ -846,39 +1089,52 @@ def main() -> None:
                 raise RuntimeError(f"Broken stage {sd['id']} at {eid}({rev}): expected {cur_node}, got {u}")
             cur_node = v
             exy = edges_raw_xy[eid][::-1].copy() if rev else edges_raw_xy[eid].copy()
+            eln = edges_raw_lanes[eid][::-1].copy() if rev else edges_raw_lanes[eid].copy()
+            ewd = edges_raw_widths[eid][::-1].copy() if rev else edges_raw_widths[eid].copy()
             stage_wids |= edge_wids[eid]
             if acc_xy is None:
-                acc_xy = exy
+                acc_xy, acc_ln, acc_wd = exy, eln, ewd
                 label_markers.append((0.0, edge_meta[eid]["label"]))
             else:
                 prev_was_lead = (len(edge_refs) == 0)
-                acc_xy, exy = trim_joint_backtrack(acc_xy, exy)
+                acc_xy, acc_ln, acc_wd, exy, eln, ewd = trim_joint_backtrack_with_attrs(
+                    acc_xy, acc_ln, acc_wd, exy, eln, ewd
+                )
                 prev_len = float(np.sum(np.hypot(np.diff(acc_xy[:, 0]), np.diff(acc_xy[:, 1]))))
                 if prev_was_lead:
                     race_start_s = prev_len
                 label_markers.append((prev_len, edge_meta[eid]["label"]))
                 acc_xy = np.vstack([acc_xy, exy])
+                acc_ln = np.concatenate([acc_ln, eln])
+                acc_wd = np.concatenate([acc_wd, ewd])
             edge_refs.append({"id": eid, "rev": rev})
 
-        assert acc_xy is not None
+        assert acc_xy is not None and acc_ln is not None and acc_wd is not None
         race_end_s = float(np.sum(np.hypot(np.diff(acc_xy[:, 0]), np.diff(acc_xy[:, 1]))))
 
         # Optional real-road runoff past finish node
         if sd["runoff_edge"] is not None:
             reid, rrev = sd["runoff_edge"]
             rxy = edges_raw_xy[reid][::-1].copy() if rrev else edges_raw_xy[reid].copy()
-            run_slice = slice_by_distance(rxy, RUNOFF_M, from_start=True)
-            acc_xy, run_slice = trim_joint_backtrack(acc_xy, run_slice)
+            rln = edges_raw_lanes[reid][::-1].copy() if rrev else edges_raw_lanes[reid].copy()
+            rwd = edges_raw_widths[reid][::-1].copy() if rrev else edges_raw_widths[reid].copy()
+            run_xy, run_ln, run_wd = slice_profile_by_distance(rxy, rln, rwd, RUNOFF_M, from_start=True)
+            acc_xy, acc_ln, acc_wd, run_xy, run_ln, run_wd = trim_joint_backtrack_with_attrs(
+                acc_xy, acc_ln, acc_wd, run_xy, run_ln, run_wd
+            )
             race_end_s = float(np.sum(np.hypot(np.diff(acc_xy[:, 0]), np.diff(acc_xy[:, 1]))))
-            acc_xy = np.vstack([acc_xy, run_slice])
+            acc_xy = np.vstack([acc_xy, run_xy])
+            acc_ln = np.concatenate([acc_ln, run_ln])
+            acc_wd = np.concatenate([acc_wd, run_wd])
             stage_wids |= edge_wids[reid]
         elif sd["is_circuit"]:
             # Closed loop: roll the last ~65m (SE Yanwu Bridge approach into TWIN) to the front
             # so start_idx sits directly beside Shimao Twin Towers, and trim final ~25m so
             # finish gantry sits cleanly behind start without overlapping!
             roll_n = min(13, len(acc_xy) // 10)
-            acc_xy = np.vstack([acc_xy[-roll_n:], acc_xy[:-roll_n]])
-            acc_xy = acc_xy[:-5]
+            acc_xy = np.vstack([acc_xy[-roll_n:], acc_xy[:-roll_n]])[:-5]
+            acc_ln = np.concatenate([acc_ln[-roll_n:], acc_ln[:-roll_n]])[:-5]
+            acc_wd = np.concatenate([acc_wd[-roll_n:], acc_wd[:-roll_n]])[:-5]
             race_start_s = LEAD_IN_M
             race_end_s = float(np.sum(np.hypot(np.diff(acc_xy[:, 0]), np.diff(acc_xy[:, 1])))) - RUNOFF_M
         else:
@@ -887,15 +1143,29 @@ def main() -> None:
                 race_start_s = LEAD_IN_M
             race_end_s = max(race_start_s + 100.0, race_end_s - RUNOFF_M)
 
-        # Enforce guaranteed non-folding curvature radius across entire stitched road
-        min_rad = max(sd["width_m"] * 0.5 + 9.0, 16.0)
-        full_xy = smooth_xy_curvature_safe(acc_xy, SAMPLE_STEP, min_radius=min_rad, keep_ends=True)
+        # Clean brief lane-count slivers & apply smooth 55m highway merge tapers
+        acc_xy_r, acc_ln_r, acc_wd_r = resample_profile(acc_xy, acc_ln, acc_wd, SAMPLE_STEP)
+        cl_ln, cl_wd = clean_lane_runs(acc_ln_r, acc_wd_r, SAMPLE_STEP, min_interior_m=145.0, min_end_m=165.0)
+        hw_pre, lf_pre, lsig_pre = smooth_width_and_lanes(cl_ln, cl_wd, SAMPLE_STEP, sigma_m=20.0)
+
+        # Enforce guaranteed non-folding curvature radius using local per-point half-width
+        min_rad_arr = np.maximum(hw_pre + 8.8, 16.0)
+        full_xy = smooth_xy_curvature_safe(acc_xy_r, SAMPLE_STEP, min_radius=min_rad_arr, keep_ends=True)
+
+        # Map smoothed half-width & lane signal onto final arc-length parameterized full_xy
+        pre_arc = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(acc_xy_r[:, 0]), np.diff(acc_xy_r[:, 1])))])
+        full_segs = np.hypot(np.diff(full_xy[:, 0]), np.diff(full_xy[:, 1]))
+        full_arc = np.concatenate([[0.0], np.cumsum(full_segs)])
+        u_pre = pre_arc / max(float(pre_arc[-1]), 1.0)
+        u_full = full_arc / max(float(full_arc[-1]), 1.0)
+        full_hw = np.interp(u_full, u_pre, hw_pre)
+        full_lf = np.interp(u_full, u_pre, lf_pre)
+        full_lsig = np.interp(u_full, u_pre, lsig_pre)
+
         full_y, full_sy, full_bridge = compute_aligned_elevation_and_bridges(
             full_xy, hmap, island_poly, coastal_lakes, huandao_bridge_xy, huandao_bridge_y
         )
 
-        full_segs = np.hypot(np.diff(full_xy[:, 0]), np.diff(full_xy[:, 1]))
-        full_arc = np.concatenate([[0.0], np.cumsum(full_segs)])
         total_s = float(full_arc[-1])
 
         start_idx = int(np.searchsorted(full_arc, race_start_s))
@@ -904,7 +1174,7 @@ def main() -> None:
         start_idx = max(11, min(len(full_xy) - 25, start_idx))
         finish_idx = max(start_idx + 20, min(len(full_xy) - 8, finish_idx))
 
-        metrics, chevrons = audit_and_build_chevrons(full_xy, full_y, sd["width_m"], start_idx, finish_idx)
+        metrics, chevrons = audit_and_build_chevrons(full_xy, full_y, full_hw, start_idx, finish_idx)
         legs = [sd["lead_edge"], *sd["edges"], sd["runoff_edge"]]
         offsets = osm_offsets_m(full_xy, [osm_paths[leg[0]] for leg in legs if leg])
         if not metrics["ribbon_safe"]:
@@ -929,17 +1199,27 @@ def main() -> None:
                 label_spans[-1][1] = max(label_spans[-1][0], idx0 - 1)
             label_spans.append([idx0, len(full_xy) - 1, lbl])
 
+        race_lsig = full_lsig[start_idx : finish_idx + 1]
+        pct2 = float(np.mean(np.abs(race_lsig) < 0.5)) * 100.0
+        pct4 = float(np.mean(race_lsig >= 0.5)) * 100.0
+        pct6 = float(np.mean(race_lsig <= -0.5)) * 100.0
+        min_w = round(float(np.min(full_hw) * 2.0), 1)
+        max_w = round(float(np.max(full_hw) * 2.0), 1)
+        start_w = round(float(full_hw[start_idx] * 2.0), 1)
+        metrics["min_width_m"] = min_w
+        metrics["max_width_m"] = max_w
+        metrics["lane_pct"] = {"2L": round(pct2, 1), "4L": round(pct4, 1), "6L": round(pct6, 1)}
+
         print(
             f"  {sd['id']} ({sd['card_title']}) | {metrics['length_m']/1000.0:5.2f} km"
-            f" | {metrics['deg_per_km']:4.0f}°/km | bends={metrics['bends']:2d}(hp={metrics['hairpins']:2d})"
-            f" | y={metrics['ymin']:4.1f}..{metrics['ymax']:5.1f}m | br={metrics['bridge_samples']:3d}"
-            f" | dy_open=[{metrics['open_dy_min']:+4.1f},{metrics['open_dy_max']:+4.1f}]m"
-            f" | r_min={metrics['min_radius_m']:4.1f}m fold={metrics['folded_edges']}"
-            f" | grade={metrics['max_grade_pct']:4.1f}% | {'SAFE' if metrics['ribbon_safe'] else 'WARN!'}"
-            f" | OSM offset (real m) median={np.median(offsets):.2f} p95={np.percentile(offsets, 95):.2f} max={offsets.max():.2f}"
+            f" | w={min_w:4.1f}..{max_w:4.1f}m (2L:{pct2:2.0f}% 4L:{pct4:2.0f}% 6L:{pct6:2.0f}%)"
+            f" | r_min={metrics['min_radius_m']:4.1f}m clr={metrics['min_clearance_m']:4.1f}m fold={metrics['folded_edges']}"
+            f" | {'SAFE' if metrics['ribbon_safe'] else 'WARN!'}"
+            f" | OSM p95={np.percentile(offsets, 95):.1f}m"
         )
 
-        # Quantize [x, y, z, is_bridge, surface_y] compactly
+        # Quantize [x, y, z, is_bridge, surface_y, half_width, lane_sig] compactly
+        # lane_sig in [-1, 1]: 0 = 2-lane, +1 = 4-lane, -1 = 6-lane
         pts_q = [
             [
                 round(float(full_xy[i, 0]), 2),
@@ -947,6 +1227,8 @@ def main() -> None:
                 round(float(full_xy[i, 1]), 2),
                 int(full_bridge[i]),
                 round(float(full_sy[i]), 2),
+                round(float(full_hw[i]), 2),
+                round(float(full_lsig[i]), 3),
             ]
             for i in range(len(full_xy))
         ]
@@ -961,7 +1243,10 @@ def main() -> None:
             "finish_title": sd["finish_title"],
             "difficulty": sd["difficulty"],
             "target_rank": sd["target_rank"],
-            "width_m": sd["width_m"],
+            "width_m": max_w,
+            "min_width_m": min_w,
+            "max_width_m": max_w,
+            "start_width_m": start_w,
             "length_km": round(metrics["length_m"] / 1000.0, 1),
             "time_mode": sd["time_mode"],
             "time_hours": sd["time_hours"],

@@ -5,6 +5,13 @@ const HANDLING_JSON_PATH: String = "res://resources/nfsmw_handling.json"
 const NFS17_HANDLING_JSON_PATH: String = "res://resources/nfs17_handling.json"
 const DEFAULT_CAR_ID: String = "FERRARI_488_CHALLENGE_EVO"
 const SETTINGS_PATH: String = "user://settings.cfg"
+const PROGRESS_PATH: String = "user://progress.json"
+const WEB_STORAGE_SETTINGS_KEY: String = "ludao_nfs_settings_v2"
+const WEB_STORAGE_PROGRESS_KEY: String = "ludao_nfs_progress_v1"
+const SETTINGS_SCHEMA_VERSION: int = 2
+const PROGRESS_SCHEMA_VERSION: int = 1
+const DEFAULT_UNLOCKED_STAGE_COUNT: int = 8  # All 8 stages unlocked for immediate highway testing
+const CAMERA_VIEW_COUNT: int = 4
 const CONTROL_MODE_TILT: String = "tilt"
 const CONTROL_MODE_BUTTONS: String = "buttons"
 const RACE_MODE_SPRINT: String = "sprint"
@@ -29,8 +36,10 @@ const GRAPHICS_QUALITY_ORDER: Array[String] = [
 ]
 
 signal mobile_controls_changed
+signal audio_settings_changed
 signal time_of_day_changed(mode: String)
 signal graphics_quality_changed(quality: String)
+signal progress_changed
 
 const SCENE_BOOT: String = "res://scenes/boot_loading.tscn"
 const SCENE_HOME: String = "res://scenes/home.tscn"
@@ -54,8 +63,9 @@ const RACE_STAGES: Array[Dictionary] = [
 		"difficulty": 2,
 		"target_rank": 3,
 		"time_mode": "fixed",
-		"time_hours": 10.5,
+		"time_hours": 17.85,
 		"is_circuit": false,
+		"race_mode": RACE_MODE_SPRINT,
 		"bg_texture": "res://assets/ui/race_select/bg_stage_01.jpg",
 		"thumb_texture": "res://assets/ui/race_select/thumb_stage_01.svg",
 	},
@@ -73,6 +83,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"time_mode": "fixed",
 		"time_hours": 14.5,
 		"is_circuit": false,
+		"race_mode": RACE_MODE_SPRINT,
 		"bg_texture": "res://assets/ui/race_select/bg_stage_02.jpg",
 		"thumb_texture": "res://assets/ui/race_select/thumb_stage_02.svg",
 	},
@@ -90,6 +101,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"time_mode": "fixed",
 		"time_hours": 15.5,
 		"is_circuit": false,
+		"race_mode": RACE_MODE_SPRINT,
 		"bg_texture": "res://assets/ui/race_select/bg_stage_03.jpg",
 		"thumb_texture": "res://assets/ui/race_select/thumb_stage_03.svg",
 	},
@@ -107,6 +119,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"time_mode": "fixed",
 		"time_hours": 17.80,
 		"is_circuit": false,
+		"race_mode": RACE_MODE_SPRINT,
 		"bg_texture": "res://assets/ui/race_select/bg_stage_04.jpg",
 		"thumb_texture": "res://assets/ui/race_select/thumb_stage_04.svg",
 	},
@@ -124,6 +137,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"time_mode": "fixed",
 		"time_hours": 18.25,
 		"is_circuit": false,
+		"race_mode": RACE_MODE_SPRINT,
 		"bg_texture": "res://assets/ui/race_select/bg_stage_05.jpg",
 		"thumb_texture": "res://assets/ui/race_select/thumb_stage_05.svg",
 	},
@@ -141,6 +155,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"time_mode": "fixed",
 		"time_hours": 22.5,
 		"is_circuit": false,
+		"race_mode": RACE_MODE_SPRINT,
 		"bg_texture": "res://assets/ui/race_select/bg_stage_06.jpg",
 		"thumb_texture": "res://assets/ui/race_select/thumb_stage_06.svg",
 	},
@@ -158,6 +173,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"time_mode": "fixed",
 		"time_hours": 0.5,
 		"is_circuit": false,
+		"race_mode": RACE_MODE_SPRINT,
 		"bg_texture": "res://assets/ui/race_select/bg_stage_07.jpg",
 		"thumb_texture": "res://assets/ui/race_select/thumb_stage_07.svg",
 	},
@@ -175,6 +191,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"time_mode": "dynamic",
 		"time_hours": 17.55,
 		"is_circuit": true,
+		"race_mode": RACE_MODE_SPRINT,
 		"bg_texture": "res://assets/ui/race_select/bg_stage_08.jpg",
 		"thumb_texture": "res://assets/ui/race_select/thumb_stage_08.svg",
 	},
@@ -190,6 +207,12 @@ const CAR_ORDER: Array[String] = [
 	"BMWM3GTR",
 ]
 
+const GARAGE_CAR_IDS: Array[String] = [
+	"FERRARI_488_CHALLENGE_EVO",
+	"AMG_GT_BLACK_SERIES",
+	"911GT2",
+]
+
 const CAR_META: Dictionary = {
 	"FERRARI_488_CHALLENGE_EVO":
 	{
@@ -198,12 +221,12 @@ const CAR_META: Dictionary = {
 		"badge": "A8 · S 级",
 		"source": "Asphalt 8",
 		"accent": Color(0.92, 0.14, 0.16, 1.0),
-		"top_speed_kmh": 332.0,
-		"accel": 0.96,
+		"top_speed_kmh": 290.0,
+		"accel": 0.94,
 		"handling": 0.96,
 		"nitro": 0.92,
-		"speed_rating": 0.96,
-		"summary": "3.9L V8 双涡轮赛道版跃马，极致下压力与锋利入弯姿态。",
+		"speed_rating": 0.95,
+		"summary": "3.9L V8 双涡轮赛道版跃马，极速入弯与长直道氮气冲刺凌厉。",
 	},
 	"AMG_GT_BLACK_SERIES":
 	{
@@ -212,12 +235,12 @@ const CAR_META: Dictionary = {
 		"badge": "A8 · S 级",
 		"source": "Asphalt 8",
 		"accent": Color(0.96, 0.45, 0.14, 1.0),
-		"top_speed_kmh": 325.0,
-		"accel": 0.94,
+		"top_speed_kmh": 288.0,
+		"accel": 0.92,
 		"handling": 0.92,
-		"nitro": 0.90,
-		"speed_rating": 0.95,
-		"summary": "V8 双涡轮赛道猛兽，平衡而暴躁的极速与下压力。",
+		"nitro": 0.91,
+		"speed_rating": 0.93,
+		"summary": "V8 双涡轮赛道猛兽，中后段冲刺厚重、弯道姿态稳健。",
 	},
 	"BMWM3GTRE46":
 	{
@@ -226,11 +249,11 @@ const CAR_META: Dictionary = {
 		"badge": "NFS · 传奇",
 		"source": "NFS:MW",
 		"accent": Color(0.27, 0.62, 1.0, 1.0),
-		"top_speed_kmh": 308.0,
-		"accel": 0.89,
-		"handling": 0.95,
-		"nitro": 0.88,
-		"speed_rating": 0.87,
+		"top_speed_kmh": 280.0,
+		"accel": 0.88,
+		"handling": 0.94,
+		"nitro": 0.89,
+		"speed_rating": 0.88,
 		"summary": "经典赛道宽体神车，弯道响应犀利，出弯迅猛。",
 	},
 	"BMWM3GTR":
@@ -240,11 +263,11 @@ const CAR_META: Dictionary = {
 		"badge": "NFS · A 级",
 		"source": "NFS:MW",
 		"accent": Color(0.30, 0.82, 0.90, 1.0),
-		"top_speed_kmh": 295.0,
-		"accel": 0.83,
+		"top_speed_kmh": 275.0,
+		"accel": 0.85,
 		"handling": 0.88,
-		"nitro": 0.84,
-		"speed_rating": 0.81,
+		"nitro": 0.86,
+		"speed_rating": 0.85,
 		"summary": "均衡稳健的 V8 街跑，适合在城市街道长距离巡航。",
 	},
 	"911GT2":
@@ -254,56 +277,66 @@ const CAR_META: Dictionary = {
 		"badge": "NFS · S 级",
 		"source": "NFS:MW",
 		"accent": Color(0.95, 0.56, 0.22, 1.0),
-		"top_speed_kmh": 318.0,
-		"accel": 0.92,
-		"handling": 0.86,
-		"nitro": 0.89,
+		"top_speed_kmh": 286.0,
+		"accel": 0.96,
+		"handling": 0.91,
+		"nitro": 0.90,
 		"speed_rating": 0.92,
-		"summary": "后置后驱双涡轮，直线冲刺猛烈，漂移乐趣十足。",
+		"summary": "后置后驱双涡轮，起步弹射最猛，出弯爆发凌厉。",
 	},
 	"911TURBO":
 	{
 		"name": "Porsche 911 Turbo S",
 		"short_name": "911 Turbo S",
-		"badge": "NFS · A 级",
+		"badge": "NFS · A+ 级",
 		"source": "NFS:MW",
 		"accent": Color(0.42, 0.68, 1.0, 1.0),
-		"top_speed_kmh": 310.0,
+		"top_speed_kmh": 282.0,
 		"accel": 0.90,
-		"handling": 0.90,
-		"nitro": 0.86,
-		"speed_rating": 0.88,
-		"summary": "全能四驱怪兽，起步迅捷、容错率高。",
+		"handling": 0.91,
+		"nitro": 0.88,
+		"speed_rating": 0.89,
+		"summary": "全能四驱怪兽，制动稳健、容错率高。",
 	},
 	"997S":
 	{
 		"name": "Porsche 911 Carrera S",
 		"short_name": "911 Carrera S",
-		"badge": "NFS · B 级",
+		"badge": "NFS · A 级",
 		"source": "NFS:MW",
 		"accent": Color(0.32, 0.86, 0.64, 1.0),
-		"top_speed_kmh": 288.0,
-		"accel": 0.79,
-		"handling": 0.89,
-		"nitro": 0.82,
-		"speed_rating": 0.78,
-		"summary": "轻盈优雅的 997 世代经典轿跑，驾驶手感纯粹。",
+		"top_speed_kmh": 273.0,
+		"accel": 0.83,
+		"handling": 0.90,
+		"nitro": 0.85,
+		"speed_rating": 0.84,
+		"summary": "轻盈优雅的 997 世代经典轿跑，山路弯道灵活纯粹。",
 	},
 }
 
+var settings_path: String = SETTINGS_PATH
+var progress_path: String = PROGRESS_PATH
 var selected_car_id: String = DEFAULT_CAR_ID
 var current_race_mode: String = RACE_MODE_SPRINT
 var selected_race_stage_index: int = 0
-var unlocked_race_stage_count: int = 8  # All 8 stages unlocked for immediate highway testing
+var unlocked_race_stage_count: int = DEFAULT_UNLOCKED_STAGE_COUNT
 var time_of_day: String = TIME_MODE_DYNAMIC
 var dynamic_time_hours: float = 16.0  # Starts in golden afternoon -> flows smoothly into sunset & night
 var mobile_control_mode: String = CONTROL_MODE_BUTTONS
 var tilt_sensitivity: float = 1.0
 var tilt_zero_offset_deg: float = 0.0
+var desktop_auto_accelerate: bool = false
+var camera_view_mode: int = 0
 var show_fps_overlay: bool = false
 var graphics_quality: String = GRAPHICS_QUALITY_MEDIUM
+var music_enabled: bool = true
+var master_audio_enabled: bool = true
+var _stage_progress: Dictionary = {}
+var _career_stats: Dictionary = _make_default_career_stats()
+var _pending_distance_km: float = 0.0
 var _active_is_showroom: bool = false
 var _cars: Array[Dictionary] = []
+var _garage_cars: Array[Dictionary] = []
 var _handling_data: Dictionary = {}
 var _nfs17_data: Dictionary = {}
 var _scene_cache: Dictionary = {}
@@ -321,9 +354,11 @@ var _fps_last_scene_name: String = ""
 
 
 func _ready() -> void:
-	mobile_control_mode = CONTROL_MODE_TILT if is_mobile_platform() else CONTROL_MODE_BUTTONS
-	graphics_quality = _get_default_graphics_quality()
+	_reset_settings_to_defaults()
+	_reset_progress_state_to_defaults()
 	_load_user_settings()
+	_load_user_progress()
+	apply_audio_settings()
 	if is_mobile_platform():
 		# Cap at 60 FPS on mobile to avoid menu/showroom thermal throttling before racing.
 		Engine.max_fps = 60
@@ -335,9 +370,20 @@ func _ready() -> void:
 	_register_driving_actions()
 	_load_handling_data()
 	_discover_cars()
-	if not has_car(selected_car_id) and not _cars.is_empty():
-		selected_car_id = str(_cars[0]["id"])
+	if not has_garage_car(selected_car_id) and not _garage_cars.is_empty():
+		selected_car_id = str(_garage_cars[0]["id"])
+	_clamp_selected_race_stage()
 	_build_fps_overlay()
+
+
+func _notification(what: int) -> void:
+	if (
+		what == NOTIFICATION_WM_CLOSE_REQUEST
+		or what == NOTIFICATION_APPLICATION_PAUSED
+		or what == NOTIFICATION_APPLICATION_FOCUS_OUT
+	):
+		if _pending_distance_km >= 0.01:
+			flush_driven_distance()
 
 
 func _process(delta: float) -> void:
@@ -582,15 +628,152 @@ func toggle_time_of_day() -> bool:
 	return is_night_mode()
 
 
+func _make_default_career_stats() -> Dictionary:
+	return {
+		"total_races": 0,
+		"total_wins": 0,
+		"total_clears": 0,
+		"total_distance_km": 0.0,
+		"last_played_stage_id": "",
+		"last_played_car_id": "",
+	}
+
+
+func _reset_settings_to_defaults() -> void:
+	mobile_control_mode = CONTROL_MODE_TILT if is_mobile_platform() else CONTROL_MODE_BUTTONS
+	tilt_sensitivity = 1.0
+	tilt_zero_offset_deg = 0.0
+	desktop_auto_accelerate = false
+	camera_view_mode = 0
+	show_fps_overlay = false
+	time_of_day = TIME_MODE_DYNAMIC
+	graphics_quality = _get_default_graphics_quality()
+	music_enabled = true
+	master_audio_enabled = true
+	selected_car_id = DEFAULT_CAR_ID
+	selected_race_stage_index = 0
+
+
+func _reset_progress_state_to_defaults() -> void:
+	unlocked_race_stage_count = clampi(DEFAULT_UNLOCKED_STAGE_COUNT, 1, maxi(RACE_STAGES.size(), 1))
+	_stage_progress.clear()
+	_career_stats = _make_default_career_stats()
+	_pending_distance_km = 0.0
+
+
+func _clamp_selected_race_stage() -> void:
+	var max_stage := maxi(RACE_STAGES.size() - 1, 0)
+	var max_unlocked := clampi(unlocked_race_stage_count - 1, 0, max_stage)
+	selected_race_stage_index = clampi(selected_race_stage_index, 0, max_unlocked)
+
+
+func is_music_enabled() -> bool:
+	return music_enabled
+
+
+func set_music_enabled(enabled: bool) -> void:
+	if music_enabled == enabled:
+		apply_audio_settings()
+		return
+	music_enabled = enabled
+	apply_audio_settings()
+	_save_user_settings()
+	audio_settings_changed.emit()
+	mobile_controls_changed.emit()
+
+
+func toggle_music_enabled() -> bool:
+	set_music_enabled(not music_enabled)
+	return music_enabled
+
+
+func is_master_audio_enabled() -> bool:
+	return master_audio_enabled
+
+
+func set_master_audio_enabled(enabled: bool) -> void:
+	if master_audio_enabled == enabled:
+		apply_audio_settings()
+		return
+	master_audio_enabled = enabled
+	apply_audio_settings()
+	_save_user_settings()
+	audio_settings_changed.emit()
+	mobile_controls_changed.emit()
+
+
+func toggle_master_audio_enabled() -> bool:
+	set_master_audio_enabled(not master_audio_enabled)
+	return master_audio_enabled
+
+
+func apply_audio_settings() -> void:
+	var master_idx := AudioServer.get_bus_index("Master")
+	if master_idx >= 0:
+		AudioServer.set_bus_mute(master_idx, not master_audio_enabled)
+	var music_idx := AudioServer.get_bus_index("Music")
+	if music_idx >= 0:
+		AudioServer.set_bus_mute(music_idx, not music_enabled)
+
+
+func set_camera_view_mode(mode: int) -> void:
+	var norm := posmod(mode, CAMERA_VIEW_COUNT)
+	if camera_view_mode == norm:
+		return
+	camera_view_mode = norm
+	_save_user_settings()
+
+
+func set_desktop_auto_accelerate(enabled: bool) -> void:
+	if desktop_auto_accelerate == enabled:
+		return
+	desktop_auto_accelerate = enabled
+	_save_user_settings()
+
+
+func _web_storage_get(key: String) -> String:
+	if not OS.has_feature("web") or not Engine.has_singleton("JavaScriptBridge"):
+		return ""
+	var bridge: Object = Engine.get_singleton("JavaScriptBridge")
+	var js := (
+		"(function(){try{return window.localStorage.getItem('%s')||'';}catch(e){return '';}})()"
+		% key
+	)
+	var b64_val: Variant = bridge.call("eval", js)
+	var b64 := str(b64_val) if b64_val != null else ""
+	if b64.is_empty():
+		return ""
+	return Marshalls.base64_to_utf8(b64)
+
+
+func _web_storage_set(key: String, text: String) -> void:
+	if not OS.has_feature("web") or not Engine.has_singleton("JavaScriptBridge"):
+		return
+	var bridge: Object = Engine.get_singleton("JavaScriptBridge")
+	var b64 := Marshalls.utf8_to_base64(text)
+	var js := (
+		"(function(){try{window.localStorage.setItem('%s','%s');}catch(e){}})()"
+		% [key, b64]
+	)
+	bridge.call("eval", js)
+
+
 func _load_user_settings() -> void:
 	var cfg := ConfigFile.new()
-	if cfg.load(SETTINGS_PATH) != OK:
+	var loaded := cfg.load(settings_path) == OK
+	if not loaded and OS.has_feature("web") and settings_path == SETTINGS_PATH:
+		var web_txt := _web_storage_get(WEB_STORAGE_SETTINGS_KEY)
+		if not web_txt.is_empty():
+			loaded = cfg.parse(web_txt) == OK
+	if not loaded:
 		return
 	var default_mode := CONTROL_MODE_TILT if is_mobile_platform() else CONTROL_MODE_BUTTONS
 	var loaded_mode := str(cfg.get_value("controls", "mode", default_mode))
 	mobile_control_mode = CONTROL_MODE_TILT if loaded_mode == CONTROL_MODE_TILT else CONTROL_MODE_BUTTONS
 	tilt_sensitivity = clampf(float(cfg.get_value("controls", "tilt_sensitivity", 1.0)), 0.5, 1.6)
 	tilt_zero_offset_deg = clampf(float(cfg.get_value("controls", "tilt_zero_offset_deg", 0.0)), -25.0, 25.0)
+	desktop_auto_accelerate = bool(cfg.get_value("controls", "desktop_auto_accelerate", false))
+	camera_view_mode = posmod(int(cfg.get_value("controls", "camera_view_mode", 0)), CAMERA_VIEW_COUNT)
 	show_fps_overlay = bool(cfg.get_value("display", "show_fps_overlay", false))
 	var loaded_tod := str(cfg.get_value("display", "time_of_day", TIME_MODE_DYNAMIC))
 	time_of_day = _normalize_time_mode(loaded_tod)
@@ -598,18 +781,279 @@ func _load_user_settings() -> void:
 		cfg.get_value("display", "graphics_quality", _get_default_graphics_quality())
 	)
 	graphics_quality = _normalize_graphics_quality(loaded_q)
+	music_enabled = bool(cfg.get_value("audio", "music_enabled", true))
+	master_audio_enabled = bool(cfg.get_value("audio", "master_audio_enabled", true))
+	var loaded_car := str(cfg.get_value("preferences", "selected_car_id", DEFAULT_CAR_ID))
+	if not loaded_car.is_empty():
+		selected_car_id = loaded_car
+	selected_race_stage_index = clampi(
+		int(cfg.get_value("preferences", "selected_race_stage_index", 0)),
+		0,
+		maxi(RACE_STAGES.size() - 1, 0)
+	)
 
 
 func _save_user_settings() -> void:
 	var cfg := ConfigFile.new()
-	cfg.load(SETTINGS_PATH)
+	cfg.load(settings_path)
+	cfg.set_value("meta", "schema_version", SETTINGS_SCHEMA_VERSION)
 	cfg.set_value("controls", "mode", mobile_control_mode)
 	cfg.set_value("controls", "tilt_sensitivity", tilt_sensitivity)
 	cfg.set_value("controls", "tilt_zero_offset_deg", tilt_zero_offset_deg)
+	cfg.set_value("controls", "desktop_auto_accelerate", desktop_auto_accelerate)
+	cfg.set_value("controls", "camera_view_mode", camera_view_mode)
 	cfg.set_value("display", "show_fps_overlay", show_fps_overlay)
 	cfg.set_value("display", "time_of_day", time_of_day)
 	cfg.set_value("display", "graphics_quality", graphics_quality)
-	cfg.save(SETTINGS_PATH)
+	cfg.set_value("audio", "music_enabled", music_enabled)
+	cfg.set_value("audio", "master_audio_enabled", master_audio_enabled)
+	cfg.set_value("preferences", "selected_car_id", selected_car_id)
+	cfg.set_value("preferences", "selected_race_stage_index", selected_race_stage_index)
+	var err := cfg.save(settings_path)
+	if err != OK:
+		push_warning("GameState: failed to save settings to %s (err=%d)" % [settings_path, err])
+	if OS.has_feature("web") and settings_path == SETTINGS_PATH:
+		_web_storage_set(WEB_STORAGE_SETTINGS_KEY, cfg.encode_to_text())
+
+
+func _normalize_stage_record(raw: Dictionary) -> Dictionary:
+	return {
+		"cleared": bool(raw.get("cleared", false)),
+		"best_rank": maxi(int(raw.get("best_rank", 0)), 0),
+		"best_time_sec": maxf(float(raw.get("best_time_sec", 0.0)), 0.0),
+		"best_car_id": str(raw.get("best_car_id", "")),
+		"plays": maxi(int(raw.get("plays", 0)), 0),
+		"clears": maxi(int(raw.get("clears", 0)), 0),
+		"wins": maxi(int(raw.get("wins", 0)), 0),
+		"last_played_unix": maxi(int(raw.get("last_played_unix", 0)), 0),
+	}
+
+
+func _load_user_progress() -> void:
+	var txt := ""
+	if FileAccess.file_exists(progress_path):
+		txt = FileAccess.get_file_as_string(progress_path)
+	elif OS.has_feature("web") and progress_path == PROGRESS_PATH:
+		txt = _web_storage_get(WEB_STORAGE_PROGRESS_KEY)
+	if txt.is_empty():
+		return
+	var parsed: Variant = JSON.parse_string(txt)
+	if not (parsed is Dictionary):
+		push_warning("GameState: invalid progress file %s" % progress_path)
+		return
+	var data := parsed as Dictionary
+	var max_stages := maxi(RACE_STAGES.size(), 1)
+	unlocked_race_stage_count = clampi(
+		int(data.get("unlocked_race_stage_count", DEFAULT_UNLOCKED_STAGE_COUNT)),
+		1,
+		max_stages
+	)
+	var raw_career: Variant = data.get("career", {})
+	if raw_career is Dictionary:
+		var c := raw_career as Dictionary
+		_career_stats = {
+			"total_races": maxi(int(c.get("total_races", 0)), 0),
+			"total_wins": maxi(int(c.get("total_wins", 0)), 0),
+			"total_clears": maxi(int(c.get("total_clears", 0)), 0),
+			"total_distance_km": maxf(float(c.get("total_distance_km", 0.0)), 0.0),
+			"last_played_stage_id": str(c.get("last_played_stage_id", "")),
+			"last_played_car_id": str(c.get("last_played_car_id", "")),
+		}
+	_stage_progress.clear()
+	var raw_stages: Variant = data.get("stages", {})
+	if raw_stages is Dictionary:
+		for stage_id in (raw_stages as Dictionary).keys():
+			var item: Variant = (raw_stages as Dictionary)[stage_id]
+			if item is Dictionary:
+				_stage_progress[str(stage_id)] = _normalize_stage_record(item as Dictionary)
+
+
+func _save_user_progress() -> void:
+	if _pending_distance_km > 0.0:
+		_career_stats["total_distance_km"] = (
+			float(_career_stats.get("total_distance_km", 0.0)) + _pending_distance_km
+		)
+		_pending_distance_km = 0.0
+	var payload := {
+		"schema_version": PROGRESS_SCHEMA_VERSION,
+		"unlocked_race_stage_count": unlocked_race_stage_count,
+		"career": _career_stats,
+		"stages": _stage_progress,
+	}
+	var json_txt := JSON.stringify(payload, "\t")
+	var f := FileAccess.open(progress_path, FileAccess.WRITE)
+	if f != null:
+		f.store_string(json_txt)
+		f.close()
+	else:
+		push_warning("GameState: failed to save progress to %s" % progress_path)
+	if OS.has_feature("web") and progress_path == PROGRESS_PATH:
+		_web_storage_set(WEB_STORAGE_PROGRESS_KEY, json_txt)
+
+
+func reload_user_data() -> void:
+	_reset_settings_to_defaults()
+	_reset_progress_state_to_defaults()
+	_load_user_settings()
+	_load_user_progress()
+	if not _garage_cars.is_empty() and not has_garage_car(selected_car_id):
+		selected_car_id = str(_garage_cars[0]["id"])
+	_clamp_selected_race_stage()
+	apply_audio_settings()
+	if _fps_layer != null:
+		_fps_layer.visible = show_fps_overlay
+	apply_graphics_settings_to_viewport(get_viewport(), _active_is_showroom)
+	audio_settings_changed.emit()
+	time_of_day_changed.emit(time_of_day)
+	graphics_quality_changed.emit(graphics_quality)
+	mobile_controls_changed.emit()
+	progress_changed.emit()
+
+
+func save_all_user_data() -> void:
+	_save_user_settings()
+	_save_user_progress()
+
+
+func reset_progress() -> void:
+	_reset_progress_state_to_defaults()
+	_clamp_selected_race_stage()
+	_save_user_progress()
+	progress_changed.emit()
+
+
+func format_race_time(sec: float) -> String:
+	var clamped := maxf(sec, 0.0)
+	var mins := int(clamped / 60.0)
+	var rem := fmod(clamped, 60.0)
+	return "%02d:%04.1f" % [mins, rem]
+
+
+func get_stage_progress(stage_id: String) -> Dictionary:
+	if _stage_progress.has(stage_id):
+		return _normalize_stage_record(_stage_progress[stage_id] as Dictionary)
+	return _normalize_stage_record({})
+
+
+func get_stage_progress_by_index(idx: int) -> Dictionary:
+	if idx < 0 or idx >= RACE_STAGES.size():
+		return _normalize_stage_record({})
+	return get_stage_progress(str(RACE_STAGES[idx].get("id", "")))
+
+
+func is_stage_cleared(stage_id: String) -> bool:
+	return bool(get_stage_progress(stage_id).get("cleared", false))
+
+
+func get_cleared_stage_count() -> int:
+	var count := 0
+	for st in RACE_STAGES:
+		if is_stage_cleared(str(st.get("id", ""))):
+			count += 1
+	return count
+
+
+func get_career_stats() -> Dictionary:
+	var stats := _career_stats.duplicate(true)
+	stats["total_distance_km"] = (
+		float(stats.get("total_distance_km", 0.0)) + _pending_distance_km
+	)
+	stats["cleared_stages"] = get_cleared_stage_count()
+	stats["total_stages"] = RACE_STAGES.size()
+	return stats
+
+
+func add_driven_distance_km(km: float) -> void:
+	if km <= 0.0:
+		return
+	_pending_distance_km += km
+	if _pending_distance_km >= 0.5:
+		flush_driven_distance()
+
+
+func flush_driven_distance() -> void:
+	if _pending_distance_km <= 0.0:
+		return
+	_save_user_progress()
+	progress_changed.emit()
+
+
+func record_race_result(
+	stage_idx: int,
+	rank: int,
+	elapsed_sec: float,
+	passed: bool,
+	timed_out: bool,
+	distance_km: float,
+	car_id: String
+) -> Dictionary:
+	var clamped_idx := clampi(stage_idx, 0, maxi(RACE_STAGES.size() - 1, 0))
+	var stage_id := (
+		str(RACE_STAGES[clamped_idx].get("id", "stage_01"))
+		if not RACE_STAGES.is_empty()
+		else "stage_01"
+	)
+	var rec := get_stage_progress(stage_id)
+	var was_cleared := bool(rec["cleared"])
+	var prev_best_rank := int(rec["best_rank"])
+	var prev_best_time := float(rec["best_time_sec"])
+
+	rec["plays"] = int(rec["plays"]) + 1
+	rec["last_played_unix"] = int(Time.get_unix_time_from_system())
+
+	var first_clear := passed and not was_cleared
+	if passed:
+		rec["cleared"] = true
+		rec["clears"] = int(rec["clears"]) + 1
+
+	var is_new_best_rank := false
+	var is_new_best_time := false
+	if not timed_out:
+		if rank == 1:
+			rec["wins"] = int(rec["wins"]) + 1
+		if rank > 0 and (prev_best_rank <= 0 or rank < prev_best_rank):
+			rec["best_rank"] = rank
+			is_new_best_rank = true
+		if elapsed_sec > 0.0 and (prev_best_time <= 0.0 or elapsed_sec < prev_best_time):
+			rec["best_time_sec"] = snappedf(elapsed_sec, 0.01)
+			rec["best_car_id"] = car_id
+			is_new_best_time = true
+
+	_stage_progress[stage_id] = rec
+
+	_career_stats["total_races"] = int(_career_stats.get("total_races", 0)) + 1
+	if not timed_out and rank == 1:
+		_career_stats["total_wins"] = int(_career_stats.get("total_wins", 0)) + 1
+	if passed:
+		_career_stats["total_clears"] = int(_career_stats.get("total_clears", 0)) + 1
+	_career_stats["total_distance_km"] = (
+		float(_career_stats.get("total_distance_km", 0.0)) + maxf(distance_km, 0.0)
+	)
+	_career_stats["last_played_stage_id"] = stage_id
+	_career_stats["last_played_car_id"] = car_id
+
+	var unlocked_next_stage := false
+	if passed and clamped_idx + 2 > unlocked_race_stage_count:
+		var next_count := mini(clamped_idx + 2, RACE_STAGES.size())
+		if next_count > unlocked_race_stage_count:
+			unlocked_race_stage_count = next_count
+			unlocked_next_stage = true
+
+	_save_user_progress()
+	progress_changed.emit()
+
+	return {
+		"stage_id": stage_id,
+		"first_clear": first_clear,
+		"is_new_best_rank": is_new_best_rank,
+		"is_new_best_time": is_new_best_time,
+		"unlocked_next_stage": unlocked_next_stage,
+		"best_rank": int(rec["best_rank"]),
+		"best_time_sec": float(rec["best_time_sec"]),
+		"cleared": bool(rec["cleared"]),
+		"cleared_count": get_cleared_stage_count(),
+		"total_stages": RACE_STAGES.size(),
+	}
 
 
 func _get_default_graphics_quality() -> String:
@@ -969,6 +1413,15 @@ func _discover_cars() -> void:
 	for id in extras:
 		_cars.append(_make_car_entry(str(id), found[id]))
 
+	_garage_cars.clear()
+	for id in GARAGE_CAR_IDS:
+		for car in _cars:
+			if str(car["id"]) == id:
+				_garage_cars.append(car)
+				break
+	if _garage_cars.is_empty():
+		_garage_cars.assign(_cars)
+
 
 func _make_car_entry(id: String, path: String) -> Dictionary:
 	var meta: Dictionary = CAR_META.get(id, {})
@@ -993,8 +1446,19 @@ func get_cars() -> Array[Dictionary]:
 	return _cars
 
 
+func get_garage_cars() -> Array[Dictionary]:
+	return _garage_cars
+
+
 func has_car(car_id: String) -> bool:
 	for car in _cars:
+		if str(car["id"]) == car_id:
+			return true
+	return false
+
+
+func has_garage_car(car_id: String) -> bool:
+	for car in _garage_cars:
 		if str(car["id"]) == car_id:
 			return true
 	return false
@@ -1004,6 +1468,8 @@ func get_car_by_id(car_id: String) -> Dictionary:
 	for car in _cars:
 		if str(car["id"]) == car_id:
 			return car
+	if not _garage_cars.is_empty():
+		return _garage_cars[0]
 	if not _cars.is_empty():
 		return _cars[0]
 	return {}
@@ -1014,22 +1480,67 @@ func get_selected_car() -> Dictionary:
 
 
 func get_selected_index() -> int:
-	for i in range(_cars.size()):
-		if str(_cars[i]["id"]) == selected_car_id:
+	for i in range(_garage_cars.size()):
+		if str(_garage_cars[i]["id"]) == selected_car_id:
 			return i
 	return 0
 
 
 func select_car(car_id: String) -> void:
-	if has_car(car_id):
-		selected_car_id = car_id
+	if not has_garage_car(car_id):
+		return
+	if selected_car_id == car_id:
+		return
+	selected_car_id = car_id
+	_save_user_settings()
 
 
-func get_ai_car_ids(exclude_id: String, count: int) -> Array[String]:
+func get_ai_car_ids(exclude_id: String, count: int, difficulty: int = 3) -> Array[String]:
+	# Tiered opponent grid ordering (inspired by NFS17 event car pools):
+	# Slot 0 starts P1 with highest AI skill; higher-difficulty stages drop slower cars and lead with S/A+ rivals.
+	var preferred_order: Array[String]
+	if difficulty >= 4:
+		preferred_order = [
+			"FERRARI_488_CHALLENGE_EVO",
+			"AMG_GT_BLACK_SERIES",
+			"911GT2",
+			"BMWM3GTRE46",
+			"911TURBO",
+			"BMWM3GTR",
+			"997S",
+		]
+	elif difficulty == 3:
+		preferred_order = [
+			"AMG_GT_BLACK_SERIES",
+			"FERRARI_488_CHALLENGE_EVO",
+			"911GT2",
+			"911TURBO",
+			"BMWM3GTRE46",
+			"BMWM3GTR",
+			"997S",
+		]
+	else:
+		preferred_order = [
+			"AMG_GT_BLACK_SERIES",
+			"BMWM3GTRE46",
+			"911TURBO",
+			"911GT2",
+			"BMWM3GTR",
+			"FERRARI_488_CHALLENGE_EVO",
+			"997S",
+		]
+
+	var available: Dictionary = {}
+	for car in _cars:
+		available[str(car["id"])] = true
+
 	var pool: Array[String] = []
+	for cid in preferred_order:
+		if cid != exclude_id and available.has(cid):
+			pool.append(cid)
 	for car in _cars:
 		var cid := str(car["id"])
-		if cid != exclude_id:
+		if cid != exclude_id and not pool.has(cid):
 			pool.append(cid)
 	if pool.is_empty() and not _cars.is_empty():
 		pool.append(str(_cars[0]["id"]))
@@ -1050,7 +1561,11 @@ func is_race_stage_unlocked(idx: int) -> bool:
 
 
 func select_race_stage(idx: int) -> void:
-	selected_race_stage_index = clampi(idx, 0, maxi(RACE_STAGES.size() - 1, 0))
+	var clamped := clampi(idx, 0, maxi(RACE_STAGES.size() - 1, 0))
+	if selected_race_stage_index == clamped:
+		return
+	selected_race_stage_index = clamped
+	_save_user_settings()
 
 
 func get_selected_race_stage() -> Dictionary:
@@ -1058,6 +1573,20 @@ func get_selected_race_stage() -> Dictionary:
 		return {}
 	var idx := clampi(selected_race_stage_index, 0, RACE_STAGES.size() - 1)
 	return RACE_STAGES[idx]
+
+
+func is_stage_time_trial(stage: Dictionary) -> bool:
+	if stage.is_empty():
+		return false
+	return (
+		str(stage.get("race_mode", RACE_MODE_SPRINT)) == RACE_MODE_TIME_TRIAL
+		or bool(stage.get("is_time_trial", false))
+	)
+
+
+func get_stage_time_limit(stage: Dictionary, default_seconds: float = 180.0) -> float:
+	var limit := float(stage.get("time_limit_sec", 0.0))
+	return limit if limit > 0.0 else default_seconds
 
 
 ## Returns a Node3D whose child car model faces Godot forward (-Z),
@@ -1352,26 +1881,38 @@ func go_race_select() -> void:
 
 
 func go_race() -> void:
-	current_race_mode = RACE_MODE_SPRINT
 	var st := get_selected_race_stage()
+	var is_tt := is_stage_time_trial(st)
+	current_race_mode = RACE_MODE_TIME_TRIAL if is_tt else RACE_MODE_SPRINT
 	var title := (
 		"%s · %s" % [str(st.get("index_str", "01")), str(st.get("hero_title", "鹭岛山海赛"))]
 		if not st.is_empty()
-		else "厦门山海冲刺赛"
+		else ("厦门环岛计时赛" if is_tt else "厦门山海冲刺赛")
+	)
+	var tip := (
+		"提示：在倒计时结束前冲过终点 · 仅漂移可充氮气"
+		if is_tt
+		else "提示：仅漂移可充氮气 · 按 Shift 释放氮气 · 按 R 复位赛道"
 	)
 	_navigate_async(
 		SCENE_RACE,
 		title,
-		"提示：仅漂移可充氮气 · 按 Shift 释放氮气 · 按 R 复位赛道",
+		tip,
 		true
 	)
 
 
 func go_time_trial() -> void:
 	current_race_mode = RACE_MODE_TIME_TRIAL
+	var st := get_selected_race_stage()
+	var title := (
+		"%s · %s" % [str(st.get("index_str", "01")), str(st.get("hero_title", "厦门环岛计时赛"))]
+		if not st.is_empty()
+		else "厦门环岛计时赛"
+	)
 	_navigate_async(
 		SCENE_RACE,
-		"厦门环岛计时赛",
+		title,
 		"提示：在倒计时结束前冲过终点 · 仅漂移可充氮气",
 		true
 	)

@@ -32,6 +32,11 @@ OPEN_ROAD_CLEARANCE = 0.35  # road deck offset above terrain surface
 UNDERPASS_DEPTH = 8.4       # depth below surface ground (clear height 7.2m + 1.2m cover slab)
 UNDERPASS_RAMP_LEN = 150.0  # open-air concrete U-trench ramp length on each end
 UNDERPASS_PAD_EXT = 16.0    # slight extension beyond OSM tunnel endpoints for gentle <=6.4% grade
+WIDTH_4L = 17.5             # 4-lane bidirectional (mountain tunnel belt: Baicheng/Zengshan/Jinshanzhai/Moxishan)
+WIDTH_6L = 22.0             # 6-lane bidirectional (Yanwu Bridge + Huandao East expressway & Qianpu underpass)
+TAPER_SIGMA_M = 20.0        # ~55m highway merge/diverge taper
+S_TAPER_WEST = 1390.0       # 6L -> 4L on Yanwu approach bridge (~132m before Baicheng tunnel portal)
+S_TAPER_EAST = 4820.0       # 4L -> 6L after Moxishan tunnel exit (~131m past portal)
 
 
 def project(lat: float, lon: float) -> Tuple[float, float]:
@@ -79,6 +84,26 @@ class HeightSampler:
         v01 = self.grid[iz + 1, ix]
         v11 = self.grid[iz + 1, ix + 1]
         return float((v00 * (1.0 - tx) + v10 * tx) * (1.0 - tz) + (v01 * (1.0 - tx) + v11 * tx) * tz)
+
+
+def smoothstep01(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def yanwu_bridge_deck_y(s: float) -> float:
+    """Real-world Yanwu Bridge vertical profile: low coastal viaduct (3.8m, ~5.4m above sea)
+    rising smoothly into an elevated overpass (7.6m) across Yanwu Interchange so the lower
+    Yanwu Road sea-loop ramps pass cleanly above the water and beneath the mainline girder."""
+    base = 3.8
+    peak = 7.6
+    if s <= 702.0 or s >= 1020.0:
+        return base
+    if s < 826.0:
+        return base + (peak - base) * smoothstep01((s - 702.0) / (826.0 - 702.0))
+    if s <= 874.0:
+        return peak
+    return base + (peak - base) * (1.0 - smoothstep01((s - 874.0) / (1020.0 - 874.0)))
 
 
 def smooth_trapezoid(u: float, curve_frac: float = 0.22) -> float:
@@ -177,8 +202,8 @@ def resample_polyline(
 
     for i in range(n):
         if meta[i][0] == "bridge" and arr[i, 0] < -1450.0:
-            # Yanwu Bridge low-deck coastal viaduct (~5.5m real over sea at -1.6m)
-            elev[i] = 3.8
+            # Yanwu Bridge coastal viaduct (~5.4m above sea, elevated to 7.6m over Yanwu Interchange)
+            elev[i] = yanwu_bridge_deck_y(float(arc[i]))
             fixed_mask[i] = True
 
     for ts in tunnel_specs:
@@ -223,10 +248,11 @@ def resample_polyline(
     for _ in range(130):
         nxt = elev.copy()
         nxt[1:-1] = 0.25 * elev[:-2] + 0.50 * elev[1:-1] + 0.25 * elev[2:]
-        # Keep Yanwu Bridge crisp over the sea; clamp mountain tunnel decks below their ridge peaks.
+        # Keep Yanwu Bridge crisp over the sea (including the Yanwu Interchange overpass);
+        # clamp mountain tunnel decks below their ridge peaks.
         for k in range(n):
             if meta[k][0] == "bridge" and arr[k, 0] < -1650.0:
-                nxt[k] = 3.8
+                nxt[k] = yanwu_bridge_deck_y(float(arc[k]))
         for ts in tunnel_specs:
             if ts["tunnel_kind"] == "mountain":
                 i0, i1 = ts["start_idx"], ts["end_idx"]
@@ -363,6 +389,35 @@ def resample_polyline(
                 sample_kinds[k] = "ramp"
                 sample_labels[k] = ts["name"]
 
+    # Compute real-world 6L / 4L / 6L half-width and signed lane signal (4L = +1.0, 6L = -1.0)
+    # with smooth ~55m highway merge/diverge tapers placed safely outside tunnel portals.
+    raw_hw = np.full(n, WIDTH_6L * 0.5, dtype=np.float64)
+    raw_lsig = np.full(n, -1.0, dtype=np.float64)
+    for i in range(n):
+        if S_TAPER_WEST <= float(arc[i]) <= S_TAPER_EAST:
+            raw_hw[i] = WIDTH_4L * 0.5
+            raw_lsig[i] = 1.0
+    if n >= 3 and TAPER_SIGMA_M > 0.0:
+        step_est = max(float(arc[-1]) / max(n - 1, 1), 1.0)
+        sigma_pts = TAPER_SIGMA_M / step_est
+        rad = max(1, int(math.ceil(sigma_pts * 3.5)))
+        kx = np.arange(-rad, rad + 1, dtype=np.float64)
+        kern = np.exp(-0.5 * (kx / sigma_pts) ** 2)
+        kern /= np.sum(kern)
+        hw_arr = np.convolve(np.pad(raw_hw, rad, mode="edge"), kern, mode="valid")
+        lsig_arr = np.convolve(np.pad(raw_lsig, rad, mode="edge"), kern, mode="valid")
+    else:
+        hw_arr = raw_hw
+        lsig_arr = raw_lsig
+    # Pin tunnel portals & interiors to exact constant widths so tunnel vaults/headwalls sit flush.
+    for ts in tunnel_specs:
+        t_hw = (WIDTH_4L * 0.5) if ts["tunnel_kind"] == "mountain" else (WIDTH_6L * 0.5)
+        t_lsig = 1.0 if ts["tunnel_kind"] == "mountain" else -1.0
+        lo = max(0, int(ts.get("ramp_start_idx", ts["start_idx"])) - 3)
+        hi = min(n - 1, int(ts.get("ramp_end_idx", ts["end_idx"])) + 3)
+        hw_arr[lo : hi + 1] = t_hw
+        lsig_arr[lo : hi + 1] = t_lsig
+
     samples = []
     for i in range(n):
         p_prev = arr[max(0, i - 1)]
@@ -383,6 +438,8 @@ def resample_polyline(
                 "fz": round(fz, 5),
                 "rx": round(rx, 5),
                 "rz": round(rz, 5),
+                "hw": round(float(hw_arr[i]), 3),
+                "lane_sig": round(float(lsig_arr[i]), 4),
                 "kind": sample_kinds[i],
                 "label": sample_labels[i],
             }
@@ -625,8 +682,15 @@ def main() -> int:
     render_elevation_profile(samples, tunnels, PROFILE_PNG)
 
     ys = [s["y"] for s in samples]
+    ws = [s["hw"] * 2.0 for s in samples]
+    n4 = sum(1 for s in samples if s["lane_sig"] > 0.35)
+    n6 = sum(1 for s in samples if s["lane_sig"] < -0.35)
     print(f"Exported {OUT_JSON} ({OUT_JSON.stat().st_size / 1024:.1f} KB)")
-    print(f"Total length: {total_len:.1f} m, samples: {len(samples)}, y=[{min(ys):.2f}, {max(ys):.2f}]m, max grade: {max_grade*100:.2f}% @ s={max_grade_s:.0f}m")
+    print(
+        f"Total length: {total_len:.1f} m, samples: {len(samples)}, y=[{min(ys):.2f}, {max(ys):.2f}]m, "
+        f"width=[{min(ws):.1f}, {max(ws):.1f}]m (4L:{100.0*n4/len(samples):.0f}% 6L:{100.0*n6/len(samples):.0f}%), "
+        f"max grade: {max_grade*100:.2f}% @ s={max_grade_s:.0f}m"
+    )
     for t in tunnels:
         print(
             f"  {t['name']:14s} [{t['tunnel_kind']:9s}] s=[{t['ramp_start_s']:.0f}..{t['covered_start_s']:.0f}..{t['covered_end_s']:.0f}..{t['ramp_end_s']:.0f}] "

@@ -79,6 +79,8 @@ func _ready() -> void:
 	_refresh_ui()
 	if not GameState.mobile_controls_changed.is_connected(_refresh_ui):
 		GameState.mobile_controls_changed.connect(_refresh_ui)
+	if not GameState.audio_settings_changed.is_connected(_refresh_ui):
+		GameState.audio_settings_changed.connect(_refresh_ui)
 	if not GameState.time_of_day_changed.is_connected(_on_time_of_day_changed):
 		GameState.time_of_day_changed.connect(_on_time_of_day_changed)
 	_root.visible = false
@@ -87,6 +89,8 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	if GameState.mobile_controls_changed.is_connected(_refresh_ui):
 		GameState.mobile_controls_changed.disconnect(_refresh_ui)
+	if GameState.audio_settings_changed.is_connected(_refresh_ui):
+		GameState.audio_settings_changed.disconnect(_refresh_ui)
 	if GameState.time_of_day_changed.is_connected(_on_time_of_day_changed):
 		GameState.time_of_day_changed.disconnect(_on_time_of_day_changed)
 
@@ -412,13 +416,11 @@ func _refresh_ui() -> void:
 	SlideMenuKit.apply_badge(
 		_badges["fps"], "开启" if fps_on else "关闭", fps_on, SlideMenuKit.COLOR_CYAN
 	)
-	var music_idx := AudioServer.get_bus_index("Music")
-	var music_on := music_idx < 0 or not AudioServer.is_bus_mute(music_idx)
+	var music_on := GameState.is_music_enabled()
 	SlideMenuKit.apply_badge(
 		_badges["music"], "开启" if music_on else "关闭", music_on, SlideMenuKit.COLOR_CYAN
 	)
-	var master_idx := AudioServer.get_bus_index("Master")
-	var master_on := master_idx < 0 or not AudioServer.is_bus_mute(master_idx)
+	var master_on := GameState.is_master_audio_enabled()
 	SlideMenuKit.apply_badge(
 		_badges["audio"], "开启" if master_on else "关闭", master_on, SlideMenuKit.COLOR_CYAN
 	)
@@ -654,11 +656,8 @@ func _build_settings_page(parent: Control) -> void:
 		"背景音乐",
 		"MUSIC · 极品飞车17 原声",
 		func() -> void:
-			var idx := AudioServer.get_bus_index("Music")
-			if idx >= 0:
-				AudioServer.set_bus_mute(idx, not AudioServer.is_bus_mute(idx))
+			GameState.toggle_music_enabled()
 			AudioManager.play_ui_click()
-			_refresh_ui()
 	)
 	var audio_res := _add_toggle_row(
 		items,
@@ -666,10 +665,9 @@ func _build_settings_page(parent: Control) -> void:
 		"游戏总音频",
 		"MASTER AUDIO · 全局静音开关",
 		func() -> void:
-			var idx := AudioServer.get_bus_index("Master")
-			if idx >= 0:
-				AudioServer.set_bus_mute(idx, not AudioServer.is_bus_mute(idx))
-			_refresh_ui()
+			var now_on := GameState.toggle_master_audio_enabled()
+			if now_on:
+				AudioManager.play_ui_click()
 	)
 
 	_settings_page.add_child(SlideMenuKit.make_spacer(12.0))

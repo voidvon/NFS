@@ -57,6 +57,419 @@ class HeightSampler:
         return float((v00 * (1.0 - tx) + v10 * tx) * (1.0 - tz) + (v01 * (1.0 - tx) + v11 * tx) * tz)
 
 
+# Raw OSM way IDs at Yanwu Interchange, Chenggong Interchange, and fragmented coastal
+# Yanwu Bridge stubs replaced by complete, elevation-engineered multi-level coastal viaducts.
+REPLACED_COASTAL_INTERCHANGE_WAYS = {
+    # Yanwu Interchange (演武互通立交, right SE of Twin Towers)
+    127162291, 127162298, 127162366, 127162378, 127162575,
+    662747831, 1178645234, 1178645235, 1178645236, 1178645237,
+    # Chenggong Interchange (成功大道互通立交, NW of Twin Towers, sea flyovers + land ramps)
+    127162544, 177861882, 177861904, 127162285, 177861933, 177861912,
+    106281064, 127162577,
+    # Fragmented Yanwu Bridge coastal stubs replaced by continuous stage-clipped backdrop deck
+    127162581, 1551188285, 177861871,
+}
+
+
+def _smoothstep01(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _catmull_rom_resample(ctrl_pts: List[Tuple[float, float]], step: float = 5.0) -> np.ndarray:
+    pts = np.asarray(ctrl_pts, dtype=np.float64)
+    if len(pts) < 2:
+        return pts
+    p0 = 2.0 * pts[0] - pts[1]
+    pN = 2.0 * pts[-1] - pts[-2]
+    ext = np.vstack([p0, pts, pN])
+    dense = []
+    for i in range(1, len(ext) - 2):
+        P0, P1, P2, P3 = ext[i - 1], ext[i], ext[i + 1], ext[i + 2]
+        seg_len = math.hypot(P2[0] - P1[0], P2[1] - P1[1])
+        sub = max(4, int(math.ceil(seg_len / 1.5)))
+        for k in range(sub):
+            t = k / sub
+            t2, t3 = t * t, t * t * t
+            pt = 0.5 * (
+                (2.0 * P1)
+                + (-P0 + P2) * t
+                + (2.0 * P0 - 5.0 * P1 + 4.0 * P2 - P3) * t2
+                + (-P0 + 3.0 * P1 - 3.0 * P2 + P3) * t3
+            )
+            dense.append(pt)
+    dense.append(pts[-1])
+    arr = np.asarray(dense, dtype=np.float64)
+    segs = np.hypot(np.diff(arr[:, 0]), np.diff(arr[:, 1]))
+    cum = np.concatenate([[0.0], np.cumsum(segs)])
+    total = float(cum[-1])
+    n_steps = max(2, int(round(total / step)))
+    grid = np.linspace(0.0, total, n_steps + 1)
+    return np.column_stack([np.interp(grid, cum, arr[:, 0]), np.interp(grid, cum, arr[:, 1])])
+
+
+def build_yanwu_coastal_interchanges(track_samples: List[dict], hmap: HeightSampler) -> List[dict]:
+    """Build complete, real-world-aligned 3D bridge ramps for Yanwu Interchange (演武互通立交)
+    and Chenggong Interchange (成功大道互通立交) along Yanwu Bridge:
+      - Yanwu Interchange: elevated HuandaoMainTrack (y=7.6m) passes cleanly over the twin
+        Yanwu Rd sea-loop ramps (y=1.9m, 3.5m above sea level -1.6m, 4.6m below upper girder);
+        the iconic sea trumpet loop climbs cleanly beside the viaduct and merges straight into
+        HuandaoMainTrack's SE straight, while the outer diverge & both land-side ramps also
+        connect flush into the mainline.
+      - Chenggong Interchange: restores the dropped coastal merge/diverge wings (127162544 &
+        177861912) and arches both flyovers cleanly over Yanwu Bridge (y=9.4m and y=13.6m).
+    """
+    if not track_samples:
+        return []
+    s_arr = np.array([float(s["s"]) for s in track_samples], dtype=np.float64)
+    xy_arr = np.array([[float(s["x"]), float(s["z"])] for s in track_samples], dtype=np.float64)
+    y_arr = np.array([float(s["y"]) for s in track_samples], dtype=np.float64)
+    rx_arr = np.array([[float(s["rx"]), float(s["rz"])] for s in track_samples], dtype=np.float64)
+
+    def track_pt(s_val: float, lat: float = 0.0) -> Tuple[float, float]:
+        x = float(np.interp(s_val, s_arr, xy_arr[:, 0]))
+        z = float(np.interp(s_val, s_arr, xy_arr[:, 1]))
+        rx = float(np.interp(s_val, s_arr, rx_arr[:, 0]))
+        rz = float(np.interp(s_val, s_arr, rx_arr[:, 1]))
+        l = math.hypot(rx, rz) or 1.0
+        return (x + rx / l * lat, z + rz / l * lat)
+
+    def track_y(s_val: float) -> float:
+        return float(np.interp(s_val, s_arr, y_arr))
+
+    def nearest_s_lat(x: float, z: float) -> Tuple[float, float, float]:
+        d2 = (xy_arr[:, 0] - x) ** 2 + (xy_arr[:, 1] - z) ** 2
+        idx = int(np.argmin(d2))
+        dx, dz = x - float(xy_arr[idx, 0]), z - float(xy_arr[idx, 1])
+        rx, rz = float(rx_arr[idx, 0]), float(rx_arr[idx, 1])
+        l = math.hypot(rx, rz) or 1.0
+        lat = (dx * rx + dz * rz) / l
+        return float(s_arr[idx]), lat, float(y_arr[idx])
+
+    def merge_target_y(x: float, z: float) -> float:
+        # Keep ramp asphalt safely below mainline deck across the full curb footprint (|lat| <= 13m)
+        # so tilted quad edges on the 4.5% Yanwu Bridge uphill grade never poke through the lane.
+        _s, lat, ty = nearest_s_lat(x, z)
+        t = _smoothstep01((abs(lat) - 12.5) / 6.0)
+        return ty - 0.22 + 0.16 * t
+
+    def smooth_ys(ys_raw: np.ndarray, iters: int = 10) -> np.ndarray:
+        ys = ys_raw.copy()
+        for _ in range(iters):
+            nxt = ys.copy()
+            nxt[1:-1] = 0.25 * ys[:-2] + 0.50 * ys[1:-1] + 0.25 * ys[2:]
+            ys = nxt
+        return ys
+
+    def make_ramp(
+        rid: int,
+        name: str,
+        ctrl: List[Tuple[float, float]],
+        width: float,
+        elev_fn,
+        step: float = 5.0,
+        smooth_iters: int = 10,
+    ) -> dict:
+        xy = _catmull_rom_resample(ctrl, step=step)
+        segs = np.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1]))
+        arc = np.concatenate([[0.0], np.cumsum(segs)])
+        tot = float(arc[-1])
+        ys_raw = np.array(
+            [elev_fn(float(arc[i]), tot, float(xy[i, 0]), float(xy[i, 1])) for i in range(len(xy))],
+            dtype=np.float64,
+        )
+        ys = smooth_ys(ys_raw, iters=smooth_iters)
+        # Hard-cap any at-grade vertex inside the mainline corridor below mainline deck so
+        # Laplacian smoothing across concave sag curves never lifts ramp asphalt through the road.
+        for i in range(len(xy)):
+            _sv, lat_v, ty_v = nearest_s_lat(float(xy[i, 0]), float(xy[i, 1]))
+            if abs(lat_v) < 16.5 and abs(float(ys[i]) - ty_v) < 2.2:
+                ys[i] = min(float(ys[i]), merge_target_y(float(xy[i, 0]), float(xy[i, 1])))
+        return {
+            "id": rid,
+            "name": name,
+            "class": "trunk_link",
+            "width": width,
+            "elevation": round(float(np.max(ys)), 1),
+            "bridge": True,
+            "preserve_y": True,
+            "stub": False,
+            "oneway": True,
+            "pts": [[round(float(p[0]), 2), round(float(p[1]), 2)] for p in xy],
+            "ys": [round(float(v), 2) for v in ys],
+        }
+
+    out: List[dict] = []
+
+    # --- 1. Yanwu Interchange Ramp 1: NW Yanwu Bridge -> outer sea sweep -> under elevated bridge -> Yanwu Rd ---
+    # Diverges cleanly from mainline centerline just past Twin Towers start gantry (s=684m),
+    # crosses the curb at ~20 deg (triggering automatic NO ENTRY roadblock in Free Roam & Stages),
+    # descends cleanly above water (y=1.95m), passes under elevated HuandaoMainTrack (y=7.60m),
+    # and climbs smoothly onto Yanwu Rd (-2025.0, 3082.4).
+    y_yanwu_r1 = hmap.sample(-2025.02, 3082.38) + 0.08
+    r1_ctrl = [
+        track_pt(698.0, 0.0),
+        track_pt(714.0, 6.2),
+        track_pt(732.0, 12.8),
+        track_pt(756.0, 19.6),
+        (-2122.5, 3119.0),
+        (-2122.0, 3140.0),
+        (-2112.5, 3155.5),
+        (-2094.0, 3162.5),
+        (-2073.5, 3156.0),
+        (-2058.5, 3142.0),
+        (-2047.5, 3122.0),
+        (-2036.0, 3102.0),
+        (-2025.02, 3082.38),
+    ]
+
+    def r1_elev(a: float, tot: float, x: float, z: float) -> float:
+        ym = merge_target_y(x, z)
+        if a <= 44.0:
+            return ym
+        if a < 158.0:
+            return ym + (1.95 - ym) * _smoothstep01((a - 44.0) / 114.0)
+        if a <= tot - 50.0:
+            return 1.95
+        return 1.95 + (y_yanwu_r1 - 1.95) * _smoothstep01((a - (tot - 50.0)) / 50.0)
+
+    out.append(make_ramp(1178645236, "演武互通匝道", r1_ctrl, 6.8, r1_elev))
+
+    # --- 2. Yanwu Interchange Ramp 2: Yanwu Rd -> under elevated bridge -> sea trumpet loop -> merge SE straight ---
+    # Passes cleanly under elevated HuandaoMainTrack at y=1.95m (3.55m above sea, 4.53m below upper girder),
+    # loops clockwise over the water while climbing smoothly to elevated bridge height (y=7.55m),
+    # cruises cleanly outside the viaduct (+16..18m), and merges straight INTO HuandaoMainTrack's SE straight
+    # (crossing the curb at ~18 deg for a crisp NO ENTRY barricade in both Free Roam and Race Stages).
+    y_yanwu_r2 = hmap.sample(-2026.79, 3081.30) + 0.08
+    r2_ctrl = [
+        (-2026.79, 3081.30),
+        (-2040.5, 3099.0),
+        (-2055.0, 3118.0),
+        (-2069.0, 3136.5),
+        (-2080.5, 3147.5),
+        (-2095.5, 3151.5),
+        (-2109.0, 3144.5),
+        (-2113.5, 3132.0),
+        (-2109.0, 3120.5),
+        (-2098.5, 3115.5),
+        track_pt(816.0, 18.2),
+        track_pt(848.0, 17.6),
+        track_pt(884.0, 17.0),
+        track_pt(926.0, 16.4),
+        track_pt(966.0, 15.0),
+        track_pt(990.0, 10.6),
+        track_pt(1010.0, 4.8),
+        track_pt(1028.0, 0.0),
+    ]
+    r2_preview = _catmull_rom_resample(r2_ctrl, step=5.0)
+    r2_arc_p = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(r2_preview[:, 0]), np.diff(r2_preview[:, 1])))])
+    half_r2 = len(r2_preview) // 2
+    under_target = track_pt(846.0, 0.0)
+    over_target = track_pt(855.0, 17.4)
+    a_under = float(r2_arc_p[int(np.argmin(np.hypot(r2_preview[:half_r2, 0] - under_target[0], r2_preview[:half_r2, 1] - under_target[1])))])
+    a_over = float(r2_arc_p[half_r2 + int(np.argmin(np.hypot(r2_preview[half_r2:, 0] - over_target[0], r2_preview[half_r2:, 1] - over_target[1])))])
+
+    def r2_elev(a: float, _tot: float, x: float, z: float) -> float:
+        ym = merge_target_y(x, z)
+        if a < a_under - 16.0:
+            return y_yanwu_r2 + (1.95 - y_yanwu_r2) * _smoothstep01(a / max(a_under - 16.0, 1.0))
+        if a <= a_under + 22.0:
+            return 1.95
+        if a < a_over - 6.0:
+            return 1.95 + (7.55 - 1.95) * _smoothstep01((a - (a_under + 22.0)) / max((a_over - 6.0) - (a_under + 22.0), 1.0))
+        return ym
+
+    out.append(make_ramp(127162291, "演武互通匝道", r2_ctrl, 6.8, r2_elev))
+
+    # --- 3. Yanwu Interchange Ramp 3: Yanwu Rd -> NW Yanwu Bridge (land-side on-ramp) ---
+    y_yanwu_r3 = hmap.sample(-2029.25, 3078.23) + 0.08
+    r3_ctrl = [
+        (-2029.25, 3078.23),
+        (-2046.5, 3088.0),
+        (-2067.0, 3089.5),
+        track_pt(786.0, -18.2),
+        track_pt(756.0, -14.8),
+        track_pt(732.0, -9.0),
+        track_pt(710.0, -3.2),
+        track_pt(694.0, 0.0),
+    ]
+
+    def r3_elev(a: float, tot: float, x: float, z: float) -> float:
+        ym = merge_target_y(x, z)
+        if a >= tot - 65.0:
+            return ym
+        return y_yanwu_r3 + (ym - y_yanwu_r3) * _smoothstep01(a / max(tot - 65.0, 1.0))
+
+    out.append(make_ramp(1178645237, "演武互通匝道", r3_ctrl, 7.6, r3_elev))
+
+    # --- 4. Yanwu Interchange Ramp 4: SE Yanwu Bridge -> Yanwu Rd (land-side off-ramp) ---
+    y_yanwu_r4 = hmap.sample(-2022.96, 3083.13) + 0.08
+    r4_ctrl = [
+        track_pt(1028.0, 0.0),
+        track_pt(1008.0, -5.2),
+        track_pt(986.0, -11.4),
+        track_pt(960.0, -16.2),
+        track_pt(922.0, -18.8),
+        (-2019.0, 3123.0),
+        (-2028.0, 3105.0),
+        (-2022.96, 3083.13),
+    ]
+
+    def r4_elev(a: float, tot: float, x: float, z: float) -> float:
+        ym = merge_target_y(x, z)
+        if a <= 60.0:
+            return ym
+        return ym + (y_yanwu_r4 - ym) * _smoothstep01((a - 60.0) / max(tot - 60.0, 1.0))
+
+    out.append(make_ramp(1178645234, "演武互通匝道", r4_ctrl, 7.2, r4_elev))
+
+    # --- 5. Chenggong Interchange Flyover A: NW Yanwu Bridge -> sea climb -> flyover OVER bridge -> Chenggong Ave ---
+    y_cg_a_end = hmap.sample(-2287.48, 2597.64) + 0.35
+    cg_a_ctrl = [
+        track_pt(52.0, 0.0),
+        track_pt(74.0, 6.0),
+        track_pt(96.0, 12.6),
+        track_pt(130.0, 16.4),
+        track_pt(182.0, 18.2),
+        (-2444.0, 2624.0),
+        (-2422.0, 2644.0),
+        (-2395.0, 2654.0),
+        (-2368.0, 2645.0),
+        (-2330.0, 2623.0),
+        (-2287.48, 2597.64),
+    ]
+    cg_a_prev = _catmull_rom_resample(cg_a_ctrl, step=6.0)
+    cg_a_arc = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(cg_a_prev[:, 0]), np.diff(cg_a_prev[:, 1])))])
+    cg_a_cross = track_pt(228.0, 0.0)
+    a_cga_cross = float(cg_a_arc[int(np.argmin(np.hypot(cg_a_prev[:, 0] - cg_a_cross[0], cg_a_prev[:, 1] - cg_a_cross[1])))])
+
+    def cg_a_elev(a: float, tot: float, x: float, z: float) -> float:
+        ym = merge_target_y(x, z)
+        if a <= 48.0:
+            return ym
+        if a < a_cga_cross - 14.0:
+            return ym + (9.4 - ym) * _smoothstep01((a - 48.0) / max((a_cga_cross - 14.0) - 48.0, 1.0))
+        if a <= a_cga_cross + 16.0:
+            return 9.4
+        return 9.4 + (y_cg_a_end - 9.4) * _smoothstep01((a - (a_cga_cross + 16.0)) / max(tot - (a_cga_cross + 16.0), 1.0))
+
+    out.append(make_ramp(177861882, "成功大道互通匝道", cg_a_ctrl, 7.6, cg_a_elev, step=6.0))
+
+    # --- 6. Chenggong Interchange Flyover B: Chenggong Ave -> upper flyover OVER Flyover A & bridge -> sea merge SE ---
+    y_cg_b_start = hmap.sample(-2292.71, 2594.51) + 0.35
+    cg_b_ctrl = [
+        (-2292.71, 2594.51),
+        (-2335.0, 2612.0),
+        (-2365.0, 2628.0),
+        (-2392.0, 2652.0),
+        (-2404.0, 2678.0),
+        track_pt(308.0, 18.0),
+        track_pt(364.0, 17.6),
+        track_pt(424.0, 16.2),
+        track_pt(452.0, 12.2),
+        track_pt(474.0, 6.0),
+        track_pt(496.0, 0.0),
+    ]
+    cg_b_prev = _catmull_rom_resample(cg_b_ctrl, step=6.0)
+    cg_b_arc = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(cg_b_prev[:, 0]), np.diff(cg_b_prev[:, 1])))])
+    cg_b_cross = track_pt(270.0, 0.0)
+    a_cgb_cross = float(cg_b_arc[int(np.argmin(np.hypot(cg_b_prev[:, 0] - cg_b_cross[0], cg_b_prev[:, 1] - cg_b_cross[1])))])
+
+    def cg_b_elev(a: float, tot: float, x: float, z: float) -> float:
+        ym = merge_target_y(x, z)
+        if a < a_cgb_cross - 14.0:
+            return y_cg_b_start + (13.6 - y_cg_b_start) * _smoothstep01(a / max(a_cgb_cross - 14.0, 1.0))
+        if a <= a_cgb_cross + 16.0:
+            return 13.6
+        if a >= tot - 48.0:
+            return ym
+        return 13.6 + (ym - 13.6) * _smoothstep01((a - (a_cgb_cross + 16.0)) / max((tot - 48.0) - (a_cgb_cross + 16.0), 1.0))
+
+    out.append(make_ramp(177861933, "成功大道互通匝道", cg_b_ctrl, 7.6, cg_b_elev, step=6.0))
+
+    # --- 7. Chenggong Land Ramp SE (106281064): Chenggong Ave -> flush SE merge onto Yanwu Bridge ---
+    y_cg_se_start = hmap.sample(-2287.48, 2597.64) + 0.35
+    cg_se_ctrl = [
+        (-2287.48, 2597.64),
+        (-2328.2, 2623.2),
+        (-2362.1, 2646.2),
+        (-2381.9, 2671.3),
+        (-2384.9, 2688.0),
+        (-2376.0, 2716.0),
+        track_pt(352.0, -16.8),
+        track_pt(380.0, -12.0),
+        track_pt(404.0, -5.6),
+        track_pt(426.0, 0.0),
+    ]
+
+    def cg_se_elev(a: float, tot: float, x: float, z: float) -> float:
+        ym = merge_target_y(x, z)
+        if a >= tot - 56.0:
+            return ym
+        return y_cg_se_start + (ym - y_cg_se_start) * _smoothstep01(a / max(tot - 56.0, 1.0))
+
+    out.append(make_ramp(106281064, "成功大道互通匝道", cg_se_ctrl, 7.6, cg_se_elev, step=6.0))
+
+    # --- 8. Chenggong Land Ramp NW (127162577): Chenggong Ave -> flush NW merge onto Yanwu Bridge ---
+    y_cg_nw_start = hmap.sample(-2275.83, 2584.11) + 0.35
+    cg_nw_ctrl = [
+        (-2275.83, 2584.11),
+        (-2318.6, 2603.1),
+        (-2363.4, 2620.2),
+        (-2398.3, 2625.6),
+        (-2422.2, 2614.7),
+        track_pt(174.0, -16.8),
+        track_pt(148.0, -12.0),
+        track_pt(126.0, -5.6),
+        track_pt(106.0, 0.0),
+    ]
+
+    def cg_nw_elev(a: float, tot: float, x: float, z: float) -> float:
+        ym = merge_target_y(x, z)
+        if a >= tot - 56.0:
+            return ym
+        return y_cg_nw_start + (ym - y_cg_nw_start) * _smoothstep01(a / max(tot - 56.0, 1.0))
+
+    out.append(make_ramp(127162577, "成功大道互通匝道", cg_nw_ctrl, 7.6, cg_nw_elev, step=6.0))
+
+    # --- 9. Yanwu Bridge continuous coastal backdrop for Race Stages (s = 0..1345m) ---
+    # Split into 5 overlapping ~270m spans so every chunk streams its own local viaduct cleanly.
+    # Skipped in Free Roam (HuandaoMainTrack builds the full 22m ring road) and dynamically
+    # clipped around active Race Stages so un-raced halves of Yanwu Bridge never vanish into the sea.
+    backdrop_spans = [
+        (9000900, 0.0, 276.0),
+        (9000901, 270.0, 546.0),
+        (9000902, 540.0, 816.0),
+        (9000903, 810.0, 1086.0),
+        (9000904, 1080.0, 1345.0),
+    ]
+    for bid, s0, s1 in backdrop_spans:
+        n_pts = max(4, int(round((s1 - s0) / 6.0)))
+        sg = np.linspace(s0, s1, n_pts + 1)
+        bpts = []
+        bys = []
+        for sv in sg:
+            px, pz = track_pt(float(sv), 0.0)
+            bpts.append([round(px, 2), round(pz, 2)])
+            bys.append(round(track_y(float(sv)) - 0.10, 2))
+        out.append({
+            "id": bid,
+            "name": "演武大桥",
+            "class": "trunk",
+            "width": 14.5,
+            "elevation": round(float(max(bys)), 1),
+            "bridge": True,
+            "preserve_y": True,
+            "backdrop_for_stage": True,
+            "stub": False,
+            "oneway": False,
+            "pts": bpts,
+            "ys": bys,
+        })
+
+    return out
+
+
 def resample_with_terrain(
     pts: List[Tuple[float, float]],
     hmap: HeightSampler,
@@ -511,13 +924,15 @@ def main() -> int:
     # 1) Surface roads crossing mountain tunnels (unless >=8.4m above roof) or open-air underpass ramps are cleanly split/skipped
     #    (fixes Moxishan exit 云顶南路 invisible wall + Qianpu ramp cross-roads!).
     # 2) Surface roads overlapping open/bridge decks are clamped cleanly below deck height (never burying car).
-    track_open_pts = np.zeros((0, 3), dtype=np.float64)
-    blocked_tunnel_pts = np.zeros((0, 3), dtype=np.float64)
+    track_open_pts = np.zeros((0, 4), dtype=np.float64)
+    blocked_tunnel_pts = np.zeros((0, 4), dtype=np.float64)
     underpass_pts = np.zeros((0, 2), dtype=np.float64)
+    tsamples: List[dict] = []
     track_path = OUT_DIR / "huandao_main_track.json"
     if track_path.exists():
         td = json.loads(track_path.read_text(encoding="utf-8"))
         tsamples = td.get("samples", [])
+        default_hw = float(td.get("width_m", 22.0)) * 0.5
         op_list = []
         blk_list = []
         q_list = []
@@ -538,10 +953,11 @@ def main() -> int:
                 for k in range(max(0, ri0 - 4), min(len(tsamples), ri1 + 5)):
                     q_list.append([tsamples[k]["x"], tsamples[k]["z"]])
         for k, s in enumerate(tsamples):
+            shw = float(s.get("hw", default_hw))
             if s.get("kind") in ("open", "bridge"):
-                op_list.append([s["x"], s["z"], s["y"]])
+                op_list.append([s["x"], s["z"], s["y"], shw])
             if k in mt_idx or k in up_ramp_idx:
-                blk_list.append([s["x"], s["z"], s["y"]])
+                blk_list.append([s["x"], s["z"], s["y"], shw])
         if op_list:
             track_open_pts = np.asarray(op_list, dtype=np.float64)
         if blk_list:
@@ -552,8 +968,6 @@ def main() -> int:
     def clip_against_blocked(pts_in: List[Tuple[float, float]], ys_in: List[float], road_half_w: float) -> List[Tuple[List[Tuple[float, float]], List[float]]]:
         if len(blocked_tunnel_pts) == 0 or len(pts_in) < 2:
             return [(pts_in, ys_in)]
-        clear_r = 11.0 + road_half_w + 2.2
-        clear_r2 = clear_r * clear_r
         # Check subdivided points every 4m per segment so perpendicular crossings can't jump over corridor
         out_runs: List[Tuple[List[Tuple[float, float]], List[float]]] = []
         cur_p: List[Tuple[float, float]] = []
@@ -572,7 +986,8 @@ def main() -> int:
                 qy = ya + (yb - ya) * tt
                 d2 = (blocked_tunnel_pts[:, 0] - qx) ** 2 + (blocked_tunnel_pts[:, 1] - qz) ** 2
                 mi = int(np.argmin(d2))
-                if d2[mi] < clear_r2:
+                clear_r = float(blocked_tunnel_pts[mi, 3]) + road_half_w + 2.2
+                if d2[mi] < clear_r * clear_r:
                     # Only allow surface road crossing cleanly >= 8.4m overhead (e.g. covered box roof)
                     if qy < float(blocked_tunnel_pts[mi, 2]) + 8.4:
                         seg_blocked = True
@@ -604,15 +1019,24 @@ def main() -> int:
         stage_shared_edges = sn.get("shared_edges", [])
         sc_list = []
         for se in stage_shared_edges:
-            clear_r = float(se.get("width_m", 13.0)) * 0.5 + 3.0
+            fallback_hw = float(se.get("width_m", 13.0)) * 0.5
             for p in se.get("pts", []):
-                sc_list.append([float(p[0]), float(p[2]), clear_r])
+                hw = float(p[4]) if len(p) >= 5 else fallback_hw
+                sc_list.append([float(p[0]), float(p[2]), hw + 3.0])
+        # Also include exact smoothed timed race splines (corners can shift >10m from raw OSM edges).
+        for st in sn.get("stages", []):
+            fallback_hw = float(st.get("width_m", 13.0)) * 0.5
+            s_i0 = int(st.get("start_idx", 0))
+            s_i1 = int(st.get("finish_idx", len(st.get("pts", [])) - 1))
+            for p in st.get("pts", [])[max(0, s_i0 - 12) : s_i1 + 12]:
+                hw = float(p[5]) if len(p) >= 6 else fallback_hw
+                sc_list.append([float(p[0]), float(p[2]), hw + 3.0])
         if sc_list:
             stage_corridor_pts = np.asarray(sc_list, dtype=np.float64)
 
     for e in road_sources:
         wid = e["id"]
-        if wid in seen_way_ids:
+        if wid in seen_way_ids or wid in REPLACED_COASTAL_INTERCHANGE_WAYS:
             continue
         t = e.get("tags", {})
         rclass = t.get("highway") or t.get("aeroway")
@@ -664,17 +1088,17 @@ def main() -> int:
                 if len(track_open_pts) > 0:
                     # Clamp any side road/ramp vertex overlapping HuandaoMainTrack's open/bridge
                     # corridor safely below its deck so no overlapping asphalt edge ever blocks/buries the car.
-                    clamp_r = 11.0 + road_half_w + 3.0
-                    clamp_r2 = clamp_r * clamp_r
                     for vi, (vx, vz) in enumerate(sp):
                         # Never yank vertices right next to a tunnel crossing downward into a V-dip
                         if len(blocked_tunnel_pts) > 0:
                             bd2 = (blocked_tunnel_pts[:, 0] - vx) ** 2 + (blocked_tunnel_pts[:, 1] - vz) ** 2
-                            if float(np.min(bd2)) < (11.0 + road_half_w + 4.0) ** 2:
+                            bmi = int(np.argmin(bd2))
+                            if bd2[bmi] < (float(blocked_tunnel_pts[bmi, 3]) + road_half_w + 4.0) ** 2:
                                 continue
                         d2 = (track_open_pts[:, 0] - vx) ** 2 + (track_open_pts[:, 1] - vz) ** 2
                         mi = int(np.argmin(d2))
-                        if d2[mi] < clamp_r2:
+                        clamp_r = float(track_open_pts[mi, 3]) + road_half_w + 3.0
+                        if d2[mi] < clamp_r * clamp_r:
                             cap_y = float(track_open_pts[mi, 2]) - 0.35
                             if sy[vi] > cap_y:
                                 sy[vi] = round(cap_y, 2)
@@ -744,13 +1168,15 @@ def main() -> int:
                     sp = [[round(float(epts[ii][0]), 2), round(float(epts[ii][2]), 2)] for ii in idxs]
                     sy = [round(float(epts[ii][1]) - 0.14, 2) for ii in idxs]
                     has_br = any(int(epts[ii][3]) == 1 for ii in idxs if len(epts[ii]) > 3)
+                    seg_widths = [float(epts[ii][4]) * 2.0 for ii in idxs if len(epts[ii]) >= 5]
+                    run_w = round(sum(seg_widths) / len(seg_widths), 1) if seg_widths else ewidth
                     roads.append(
                         {
                             "id": next_synth_id,
                             "name": elabel,
                             "class": "tertiary",
                             "stage_network": True,
-                            "width": ewidth,
+                            "width": run_w,
                             "elevation": 0.0,
                             "bridge": has_br,
                             "stub": False,
@@ -763,6 +1189,11 @@ def main() -> int:
                     injected_stage_roads += 1
                 k = j
     print(f"Injected {injected_stage_roads} shared 8-stage mountain/old-town road runs into Free Roam chunks")
+
+    # 2c. Inject complete, elevation-engineered Yanwu & Chenggong coastal interchange ramps
+    coastal_ramps = build_yanwu_coastal_interchanges(tsamples, hmap)
+    roads.extend(coastal_ramps)
+    print(f"Built {len(coastal_ramps)} coastal interchange ramps (Yanwu & Chenggong)")
 
     # 3. Landuse polygons (water, park, forest/wood, beach)
     land_polys = []

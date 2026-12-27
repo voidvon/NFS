@@ -26,6 +26,7 @@ var _badge_label: Label
 var _dist_label: Label
 var _rank_main_label: Label
 var _rank_total_label: Label
+var _time_title_label: Label
 var _time_val_label: Label
 var _car_val_label: Label
 
@@ -96,6 +97,9 @@ func show_result(info: Dictionary) -> void:
 	var stage_title := str(info.get("stage_title", "01 · 鹭岛赛事"))
 	var dist_km := float(info.get("distance_km", 0.0))
 	var car_name := str(info.get("car_name", "AMG GT"))
+	var first_clear := bool(info.get("first_clear", false))
+	var is_new_best_time := bool(info.get("is_new_best_time", false))
+	var best_time_sec := float(info.get("best_time_sec", 0.0))
 
 	var accent := SlideMenuKit.COLOR_CYAN if passed else COLOR_CORAL
 	_header_accent.color = accent
@@ -114,7 +118,13 @@ func show_result(info: Dictionary) -> void:
 		_rank_main_label.add_theme_font_size_override("font_size", 46)
 		_rank_total_label.text = "/ %d" % total
 		_rank_total_label.visible = true
-		var badge_txt := "目标达成" if passed else ("未达前 %d 名" % target_rank)
+		var badge_txt := "目标达成"
+		if first_clear:
+			badge_txt = "首次通关 · 进度已保存"
+		elif passed and is_new_best_time:
+			badge_txt = "目标达成 · 新纪录"
+		elif not passed:
+			badge_txt = "未达前 %d 名" % target_rank
 		_apply_outcome_badge(badge_txt, accent)
 
 	var card_sb := SlideMenuKit.make_flat(SlideMenuKit.COLOR_CARD_BG, 4, 0, accent)
@@ -125,6 +135,16 @@ func show_result(info: Dictionary) -> void:
 	_result_card.add_theme_stylebox_override("panel", card_sb)
 
 	_dist_label.text = "%.2f KM" % dist_km
+	if _time_title_label != null:
+		if not timed_out and is_new_best_time:
+			_time_title_label.text = "总用时 / NEW BEST"
+			_time_title_label.add_theme_color_override("font_color", SlideMenuKit.COLOR_CYAN_MID)
+		elif best_time_sec > 0.0:
+			_time_title_label.text = "总用时 / 最佳 %s" % GameState.format_race_time(best_time_sec)
+			_time_title_label.add_theme_color_override("font_color", SlideMenuKit.COLOR_INK_SUB)
+		else:
+			_time_title_label.text = "总用时 / TIME"
+			_time_title_label.add_theme_color_override("font_color", SlideMenuKit.COLOR_INK_SUB)
 	_time_val_label.text = elapsed_str
 	_car_val_label.text = car_name
 	_sync_shortcuts_dock()
@@ -404,11 +424,10 @@ func _build_result_card(parent: VBoxContainer) -> void:
 	time_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	time_vb.add_theme_constant_override("separation", 2)
 	meta_row.add_child(time_vb)
-	time_vb.add_child(
-		SlideMenuKit.make_label(
-			"总用时 / TIME", SlideMenuKit.BODY_FONT, 10, SlideMenuKit.COLOR_INK_SUB
-		)
+	_time_title_label = SlideMenuKit.make_label(
+		"总用时 / TIME", SlideMenuKit.BODY_FONT, 10, SlideMenuKit.COLOR_INK_SUB
 	)
+	time_vb.add_child(_time_title_label)
 	_time_val_label = SlideMenuKit.make_label(
 		"00:00.0", SlideMenuKit.TITLE_FONT, 20, SlideMenuKit.COLOR_INK_DARK
 	)

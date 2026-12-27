@@ -103,11 +103,15 @@ func _ready() -> void:
 
 	if not GameState.mobile_controls_changed.is_connected(refresh):
 		GameState.mobile_controls_changed.connect(refresh)
+	if not GameState.audio_settings_changed.is_connected(refresh):
+		GameState.audio_settings_changed.connect(refresh)
 
 
 func _exit_tree() -> void:
 	if GameState.mobile_controls_changed.is_connected(refresh):
 		GameState.mobile_controls_changed.disconnect(refresh)
+	if GameState.audio_settings_changed.is_connected(refresh):
+		GameState.audio_settings_changed.disconnect(refresh)
 
 
 func is_open() -> bool:
@@ -310,13 +314,11 @@ func refresh() -> void:
 	_fps_badge_label.text = "开启" if GameState.show_fps_overlay else "关闭"
 	_apply_badge_style(_fps_badge_panel, _fps_badge_label, GameState.show_fps_overlay, COLOR_CYAN)
 
-	var music_idx := AudioServer.get_bus_index("Music")
-	var music_on := music_idx < 0 or not AudioServer.is_bus_mute(music_idx)
+	var music_on := GameState.is_music_enabled()
 	_music_badge_label.text = "开启" if music_on else "关闭"
 	_apply_badge_style(_music_badge_panel, _music_badge_label, music_on, COLOR_CYAN)
 
-	var master_idx := AudioServer.get_bus_index("Master")
-	var master_on := master_idx < 0 or not AudioServer.is_bus_mute(master_idx)
+	var master_on := GameState.is_master_audio_enabled()
 	_audio_badge_label.text = "开启" if master_on else "关闭"
 	_apply_badge_style(_audio_badge_panel, _audio_badge_label, master_on, COLOR_CYAN)
 
@@ -535,11 +537,8 @@ func _build_left_stack() -> void:
 		"背景音乐",
 		"MUSIC · 极品飞车17 原声",
 		func() -> void:
-			var idx := AudioServer.get_bus_index("Music")
-			if idx >= 0:
-				AudioServer.set_bus_mute(idx, not AudioServer.is_bus_mute(idx))
+			GameState.toggle_music_enabled()
 			AudioManager.play_ui_click()
-			refresh()
 	)
 	_music_card = music_item["button"] as Button
 	_music_badge_panel = music_item["badge_panel"] as PanelContainer
@@ -550,10 +549,9 @@ func _build_left_stack() -> void:
 		"游戏总音频",
 		"MASTER AUDIO · 全局静音开关",
 		func() -> void:
-			var idx := AudioServer.get_bus_index("Master")
-			if idx >= 0:
-				AudioServer.set_bus_mute(idx, not AudioServer.is_bus_mute(idx))
-			refresh()
+			var now_on := GameState.toggle_master_audio_enabled()
+			if now_on:
+				AudioManager.play_ui_click()
 	)
 	_audio_card = audio_item["button"] as Button
 	_audio_badge_panel = audio_item["badge_panel"] as PanelContainer

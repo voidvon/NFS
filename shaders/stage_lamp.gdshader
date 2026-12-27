@@ -15,5 +15,5 @@ void fragment() {
 	ALBEDO = paint;
 	METALLIC = 0.38 * (1.0 - glass);
 	ROUGHNESS = mix(0.59, 0.37, glass);
-	EMISSION = vec3(1.0, 0.72, 0.39) * glass * lights * 1.6;
+	EMISSION = vec3(1.0, 0.72, 0.39) * glass * lights * (OUTPUT_IS_SRGB ? 0.68 : 1.6);
 }

@@ -14,23 +14,36 @@ var _presets: Array[Dictionary] = []
 var _cfg: Dictionary = {}
 
 var _cam_yaw: float = 0.0
+var _smooth_anchor_y: float = 0.0
+var _prev_anchor_y: float = 0.0
+var _smooth_anchor_vy: float = 0.0
+var _smooth_pitch: float = 0.0
 var _smooth_lat: float = 0.0
 var _smooth_long_z: float = 0.0
 var _target_long_z: float = 0.0
 var _smooth_nitro_z: float = 0.0
 var _smooth_roll: float = 0.0
+var _smooth_speed_frac_sq: float = 0.0
 var _smooth_fov: float = 50.0
 var _was_shifting: bool = false
 var _reverse_timer: float = 0.0
-var _shake_time: float = 0.0
+# NFS17 CameraShakeEffect (`0x92aa0..0x93360`): Hermite-eased waypoint shake (ONLY on Nitro & Impact)
+var _shake_elapsed: float = 0.0
+var _shake_duration: float = 0.065
+var _shake_from: Vector2 = Vector2.ZERO
+var _shake_to: Vector2 = Vector2.ZERO
+var _shake_rng := RandomNumberGenerator.new()
 var _initialized: bool = false
 
 
 func _ready() -> void:
 	# Run strictly AFTER ArcadeCar._physics_process so camera never trails by 1 extra tick.
 	process_physics_priority = 10
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_ON
+	_shake_rng.seed = 0x17A5F017
 	_build_presets()
-	fov = float(_presets[0]["fov_low"])
+	view_mode = clampi(GameState.camera_view_mode, 0, maxi(_presets.size() - 1, 0))
+	fov = float(_presets[view_mode]["fov_low"])
 	_smooth_fov = fov
 	near = 0.35
 	far = 900.0
@@ -125,6 +138,12 @@ func set_target(car: ArcadeCar) -> void:
 
 func cycle_view() -> int:
 	view_mode = (view_mode + 1) % _presets.size()
+	GameState.set_camera_view_mode(view_mode)
+	if _initialized and target != null and is_instance_valid(target):
+		var preset: Dictionary = _presets[view_mode]
+		var pose := _compute_pose(preset, _cam_yaw, _smooth_lat, _smooth_long_z + _smooth_nitro_z, 0.0)
+		look_at_from_position(pose["pos"], pose["look"], Vector3.UP)
+		reset_physics_interpolation()
 	return view_mode
 
 
@@ -141,17 +160,26 @@ func snap_immediately() -> void:
 		_build_presets()
 	var preset: Dictionary = _presets[view_mode]
 	_cam_yaw = target.get_heading_rad()
+	_smooth_anchor_y = target.get_camera_anchor().y
+	_prev_anchor_y = _smooth_anchor_y
+	_smooth_anchor_vy = 0.0
+	_smooth_pitch = 0.0
 	_smooth_lat = 0.0
 	_smooth_long_z = 0.0
 	_target_long_z = 0.0
 	_smooth_nitro_z = 0.0
 	_smooth_roll = 0.0
+	_smooth_speed_frac_sq = 0.0
 	_was_shifting = false
 	_reverse_timer = 0.0
+	_shake_elapsed = 0.0
+	_shake_from = Vector2.ZERO
+	_shake_to = Vector2.ZERO
 	_smooth_fov = float(preset["fov_low"])
 	fov = _smooth_fov
 	var pose := _compute_pose(preset, _cam_yaw, 0.0, 0.0, 0.0)
 	look_at_from_position(pose["pos"], pose["look"], Vector3.UP)
+	reset_physics_interpolation()
 	_initialized = true
 
 
@@ -169,6 +197,71 @@ static func _slerp_dir_xz(a: Vector3, b: Vector3, w: float) -> Vector3:
 	var res := a * (sin((1.0 - w) * theta) * inv_s) + b * (sin(w * theta) * inv_s)
 	res.y = 0.0
 	return res.normalized() if res.length_squared() > 1e-6 else a
+
+
+func _sample_nfs17_shake(delta: float, is_hood: bool) -> Vector3:
+	# NFS17 CameraShakeEffect (`0x92aa0..0x93360`): zero shake during normal driving/launch;
+	# smooth cubic-Hermite eased micro-shake ONLY on active Nitro and collisions.
+	var nitro_amp := target.boost_power * 0.0055
+	var impact_amp := target.impact_pulse * 0.055
+	var amp := maxf(nitro_amp, impact_amp)
+	if is_hood:
+		amp *= 0.25
+	if amp < 0.0002:
+		_shake_elapsed = 0.0
+		_shake_from = _shake_from.lerp(Vector2.ZERO, 1.0 - exp(-20.0 * delta))
+		_shake_to = Vector2.ZERO
+		if _shake_from.length_squared() < 1e-8:
+			return Vector3.ZERO
+		return target.get_right_dir() * _shake_from.x + Vector3.UP * _shake_from.y
+
+	_shake_elapsed += delta
+	if _shake_elapsed >= _shake_duration:
+		_shake_elapsed = fmod(_shake_elapsed, _shake_duration)
+		_shake_from = _shake_to
+		_shake_duration = 0.048 if impact_amp > nitro_amp else 0.070
+		var ang := _shake_rng.randf_range(0.0, TAU)
+		var r := _shake_rng.randf_range(0.45, 1.0) * amp
+		_shake_to = Vector2(cos(ang) * r, sin(ang) * r * 0.65)
+	var u := clampf(_shake_elapsed / maxf(_shake_duration, 0.01), 0.0, 1.0)
+	var h := u * u * (3.0 - 2.0 * u)
+	var off := _shake_from.lerp(_shake_to, h)
+	return target.get_right_dir() * off.x + Vector3.UP * off.y
+
+
+func _update_nfs17_pitch(delta: float, spd_si: float) -> void:
+	# NFS17 ChaseCameraController Pitch Look-Ahead (`0x957a0`):
+	# Smoothly anticipates upcoming road grade (0.75s lookahead, max 65m) at PitchSpeed=3.0
+	# so hill climbs and descents glide cleanly instead of reacting to local surface bumps.
+	var goal_pitch := 0.0
+	var tb: HuandaoTrackBuilder = target.get_track_builder()
+	if tb != null and not tb.samples.is_empty():
+		var idx := tb.get_closest_sample_index(target.global_position, target.get_track_hint_idx(), 28)
+		var cur_p := tb.get_sample_pos(idx)
+		var dx := target.global_position.x - cur_p.x
+		var dz := target.global_position.z - cur_p.z
+		if dx * dx + dz * dz <= 484.0:
+			var road_fwd := tb.get_sample_fwd(idx)
+			var dir_sign := 1.0 if target.get_forward_dir().dot(road_fwd) >= 0.0 else -1.0
+			var look_dist := clampf(spd_si * 0.75, 10.0, 65.0)
+			var step_cnt := maxi(1, int(round(look_dist / 6.0)))
+			var n := tb.samples.size()
+			var ahead_idx: int = (
+				clampi(idx + int(dir_sign) * step_cnt, 0, n - 1)
+				if tb.is_stage_track
+				else posmod(idx + int(dir_sign) * step_cnt, n)
+			)
+			var ahead_p := tb.get_sample_pos(ahead_idx)
+			var span := ahead_p - cur_p
+			var horiz := sqrt(span.x * span.x + span.z * span.z)
+			if horiz > 2.0:
+				var slope_rad := atan2(span.y, horiz)
+				var pitch_pct := float(_cfg.get("pitch_percent", 0.60))
+				if target.is_boosting:
+					pitch_pct *= (1.0 - float(_cfg.get("nitro_pitch_damping", 0.20)))
+				goal_pitch = clampf(slope_rad * pitch_pct, deg_to_rad(-8.0), deg_to_rad(8.0))
+	var pitch_spd := float(_cfg.get("pitch_speed", 3.0))
+	_smooth_pitch = lerpf(_smooth_pitch, goal_pitch, clampf(delta * pitch_spd, 0.0, 1.0))
 
 
 func _physics_process(delta: float) -> void:
@@ -191,20 +284,28 @@ func _physics_process(delta: float) -> void:
 	var norm_spd := clampf(target.displayed_kmh / max_kph, 0.0, 1.0)
 	var t_spd := clampf(norm_spd / maxf(fov_max_frac, 0.1), 0.0, 1.0)
 	var speed_frac_sq := t_spd * t_spd
-	# Short impulses at launch, ignition and impact. Cruise keeps a stable horizon.
-	_shake_time = fmod(_shake_time + delta * 55.0, TAU * 100.0)
-	var kick := target.launch_pulse * 0.65 + target.boost_kick
-	var shake := target.boost_power * 0.009 + kick * 0.018 + target.impact_pulse * 0.095
-	var jitter := target.get_right_dir() * sin(_shake_time) + Vector3.UP * cos(_shake_time * 1.37) * 0.75
-	var extra_fov := float(preset["fov_nitro"]) * target.boost_power + kick * 5.0
+	_smooth_speed_frac_sq = lerpf(_smooth_speed_frac_sq, speed_frac_sq, 1.0 - exp(-8.0 * delta))
+
+	# Velocity-feedforward vertical anchor using measured smooth climb/descent rate:
+	# zero steady-state lag on hills, immune to 1-frame post-slide velocity.y spikes.
+	var anchor := target.get_camera_anchor()
+	var meas_vy := clampf((anchor.y - _prev_anchor_y) / maxf(delta, 0.001), -12.0, 12.0)
+	_prev_anchor_y = anchor.y
+	_smooth_anchor_vy = lerpf(_smooth_anchor_vy, meas_vy, 1.0 - exp(-12.0 * delta))
+	_smooth_anchor_y += _smooth_anchor_vy * delta
+	_smooth_anchor_y = lerpf(_smooth_anchor_y, anchor.y, 1.0 - exp(-20.0 * delta))
+	_smooth_anchor_y = clampf(_smooth_anchor_y, anchor.y - 0.30, anchor.y + 0.30)
+
+	var kick := target.launch_pulse * 0.45 + target.boost_kick
+	var shake_vec := _sample_nfs17_shake(delta, is_hood)
+	var extra_fov := float(preset["fov_nitro"]) * target.boost_power + kick * 3.5
 
 	if is_hood:
 		_cam_yaw = target.get_heading_rad()
 		var roll_src := clampf(target.get_steer_visual() * 0.65, -1.0, 1.0) * t_spd
 		_smooth_roll = lerpf(_smooth_roll, deg_to_rad(float(preset["tilt_deg"])) * roll_src, 1.0 - exp(-8.0 * delta))
-		var pose_h := _compute_pose(preset, _cam_yaw, 0.0, 0.0, speed_frac_sq)
-		var pos_h: Vector3 = pose_h["pos"]
-		pos_h += jitter * shake * 0.5
+		var pose_h := _compute_pose(preset, _cam_yaw, 0.0, 0.0, _smooth_speed_frac_sq)
+		var pos_h: Vector3 = pose_h["pos"] + shake_vec
 		look_at_from_position(pos_h, pose_h["look"], Vector3.UP)
 		if absf(_smooth_roll) > 0.0005:
 			global_transform.basis = global_transform.basis.rotated(-global_transform.basis.z, -_smooth_roll)
@@ -213,7 +314,8 @@ func _physics_process(delta: float) -> void:
 		fov = _smooth_fov
 		return
 
-	# 1. Exact NFS17 Heading / Yaw Update (`0x95010`)
+	# 1. Exact NFS17 Heading / Yaw Update (`0x95010`) + Pitch Look-Ahead (`0x957a0`)
+	_update_nfs17_pitch(delta, spd_mag)
 	var car_fwd := target.get_forward_dir()
 	var vel_dir := target.get_world_velocity_dir()
 	var signed_spd := (spd_mag if v_fwd > 0.0 else (-spd_mag if v_fwd < 0.0 else 0.0))
@@ -285,13 +387,13 @@ func _physics_process(delta: float) -> void:
 	var goal_roll := deg_to_rad(float(preset["tilt_deg"])) * roll_src
 	_smooth_roll = lerpf(_smooth_roll, goal_roll, 1.0 - exp(-6.5 * delta))
 
-	var extra_back := _smooth_long_z + _smooth_nitro_z + 0.20 * kick
-	var pose := _compute_pose(preset, _cam_yaw, _smooth_lat, extra_back, speed_frac_sq)
+	var extra_back := _smooth_long_z + _smooth_nitro_z + 0.16 * kick
+	var pose := _compute_pose(preset, _cam_yaw, _smooth_lat, extra_back, _smooth_speed_frac_sq)
 	var final_pos: Vector3 = pose["pos"]
 	var final_look: Vector3 = pose["look"]
-	final_pos.y = maxf(final_pos.y, target.global_position.y + 0.55)
+	final_pos.y = maxf(final_pos.y, _smooth_anchor_y + 0.55)
 
-	final_pos += jitter * shake
+	final_pos += shake_vec
 
 	look_at_from_position(final_pos, final_look, Vector3.UP)
 	if absf(_smooth_roll) > 0.0005:
@@ -311,7 +413,8 @@ func _physics_process(delta: float) -> void:
 func _compute_pose(
 	preset: Dictionary, yaw_rad: float, lat_offset: float, extra_back: float, speed_frac_sq: float
 ) -> Dictionary:
-	var origin := target.global_position
+	var raw_origin := target.global_position
+	var origin := Vector3(raw_origin.x, _smooth_anchor_y, raw_origin.z)
 	var cam_fwd := Vector3(-sin(yaw_rad), 0.0, -cos(yaw_rad))
 	var cam_right := Vector3(cos(yaw_rad), 0.0, -sin(yaw_rad))
 	var car_fwd := target.get_forward_dir()
@@ -325,10 +428,11 @@ func _compute_pose(
 	var back := lerpf(float(preset["back_low"]), float(preset["back_high"]), speed_frac_sq) + extra_back
 	var height := lerpf(float(preset["height_low"]), float(preset["height_high"]), speed_frac_sq)
 	var look_y := lerpf(float(preset["look_at_low_y"]), float(preset["look_at_high_y"]), speed_frac_sq)
+	var pitch_dy := -sin(_smooth_pitch) * back * 0.50
 	var lat_from_sc := float(_cfg.get("lat_to_look_from_scale", 1.0))
 	var lat_at_sc := float(_cfg.get("lat_to_look_at_scale", 1.0))
 	var lat_vec := -cam_right * lat_offset
 
-	var pos := origin - cam_fwd * back + lat_vec * lat_from_sc + Vector3(0.0, height, 0.0)
+	var pos := origin - cam_fwd * back + lat_vec * lat_from_sc + Vector3(0.0, height + pitch_dy, 0.0)
 	var look := origin + lat_vec * lat_at_sc + Vector3(0.0, look_y, 0.0)
 	return {"pos": pos, "look": look}

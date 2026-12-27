@@ -10,12 +10,22 @@ extends CharacterBody3D
 #   and DriftAngularFactor=0.005 yaw isolation (`0x112630`)
 # - DriftController (`0xf6060..0xf6e4e`): 0.75s arming window, continuous slide hold, smooth grip regain
 # - Engine (`0xe65d0`) & Nitro (`0xef600`) with strict drift-only nitro recharge
-const WORLD_SPEED_DIVISOR: float = 1.60
+const WORLD_SPEED_DIVISOR: float = 1.45
 const TIRE_SUBSTEPS: int = 4
 const GRAVITY: float = 28.0
+const SLOPE_GRAVITY_MPS2: float = 9.5  # Authentic uphill speed loss / downhill momentum on Xiamen passes
+const SLOPE_ACCEL_CLAMP: float = 1.90
 const NFS17_GRAVITY: float = 10.0  # libapp.so 0x1129c0 normalizes load by mass * 10.0
 const WHEEL_STOP_CAP_HZ: float = 18.0  # libapp.so 0x1303cb maxForce = |stopImp| * 18.0
 const LOW_SPEED_STOP_SQ: float = 9.0  # libapp.so 0x1303f6 |v|^2 <= 9.0 (3.0 m/s)
+const STOP_SPEED_EPS: float = 0.05  # Exact NFS17 PlayerCarController standstill check (libapp.so 0xa56be8)
+const STATIC_SNAP_SPEED: float = 0.08  # Clean static stop clamp when coasting to rest (m/s)
+const COAST_ROLL_DECEL_MPS2: float = 2.2  # Natural off-throttle rolling resistance + engine braking (m/s^2)
+const LOW_SPEED_SETTLE_MPS: float = 2.5  # Low-speed creep settle zone off-throttle (m/s)
+const LOW_SPEED_SETTLE_DECEL: float = 3.2  # Extra static friction ramp approaching 0 m/s off-throttle (m/s^2)
+const MANUAL_BRAKE_TO_REVERSE_HOLD_SEC: float = 0.38  # Hold dead still at 0 m/s before shifting forward -> R
+const MANUAL_REVERSE_TO_FORWARD_HOLD_SEC: float = 0.30  # Hold dead still at 0 m/s before shifting R -> forward
+const MANUAL_STANDSTILL_REVERSE_DELAY_SEC: float = 0.04  # Snappy R entry when pressing brake from full stop
 const DRIFT_NITRO_SLIP_MIN_DEG: float = 7.0
 const DRIFT_NITRO_SLIP_MAX_DEG: float = 72.0
 const DRIFT_NITRO_MIN_LONG_SI: float = 8.0
@@ -90,10 +100,11 @@ var _rear_friction_curve: Array[Vector2] = [
 ]
 var _gear_top_speeds_kph: Array[float] = [120.0, 160.0, 200.0, 240.0, 280.0, 320.0]
 var _accel_curve_t_kph: Array[Vector2] = [
-	Vector2(0.0, 0.0), Vector2(1.74, 138.6), Vector2(3.82, 197.7),
-	Vector2(6.90, 254.0), Vector2(13.01, 292.0), Vector2(19.90, 312.5), Vector2(30.0, 317.0)
+	Vector2(0.0, 0.0), Vector2(2.60, 100.0), Vector2(5.15, 160.0),
+	Vector2(8.15, 200.0), Vector2(13.80, 232.0), Vector2(21.50, 252.0), Vector2(32.0, 268.0)
 ]
-var _top_speed_kph: float = 320.0
+var _smooth_accel_v_a: Array[Vector2] = []  # Precomputed (speed_kph, accel_kph_s) smooth decay knots
+var _top_speed_kph: float = 268.0
 var _idle_rpm: float = 900.0
 
 # Global NFS17 tweaks loaded from res://resources/nfs17_handling.json
@@ -141,8 +152,14 @@ var _tw_reverse_top_kph: float = -100.0
 var _tw_reverse_time: float = 0.01
 var _tw_reverse_off_accel_scale: float = 2.5
 var _tw_nitro_capacity_sec: float = 4.0
-var _tw_nitro_accel_scale: float = 1.85
-var _tw_nitro_speed_scale: float = 1.18
+var _tw_nitro_accel_scale: float = 1.90
+var _tw_nitro_speed_scale: float = 1.15
+var _tw_nitro_ai_accel_scale: float = 1.95
+var _tw_nitro_ai_speed_scale: float = 1.17
+
+# AI-only rubberband / difficulty pacing multipliers (strictly 1.0 for player)
+var ai_accel_scale: float = 1.0
+var ai_top_speed_scale: float = 1.0
 
 # Dynamic state in local SI car frame
 var _heading_rad: float = 0.0
@@ -158,6 +175,11 @@ var _drift_dir: float = 0.0
 var _shift_timer: float = 0.0
 var _reverse_timer: float = 0.0
 var _is_reversing: bool = false
+var _brake_was_held: bool = false
+var _throttle_was_held: bool = false
+var _brake_stop_lock: bool = false
+var _forward_stop_lock: bool = false
+var _forward_hold_timer: float = 0.0
 var _air_time: float = 0.0
 
 # NFS17 DriftController (`0xf6060..0xf6e4e`) state
@@ -180,7 +202,8 @@ var _track_hint_idx: int = -1
 var _body_pose := Vector3.ZERO
 var _body_rate := Vector3.ZERO
 var _wheel_ray := PhysicsRayQueryParameters3D.new()
-var _engine_phase := 0.0
+var _smooth_accel_si: float = 0.0
+var _tw_chassis_pitch_damping: float = 0.70
 var _impact_cooldown := 0.0
 var impact_pulse := 0.0
 var launch_pulse := 0.0
@@ -226,9 +249,8 @@ var boost_power := 0.0
 var boost_kick := 0.0
 var _headlights: Array[SpotLight3D] = []
 var _night_fx_root: Node3D
-var _night_beam_mat: StandardMaterial3D
-var _night_front_flare_mat: StandardMaterial3D
-var _night_rear_flare_mat: StandardMaterial3D
+var _night_front_flare_mat: ShaderMaterial
+var _night_rear_flare_mat: ShaderMaterial
 var _is_night_mode: bool = false
 var _lights_factor: float = 0.0
 var _skid_marks: SkidMarkTrail
@@ -239,8 +261,10 @@ func _ready() -> void:
 	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
 	floor_max_angle = deg_to_rad(45.0)
 	floor_snap_length = 0.65
+	floor_stop_on_slope = true
 	wall_min_slide_angle = 0.0
-	safe_margin = 0.02
+	safe_margin = 0.002
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_ON
 	_wheel_ray.exclude = [get_rid()]
 	_setup_car()
 
@@ -253,8 +277,25 @@ func setup(new_car_id: String, player_controlled: bool) -> void:
 
 
 func set_track_builder(tb: HuandaoTrackBuilder) -> void:
+	if _track_builder != null:
+		_track_builder.light_cars.erase(self)
 	_track_builder = tb
 	_track_hint_idx = -1
+	if tb != null:
+		if is_player:
+			tb.light_cars.push_front(self)
+		else:
+			tb.light_cars.append(self)
+
+
+func road_light_origin() -> Vector4:
+	var p := global_position
+	return Vector4(p.x, p.y, p.z, _car_half_len)
+
+
+func road_light_axis() -> Vector4:
+	var fwd := get_forward_dir()
+	return Vector4(fwd.x, fwd.z, 1.0 if is_player else 0.56, float(_brake_active_state))
 
 
 func get_accent_color() -> Color:
@@ -283,6 +324,19 @@ func get_yaw_rate() -> float:
 
 func get_forward_accel_si() -> float:
 	return _forward_accel_si
+
+
+func get_track_builder() -> HuandaoTrackBuilder:
+	return _track_builder
+
+
+func get_track_hint_idx() -> int:
+	return _track_hint_idx
+
+
+## Smooth world-space camera anchor aligned with the sprung road contact point.
+func get_camera_anchor() -> Vector3:
+	return global_position + Vector3(0.0, _body_pose.y * 0.5, 0.0)
 
 
 func get_max_speed_kmh() -> float:
@@ -328,6 +382,19 @@ func set_controls(throttle: float, brake: float, steer: float, drift: bool, nitr
 	_ext_nitro = nitro
 
 
+func set_ai_pace_scales(accel_scale: float, speed_scale: float) -> void:
+	if is_player:
+		return
+	ai_accel_scale = clampf(accel_scale, 0.65, 1.30)
+	ai_top_speed_scale = clampf(speed_scale, 0.78, 1.16)
+
+
+func add_ai_nitro(amount: float) -> void:
+	if is_player or controls_locked:
+		return
+	nitro_amount = clampf(nitro_amount + amount, 0.0, 1.0)
+
+
 func reset_to_transform(xf: Transform3D) -> void:
 	global_transform = xf
 	_heading_rad = xf.basis.get_euler().y
@@ -353,6 +420,11 @@ func reset_to_transform(xf: Transform3D) -> void:
 	_shift_timer = 0.0
 	_reverse_timer = 0.0
 	_is_reversing = false
+	_brake_was_held = false
+	_throttle_was_held = false
+	_brake_stop_lock = false
+	_forward_stop_lock = false
+	_forward_hold_timer = 0.0
 	_air_time = 0.0
 	_track_hint_idx = -1
 	current_gear = 1
@@ -372,7 +444,7 @@ func reset_to_transform(xf: Transform3D) -> void:
 	velocity = Vector3.ZERO
 	_body_pose = Vector3.ZERO
 	_body_rate = Vector3.ZERO
-	_engine_phase = 0.0
+	_smooth_accel_si = 0.0
 	_impact_cooldown = 0.0
 	impact_pulse = 0.0
 	launch_pulse = 0.0
@@ -386,11 +458,14 @@ func reset_to_transform(xf: Transform3D) -> void:
 	if _visual_pivot != null:
 		_visual_pivot.transform = Transform3D.IDENTITY
 	for wr in _wheel_rigs:
+		wr["road_y"] = 0.0
+		wr["smooth_travel"] = 0.0
 		(wr["steer_pivot"] as Node3D).position = wr["hub"]
 		(wr["steer_pivot"] as Node3D).rotation = Vector3.ZERO
 		(wr["spin_pivot"] as Node3D).rotation = Vector3.ZERO
 	if _skid_marks != null:
 		_skid_marks.clear_marks()
+	reset_physics_interpolation()
 
 
 func get_forward_dir() -> Vector3:
@@ -410,7 +485,6 @@ func _setup_car() -> void:
 	_nitro_flames.clear()
 	_headlights.clear()
 	_night_fx_root = null
-	_night_beam_mat = null
 	_night_front_flare_mat = null
 	_night_rear_flare_mat = null
 	_is_night_mode = GameState.is_night_mode()
@@ -432,31 +506,32 @@ func _setup_car() -> void:
 	_car_half_width = maxf(bsize.x * 0.46, 0.82)
 	_car_half_len = maxf(bsize.z * 0.46, 1.95)
 
-	# Compound anti-ghost-edge hull for GodotPhysics3D:
-	# Upper BoxShape3D + four corner wheel SphereShape3D skids eliminate micro-step snagging.
+	# Compound anti-jitter hull for GodotPhysics3D:
+	# - Single central SphereShape3D rides the road cleanly right under CG (eliminates
+	#   unpitched front/rear overhang elevation bias on slopes and sphere-on-sphere vertical
+	#   pop when rubbing opponents side-by-side).
+	# - Raised upper BoxShape3D (y = 0.44..1.16m) clears all Xiamen grades up to 11.7 deg
+	#   while giving pure horizontal normals against guardrails and opponent cars.
 	var col_w := _car_half_width * 1.92
 	var col_l := _car_half_len * 1.88
-	var wheel_r := 0.34
-	var upper_h := 1.05 - wheel_r
+	var ground_r := 0.36
+	var box_bottom := 0.44
+	var upper_h := 0.72
 	var upper_col := CollisionShape3D.new()
 	upper_col.name = "BodyBoxCollider"
 	var upper_box := BoxShape3D.new()
 	upper_box.size = Vector3(col_w, upper_h, col_l)
 	upper_col.shape = upper_box
-	upper_col.position = Vector3(0.0, wheel_r + upper_h * 0.5, 0.0)
+	upper_col.position = Vector3(0.0, box_bottom + upper_h * 0.5, 0.0)
 	add_child(upper_col)
 
-	var sx_off := maxf(col_w * 0.5 - wheel_r, 0.05)
-	var sz_off := maxf(col_l * 0.5 - wheel_r, 0.10)
-	var corner_tags := [["FL", -1.0, -1.0], ["FR", 1.0, -1.0], ["RL", -1.0, 1.0], ["RR", 1.0, 1.0]]
-	for entry in corner_tags:
-		var wc := CollisionShape3D.new()
-		wc.name = "WheelSkid_%s" % str(entry[0])
-		var ws := SphereShape3D.new()
-		ws.radius = wheel_r
-		wc.shape = ws
-		wc.position = Vector3(float(entry[1]) * sx_off, wheel_r, float(entry[2]) * sz_off)
-		add_child(wc)
+	var road_skid := CollisionShape3D.new()
+	road_skid.name = "CenterRoadSkid"
+	var road_sphere := SphereShape3D.new()
+	road_sphere.radius = ground_r
+	road_skid.shape = road_sphere
+	road_skid.position = Vector3(0.0, ground_r, 0.0)
+	add_child(road_skid)
 
 	_add_lights_and_fx(bsize)
 	_skid_marks = SkidMarkTrail.new()
@@ -529,16 +604,19 @@ func _load_nfs17_spec(id: String) -> void:
 		_tw_drift_cancel_col = float(tw.get("drift_cancel_collision_force", 15.0))
 		_tw_regain_grip_rate = maxf(float(tw.get("car_regain_grip_rate", 0.90)), 0.25)
 		_tw_wheel_load_filter = clampf(float(tw.get("car_wheel_load_scale_filter_speed", 0.91)), 0.1, 0.999)
+		_tw_chassis_pitch_damping = clampf(float(tw.get("chassis_pitch_damping", 0.70)), 0.2, 0.95)
 		_tw_reverse_top_kph = float(tw.get("reverse_top_speed_kph", -100.0))
 		_tw_reverse_time = float(tw.get("reverse_time", 0.01))
 		_tw_reverse_off_accel_scale = float(tw.get("reverse_off_accel_scale", 2.5))
 		_tw_nitro_capacity_sec = float(tw.get("nitro_capacity_sec", 4.0))
-		var n_amin := float(tw.get("nitro_min_accel_scale", 1.75))
-		var n_amax := float(tw.get("nitro_max_accel_scale", 1.95))
-		var n_smin := float(tw.get("nitro_min_speed_scale", 1.10))
-		var n_smax := float(tw.get("nitro_max_speed_scale", 1.25))
+		var n_amin := float(tw.get("nitro_min_accel_scale", 2.50))
+		var n_amax := float(tw.get("nitro_max_accel_scale", 2.70))
+		var n_smin := float(tw.get("nitro_min_speed_scale", 1.15))
+		var n_smax := float(tw.get("nitro_max_speed_scale", 1.17))
 		_tw_nitro_accel_scale = 0.5 * (n_amin + n_amax)
 		_tw_nitro_speed_scale = 0.5 * (n_smin + n_smax)
+		_tw_nitro_ai_accel_scale = float(tw.get("nitro_ai_accel_scale", 2.65))
+		_tw_nitro_ai_speed_scale = float(tw.get("nitro_ai_speed_scale", 1.17))
 
 	var spec := GameState.get_nfs17_car_spec(id)
 	if not spec.is_empty():
@@ -573,6 +651,8 @@ func _load_nfs17_spec(id: String) -> void:
 		if not _accel_curve_t_kph.is_empty():
 			_top_speed_kph = maxf(_top_speed_kph, _accel_curve_t_kph[_accel_curve_t_kph.size() - 1].y)
 
+	_rebuild_smooth_accel_curve()
+
 	# Optional redline hint from legacy handling spec so tachometer matches each engine's sound character.
 	var legacy := GameState.get_handling_spec(id)
 	if not legacy.is_empty():
@@ -591,12 +671,9 @@ func _add_lights_and_fx(bsize: Vector3) -> void:
 		for sx in [-1.0, 1.0]:
 			var spot := SpotLight3D.new()
 			spot.position = Vector3(sx * half_w, 0.68, front_z)
-			spot.rotation_degrees = Vector3(-9.0, 0.0, 0.0)
+			spot.rotation_degrees = Vector3(-5.0, -sx * 3.0, 0.0)
 			spot.light_color = Color(0.92, 0.96, 1.0, 1.0)
-			spot.light_energy = 3.8 if _is_night_mode else 1.8
-			spot.spot_range = 70.0 if _is_night_mode else 28.0
-			spot.spot_angle = 40.0 if _is_night_mode else 28.0
-			spot.spot_attenuation = 0.78 if _is_night_mode else 0.85
+			_set_headlight(spot, _lights_factor)
 			_visual_pivot.add_child(spot)
 			_headlights.append(spot)
 
@@ -622,92 +699,57 @@ func _add_lights_and_fx(bsize: Vector3) -> void:
 		_nitro_flames.append(flame)
 
 
+func _set_headlight(spot: SpotLight3D, lf: float) -> void:
+	# The two existing spots still light opponents, walls and signs.
+	spot.light_energy = lerpf(1.8, 2.65, lf)
+	spot.spot_range = lerpf(28.0, 55.0, lf)
+	spot.spot_angle = lerpf(28.0, 34.0, lf)
+	spot.spot_attenuation = lerpf(0.85, 0.72, lf)
+
+
+# Lens centres in VisualPivot space (right side, mirrored for the left).
+const LENS_CENTRES := {
+	"FERRARI_488_CHALLENGE_EVO": [Vector3(0.76, 0.68, -2.19), Vector3(0.82, 0.83, 2.055)],
+	"AMG_GT_BLACK_SERIES": [Vector3(0.72, 0.63, -2.12), Vector3(0.61, 0.74, 2.20)],
+	"911GT2": [Vector3(0.62, 0.66, -2.01), Vector3(0.62, 0.73, 2.16)],
+	"911TURBO": [Vector3(0.62, 0.66, -2.01), Vector3(0.62, 0.73, 2.16)],
+	"997S": [Vector3(0.62, 0.65, -1.94), Vector3(0.62, 0.71, 2.15)],
+	"BMWM3GTRE46": [Vector3(0.60, 0.56, -2.13), Vector3(0.61, 0.75, 2.20)],
+	"BMWM3GTR": [Vector3(0.60, 0.61, -2.14), Vector3(0.61, 0.81, 2.20)],
+}
+
+
 func _build_night_light_fx(
 	bsize: Vector3, half_w: float, front_z: float, rear_z: float
 ) -> void:
-	# Asphalt 8-style additive ground headlight cone + front/rear lens flares (Desktop/Mobile/WebGL2)
 	_night_fx_root = Node3D.new()
 	_night_fx_root.name = "NightLightFX"
 	_night_fx_root.visible = _is_night_mode
-
-	var beam_tex: Texture2D = null
-	var beam_path := "res://assets/textures/env/fx_headlight_beam.png"
-	if ResourceLoader.exists(beam_path):
-		beam_tex = load(beam_path) as Texture2D
-	if beam_tex != null:
-		var bmat := StandardMaterial3D.new()
-		bmat.albedo_texture = beam_tex
-		bmat.albedo_color = (
-			Color(0.38, 0.46, 0.60, 1.0) if is_player else Color(0.30, 0.36, 0.48, 1.0)
-		)
-		bmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		bmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		bmat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-		bmat.cull_mode = BaseMaterial3D.CULL_DISABLED
-		_night_beam_mat = bmat
-
-		var beam_len := 28.0 if is_player else 18.0
-		var beam_w := 11.5 if is_player else 7.8
-		var qm := QuadMesh.new()
-		qm.size = Vector2(beam_w, beam_len)
-		qm.material = bmat
-		var bmi := MeshInstance3D.new()
-		bmi.name = "HeadlightGroundBeam"
-		bmi.mesh = qm
-		bmi.rotation.x = -PI * 0.5
-		bmi.position = Vector3(0.0, 0.085, front_z - beam_len * 0.5 + 0.35)
-		bmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_night_fx_root.add_child(bmi)
-
-	var flare_tex: Texture2D = null
-	var flare_path := "res://assets/textures/env/fx_night_flare.png"
-	if ResourceLoader.exists(flare_path):
-		flare_tex = load(flare_path) as Texture2D
-	if flare_tex != null:
-		var fmat := StandardMaterial3D.new()
-		fmat.albedo_texture = flare_tex
-		fmat.albedo_color = Color(1.45, 1.62, 1.95, 1.0)
-		fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		fmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		fmat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-		fmat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-		fmat.cull_mode = BaseMaterial3D.CULL_DISABLED
-		_night_front_flare_mat = fmat
-
-		var fqm := QuadMesh.new()
-		fqm.size = Vector2(1.55, 0.68)
-		fqm.material = fmat
-
-		var rmat := StandardMaterial3D.new()
-		rmat.albedo_texture = flare_tex
-		rmat.albedo_color = Color(1.35, 0.16, 0.09, 1.0)
-		rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		rmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		rmat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-		rmat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-		rmat.cull_mode = BaseMaterial3D.CULL_DISABLED
-		_night_rear_flare_mat = rmat
-
-		var rqm := QuadMesh.new()
-		rqm.size = Vector2(1.15, 0.48)
-		rqm.material = rmat
-
-		var hl_y := clampf(bsize.y * 0.46, 0.54, 0.72)
-		var tl_y := clampf(bsize.y * 0.52, 0.60, 0.80)
-		for sx in [-1.0, 1.0]:
-			var hf := MeshInstance3D.new()
-			hf.mesh = fqm
-			hf.position = Vector3(sx * half_w * 1.18, hl_y, front_z - 0.06)
-			hf.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			_night_fx_root.add_child(hf)
-
-			var rf := MeshInstance3D.new()
-			rf.mesh = rqm
-			rf.position = Vector3(sx * half_w * 1.16, tl_y, rear_z + 0.08)
-			rf.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			_night_fx_root.add_child(rf)
-
 	_visual_pivot.add_child(_night_fx_root)
+	var centres: Array = LENS_CENTRES.get(car_id, [
+		Vector3(half_w * 1.18, bsize.y * 0.46, front_z - 0.06),
+		Vector3(half_w * 1.16, bsize.y * 0.55, rear_z + 0.08)
+	])
+	_night_front_flare_mat = _add_lens_pair(centres[0], Vector2(1.88, 0.94), Vector3(1.4, 1.6, 1.9))
+	_night_rear_flare_mat = _add_lens_pair(centres[1], Vector2(1.54, 0.73), Vector3(1.0, 0.035, 0.012))
+
+
+func _add_lens_pair(centre: Vector3, size: Vector2, tint: Vector3) -> ShaderMaterial:
+	var mat := ShaderMaterial.new()
+	mat.shader = preload("res://shaders/car_lens.gdshader")
+	mat.set_shader_parameter("tint", tint)
+	mat.set_shader_parameter("intensity", _lights_factor)
+	var quad := QuadMesh.new()
+	quad.size = size
+	quad.material = mat
+	for side: float in [-1.0, 1.0]:
+		var lens := MeshInstance3D.new()
+		lens.mesh = quad
+		lens.position = Vector3(centre.x * side, centre.y, centre.z)
+		lens.rotation.y = PI if centre.z < 0.0 else 0.0
+		lens.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_night_fx_root.add_child(lens)
+	return mat
 
 
 func set_night_mode(is_night: bool) -> void:
@@ -728,41 +770,58 @@ func apply_time_of_day(state: Dictionary) -> void:
 
 	if _night_fx_root != null and is_instance_valid(_night_fx_root):
 		_night_fx_root.visible = show_fx
-	if _night_beam_mat != null:
-		var base_b := Color(0.38, 0.46, 0.60, 1.0) if is_player else Color(0.30, 0.36, 0.48, 1.0)
-		_night_beam_mat.albedo_color = Color(base_b.r * lf, base_b.g * lf, base_b.b * lf, 1.0)
 	if _night_front_flare_mat != null:
-		_night_front_flare_mat.albedo_color = Color(1.45 * lf, 1.62 * lf, 1.95 * lf, 1.0)
-	if _night_rear_flare_mat != null:
-		_night_rear_flare_mat.albedo_color = Color(1.35 * lf, 0.16 * lf, 0.09 * lf, 1.0)
-
+		_night_front_flare_mat.set_shader_parameter("intensity", lf)
 	for spot in _headlights:
-		if spot != null and is_instance_valid(spot):
-			spot.light_energy = lerpf(1.8, 3.8, lf)
-			spot.spot_range = lerpf(28.0, 70.0, lf)
-			spot.spot_angle = lerpf(28.0, 40.0, lf)
-			spot.spot_attenuation = lerpf(0.85, 0.78, lf)
+		if is_instance_valid(spot):
+			_set_headlight(spot, lf)
 	_brake_state_initialized = false
 	_apply_brake_lights(_brake_active_state)
 
 
-## Evaluates NFS17 EngineInfo AccelerationCurveDataArray (`0xe67f0`): dSpeed/dTime in km/h/s.
-func _sample_nfs17_accel_kph_s(v_kph_scaled: float) -> float:
+## Precomputes smooth continuous (speed_kph -> accel_kph_s) knots from _accel_curve_t_kph
+## so acceleration decays smoothly on every km/h all the way to 0.0 at top speed (asymptotic drag feel).
+func _rebuild_smooth_accel_curve() -> void:
+	_smooth_accel_v_a.clear()
 	var n := _accel_curve_t_kph.size()
 	if n < 2:
-		return 35.0
-	var top_curve_kph := _accel_curve_t_kph[n - 1].y
-	if v_kph_scaled >= top_curve_kph:
-		return 0.0
-	if v_kph_scaled <= _accel_curve_t_kph[0].y:
-		var dt0 := maxf(_accel_curve_t_kph[1].x - _accel_curve_t_kph[0].x, 0.01)
-		return (_accel_curve_t_kph[1].y - _accel_curve_t_kph[0].y) / dt0
+		return
+	var seg_slopes: Array[float] = []
 	for i in range(n - 1):
 		var p0 := _accel_curve_t_kph[i]
 		var p1 := _accel_curve_t_kph[i + 1]
-		if v_kph_scaled <= p1.y:
-			var dt_seg := maxf(p1.x - p0.x, 0.01)
-			return (p1.y - p0.y) / dt_seg
+		var dt_seg := maxf(p1.x - p0.x, 0.01)
+		seg_slopes.append(maxf((p1.y - p0.y) / dt_seg, 0.01))
+	for i in range(n):
+		var a_node := 0.0
+		if i == 0:
+			a_node = seg_slopes[0] * 1.16
+		elif i == n - 1:
+			a_node = 0.0
+		else:
+			var s0 := seg_slopes[i - 1]
+			var s1 := seg_slopes[i]
+			a_node = (2.0 * s0 * s1) / maxf(s0 + s1, 0.001)
+		_smooth_accel_v_a.append(Vector2(_accel_curve_t_kph[i].y, a_node))
+
+
+## Evaluates continuous speed-decaying engine acceleration in km/h/s (faster = progressively harder to accelerate).
+func _sample_nfs17_accel_kph_s(v_kph_scaled: float) -> float:
+	if _smooth_accel_v_a.size() < 2:
+		_rebuild_smooth_accel_curve()
+	var n := _smooth_accel_v_a.size()
+	if n < 2:
+		return 30.0
+	if v_kph_scaled <= _smooth_accel_v_a[0].x:
+		return _smooth_accel_v_a[0].y
+	if v_kph_scaled >= _smooth_accel_v_a[n - 1].x:
+		return 0.0
+	for i in range(n - 1):
+		var p0 := _smooth_accel_v_a[i]
+		var p1 := _smooth_accel_v_a[i + 1]
+		if v_kph_scaled <= p1.x:
+			var span := maxf(p1.x - p0.x, 0.01)
+			return lerpf(p0.y, p1.y, (v_kph_scaled - p0.x) / span)
 	return 0.0
 
 
@@ -885,9 +944,9 @@ func _physics_process(delta: float) -> void:
 	var pre_speed_si := sqrt(_v_long * _v_long + _v_lat * _v_lat)
 	var pre_kmh := pre_speed_si * 3.6
 	if use_external_input:
-		# AI external controller: direct smooth follow with high-speed stability cap
-		var ai_cap := lerpf(0.95, 0.48, clampf((pre_kmh - 70.0) / 140.0, 0.0, 1.0))
-		_steer_input = move_toward(_steer_input, clampf(raw_steer, -ai_cap, ai_cap), 8.5 * delta)
+		# AI external controller: crisp follow with high-speed stability cap
+		var ai_cap := lerpf(1.0, 0.70, clampf((pre_kmh - 90.0) / 170.0, 0.0, 1.0))
+		_steer_input = move_toward(_steer_input, clampf(raw_steer, -ai_cap, ai_cap), 11.5 * delta)
 	elif analog_steer_direct:
 		# 1:1 NFS17 AccelerometerControlScheme (`0xf5726`): direct write, zero lag, zero double-mapping!
 		_steer_input = clampf(raw_steer, -1.0, 1.0)
@@ -937,26 +996,128 @@ func _physics_process(delta: float) -> void:
 		var entry_blend := drift_intent * (1.0 - counter_t)
 		_steer_input = dig_sign * lerpf(gentle_steer, entry_steer, entry_blend)
 
-	# 2. NFS17 PlayerCarController Reverse + Pedal Swap (`0xf4e30..0xf5195`)
-	if absf(_v_long) < 0.55 and raw_brake > 0.05 and raw_throttle < 0.05:
-		_reverse_timer += delta
-	elif _v_long < -0.15 and raw_brake > 0.05:
-		_reverse_timer = _tw_reverse_time
-	else:
-		_reverse_timer = 0.0
+	# 2. Longitudinal Pedal / Brake-to-Stop / Reverse State Machine
+	# - auto_accelerate == true: matches NFS17 Mobile PlayerCarController (`0xf4e30..0xf5195`,
+	#   0.05 m/s standstill threshold + `0xf589f` OnBrakeInputEvent reverse re-entry).
+	# - auto_accelerate == false (Manual W/S): opposing pedal acts as zero-overshoot BrakeHelper
+	#   (`0x110e70`) first and holds cleanly at 0.0 m/s for a brief grace window before switching
+	#   direction, eliminating creeping and forward/backward ping-ponging when stopping.
+	var throttle_pressed := raw_throttle > 0.05
+	var brake_pressed := raw_brake > 0.05
+	var eff_throttle := 0.0
+	var eff_brake := 0.0
+	var holding_stop := false
 
-	var eff_throttle := raw_throttle
-	var eff_brake := raw_brake
-	if _is_reversing:
-		if raw_brake < 0.05 or raw_throttle > 0.05:
-			_is_reversing = false
-		else:
+	if auto_accelerate:
+		_brake_stop_lock = false
+		_forward_stop_lock = false
+		_forward_hold_timer = 0.0
+		if absf(_v_long) < STOP_SPEED_EPS and brake_pressed:
+			_reverse_timer += delta
+		elif _v_long < -STOP_SPEED_EPS and brake_pressed and not _brake_was_held:
+			# NFS17 OnBrakeInputEvent (`0xf589f`): brake pressed while already reversing re-engages R
+			_reverse_timer = _tw_reverse_time
+			_is_reversing = true
+		elif not _is_reversing:
+			_reverse_timer = 0.0
+
+		if _is_reversing:
+			if not brake_pressed:
+				_is_reversing = false
+				_reverse_timer = 0.0
+				eff_throttle = raw_throttle
+				eff_brake = 0.0
+			else:
+				eff_throttle = raw_brake
+				eff_brake = 0.0
+		elif _reverse_timer >= _tw_reverse_time and brake_pressed:
+			_is_reversing = true
 			eff_throttle = raw_brake
 			eff_brake = 0.0
-	elif _reverse_timer >= _tw_reverse_time:
-		_is_reversing = true
-		eff_throttle = raw_brake
-		eff_brake = 0.0
+		else:
+			eff_throttle = raw_throttle
+			eff_brake = raw_brake
+	else:
+		if not brake_pressed:
+			_brake_stop_lock = false
+			_reverse_timer = 0.0
+		if not throttle_pressed:
+			_forward_stop_lock = false
+			_forward_hold_timer = 0.0
+
+		if brake_pressed and throttle_pressed:
+			# Both pedals pressed: brake cleanly to 0 and hold still
+			_is_reversing = false
+			_brake_stop_lock = true
+			_forward_stop_lock = true
+			_reverse_timer = 0.0
+			_forward_hold_timer = 0.0
+			eff_throttle = 0.0
+			eff_brake = maxf(raw_brake, 1.0)
+			holding_stop = absf(_v_long) <= STOP_SPEED_EPS
+		elif brake_pressed:
+			if not _brake_was_held and _v_long > STOP_SPEED_EPS:
+				_brake_stop_lock = true
+				_reverse_timer = 0.0
+			if _v_long > STOP_SPEED_EPS:
+				# Moving forward -> brake smoothly to exact 0.0 without premature reverse entry
+				_is_reversing = false
+				_brake_stop_lock = true
+				_reverse_timer = 0.0
+				eff_throttle = 0.0
+				eff_brake = raw_brake
+			elif _is_reversing or (_v_long < -STOP_SPEED_EPS and not _brake_stop_lock):
+				# Already reversing or pressing S while rolling backwards -> reverse drive
+				_is_reversing = true
+				_brake_stop_lock = false
+				eff_throttle = raw_brake
+				eff_brake = 0.0
+			else:
+				# Standstill (|v_long| <= 0.05): hold firmly at 0.0 during grace window, then shift into R
+				_reverse_timer += delta
+				var rev_delay := MANUAL_BRAKE_TO_REVERSE_HOLD_SEC if _brake_stop_lock else MANUAL_STANDSTILL_REVERSE_DELAY_SEC
+				if _reverse_timer >= rev_delay:
+					_is_reversing = true
+					_brake_stop_lock = false
+					eff_throttle = raw_brake
+					eff_brake = 0.0
+				else:
+					_is_reversing = false
+					eff_throttle = 0.0
+					eff_brake = raw_brake
+					holding_stop = true
+		elif throttle_pressed:
+			_is_reversing = false
+			if not _throttle_was_held and _v_long < -STOP_SPEED_EPS:
+				_forward_stop_lock = true
+				_forward_hold_timer = 0.0
+			if _v_long < -STOP_SPEED_EPS:
+				# Moving backward -> W acts as clean zero-overshoot brake-to-stop
+				_forward_stop_lock = true
+				_forward_hold_timer = 0.0
+				eff_throttle = 0.0
+				eff_brake = raw_throttle
+			elif _forward_stop_lock:
+				# Just braked from reverse to 0.0 -> hold dead still briefly so tap-to-stop works cleanly
+				_forward_hold_timer += delta
+				if _forward_hold_timer >= MANUAL_REVERSE_TO_FORWARD_HOLD_SEC:
+					_forward_stop_lock = false
+					eff_throttle = raw_throttle
+					eff_brake = 0.0
+				else:
+					eff_throttle = 0.0
+					eff_brake = raw_throttle
+					holding_stop = true
+			else:
+				eff_throttle = raw_throttle
+				eff_brake = 0.0
+		else:
+			_is_reversing = false
+			eff_throttle = 0.0
+			eff_brake = 0.0
+
+	_brake_was_held = brake_pressed
+	_throttle_was_held = throttle_pressed
 
 	# NFS17 StopNitroWithBrake + Nitro activation & strict drift-only recharge
 	var was_boosting := is_boosting
@@ -998,7 +1159,10 @@ func _physics_process(delta: float) -> void:
 	# The clutch stays open on the grid. Revving drives the audio and body only.
 	if on_start_grid and controls_locked:
 		current_throttle = 1.0 if auto_accelerate else Input.get_action_strength("drive_accel")
-	is_braking = (eff_brake > 0.08 and _v_long > 1.0) or (raw_throttle > 0.08 and _v_long < -0.5)
+	is_braking = (
+		(eff_brake > 0.08 and (absf(_v_long) > 0.15 or holding_stop))
+		or (raw_throttle > 0.08 and _v_long < -0.15)
+	)
 	_update_gearbox_and_rpm(delta)
 
 	# 6. NFS17 Downforce (`0x111f40`) + Logarithmic Wheel Load Filter (`0x12fd14`)
@@ -1017,8 +1181,12 @@ func _physics_process(delta: float) -> void:
 
 	# 7. Exact NFS17 Engine Drive Force (`0x112a00` + `0xe65d0`)
 	var f_drive := 0.0
-	var eff_speed_scale := _tw_nitro_speed_scale if is_boosting else 1.0
-	var eff_accel_scale := _tw_nitro_accel_scale if is_boosting else 1.0
+	var base_speed_scale := (clampf(ai_top_speed_scale, 0.78, 1.16) if not is_player else 1.0)
+	var base_accel_scale := (clampf(ai_accel_scale, 0.65, 1.30) if not is_player else 1.0)
+	var nitro_spd_mult := (_tw_nitro_ai_speed_scale if not is_player else _tw_nitro_speed_scale)
+	var nitro_acc_mult := (_tw_nitro_ai_accel_scale if not is_player else _tw_nitro_accel_scale)
+	var eff_speed_scale := base_speed_scale * (nitro_spd_mult if is_boosting else 1.0)
+	var eff_accel_scale := base_accel_scale * (nitro_acc_mult if is_boosting else 1.0)
 	var eff_top_kph := _top_speed_kph * eff_speed_scale
 	if eff_throttle > 0.005:
 		if _is_reversing:
@@ -1027,10 +1195,20 @@ func _physics_process(delta: float) -> void:
 				var rev_accel_mps2 := clampf(absf(_tw_reverse_top_kph) / 3.6 * 0.45, 8.0, 14.0)
 				f_drive = -minf(norm_scaled_load, 1.0) * _mass_kg * rev_accel_mps2 * eff_throttle
 		else:
-			var rev_off_mult := _tw_reverse_off_accel_scale if _v_long < -0.15 else 1.0
+			var rev_off_mult := _tw_reverse_off_accel_scale if (auto_accelerate and _v_long < -0.15) else 1.0
 			var v_kph_q := maxf(_v_long * 3.6, 0.0) / maxf(eff_speed_scale, 0.1)
 			var acc_kph_s := _sample_nfs17_accel_kph_s(v_kph_q) * eff_accel_scale * rev_off_mult
 			f_drive = minf(norm_scaled_load, 1.0) * _mass_kg * (acc_kph_s / 3.6) * eff_throttle
+
+	# Gentle mountain grade gravity component (uphill works harder, downhill gains momentum)
+	var slope_accel_si := 0.0
+	if grounded and absf(_v_long) > 3.0:
+		var floor_n := get_floor_normal()
+		slope_accel_si = clampf(
+			get_forward_dir().dot(floor_n) * SLOPE_GRAVITY_MPS2,
+			-SLOPE_ACCEL_CLAMP,
+			SLOPE_ACCEL_CLAMP
+		)
 
 	# 8. Sub-stepped NFS17 WheelPhysics (`0x12fe60`) + SteeringCorrectionTorque (`0x112c60`) + Braking (`0x112b50`)
 	var steer_rad := _steer_input * deg_to_rad(_max_steer_angle_deg)
@@ -1045,11 +1223,13 @@ func _physics_process(delta: float) -> void:
 			f_drive,
 			eff_throttle,
 			eff_brake,
+			holding_stop,
 			steer_rad,
 			load_f,
 			load_r,
 			norm_scaled_load,
-			eff_top_kph
+			eff_top_kph,
+			slope_accel_si
 		)
 
 	# 9. NFS17 DriftAssist (`0x112fd0`): gentle track-tangent velocity alignment while drifting!
@@ -1070,26 +1250,25 @@ func _physics_process(delta: float) -> void:
 	else:
 		_drift_dir = move_toward(_drift_dir, 0.0, delta * 5.0)
 
-	# 10. Move character body in Godot world space
+	# 10. Move character body in Godot world space with continuous slope tracking
 	var fwd := get_forward_dir()
 	var right := get_right_dir()
 	var pre_vel_si := fwd * _v_long + right * _v_lat
 	velocity.x = pre_vel_si.x / WORLD_SPEED_DIVISOR
 	velocity.z = pre_vel_si.z / WORLD_SPEED_DIVISOR
 	if grounded:
-		velocity.y = 0.0
+		var fn := get_floor_normal()
+		var slope_vy := -(velocity.x * fn.x + velocity.z * fn.z) / maxf(fn.y, 0.40)
+		velocity.y = slope_vy - 0.15
 	else:
 		velocity.y = maxf(velocity.y - GRAVITY * delta, -40.0)
 
-	var before_y := global_position.y
 	var fall_speed := -velocity.y
 	move_and_slide()
-	if grounded and is_on_floor():
-		# Keep the sprung mass continuous over steps, removing steady grade motion.
-		var grade_rise := -get_floor_normal().dot(Vector3(velocity.x, 0.0, velocity.z)) * delta
-		_body_pose.y += clampf(grade_rise - (global_position.y - before_y), -0.10, 0.10)
-	elif is_on_floor() and _air_time > 0.10:
-		_body_rate.y -= minf(fall_speed * 0.28, 2.4)
+	if grounded and not is_on_floor():
+		apply_floor_snap()
+	if not grounded and is_on_floor() and _air_time > 0.10:
+		_body_rate.y -= minf(fall_speed * 0.20, 1.6)
 
 	# 11. Forgiving NFS17 wall scrape solver (`WallCollisionAngularFactor = 0.0`, zero spinout on brush!)
 	_resolve_contacts(delta, fwd, pre_vel_si)
@@ -1162,12 +1341,20 @@ func _step_nfs17_substep(
 	f_drive: float,
 	eff_throttle: float,
 	eff_brake: float,
+	holding_stop: bool,
 	steer_rad: float,
 	load_f: float,
 	load_r: float,
 	norm_scaled_load: float,
 	eff_top_kph: float,
+	slope_accel_si: float = 0.0,
 ) -> void:
+	if grounded and holding_stop:
+		_v_long = 0.0
+		_v_lat = 0.0
+		_yaw_rate = 0.0
+		return
+
 	var spd := sqrt(_v_long * _v_long + _v_lat * _v_lat)
 	# NFS17 slip angle sign: + when nose is RIGHT of vel (v_lat < 0), - when nose is LEFT (v_lat > 0).
 	var nfs17_slip_deg := (-rad_to_deg(atan2(_v_lat, _v_long))) if (_v_long > 2.0 and spd > 0.5) else 0.0
@@ -1179,7 +1366,7 @@ func _step_nfs17_substep(
 		f_drag += _drag_coeff * _v_long * absf(_v_long)
 	if _surf_extra_drag > 0.001:
 		f_drag += _surf_extra_drag * _v_long * absf(_v_long)
-	if _surf_roll_decel > 0.001 and absf(_v_long) > 0.2:
+	if eff_throttle > 0.005 and _surf_roll_decel > 0.001 and absf(_v_long) > 0.2:
 		f_drag += _mass_kg * _surf_roll_decel * signf(_v_long)
 
 	# 2. WheelPhysics (`0x1301d0` Grip + `0x130600` Drift + `0x12fe60` Blend)
@@ -1295,7 +1482,7 @@ func _step_nfs17_substep(
 		tau_steer = steer_sign * tq_scale * norm_scaled_load * _max_steer_corr_torque
 
 	# 3. Integrate linear & angular velocities in local car frame
-	var a_long := (f_drive - f_drag + f_f_long + f_r_long) / _mass_kg
+	var a_long := (f_drive - f_drag + f_f_long + f_r_long) / _mass_kg + slope_accel_si
 	var a_lat := (f_f_lat + f_r_lat) / _mass_kg
 	var dv_long := a_long - _v_lat * _yaw_rate
 	var dv_lat := a_lat + _v_long * _yaw_rate
@@ -1305,13 +1492,29 @@ func _step_nfs17_substep(
 	_yaw_rate += ((tau_tires + tau_steer) / _yaw_inertia) * dt
 	_heading_rad += _yaw_rate * dt
 
-	# 4. Exact NFS17 Braking (`0x112b50` + `0x110e70`): clamped stopping impulse opposing forward speed
-	if grounded and eff_brake > 0.005 and absf(_v_long) > 0.01:
+	# 4. Exact NFS17 Braking (`0x112b50` + `0x110e70`): clamped stopping impulse opposing longitudinal speed
+	if grounded and eff_brake > 0.005:
 		var brake_decel := (_brake_decel_kph_s / 3.6) * minf(norm_scaled_load, 1.0) * eff_brake
-		_v_long = move_toward(_v_long, 0.0, brake_decel * dt)
+		if absf(_v_long) > 0.0:
+			_v_long = move_toward(_v_long, 0.0, brake_decel * dt)
+		if absf(_v_long) <= STOP_SPEED_EPS and sqrt(_v_long * _v_long + _v_lat * _v_lat) < 0.8:
+			_v_long = 0.0
+			_v_lat = move_toward(_v_lat, 0.0, brake_decel * dt)
+			_yaw_rate = move_toward(_yaw_rate, 0.0, 18.0 * dt)
+	elif grounded and eff_throttle <= 0.005:
+		# Natural off-throttle rolling resistance + engine braking + gentle low-speed settle
+		# (overshoot-free move_toward prevents creeping forever at low speed on road surfaces)
+		var coast_decel := COAST_ROLL_DECEL_MPS2 + _surf_roll_decel
+		var spd_long := absf(_v_long)
+		if spd_long < LOW_SPEED_SETTLE_MPS:
+			coast_decel += lerpf(LOW_SPEED_SETTLE_DECEL, 0.0, spd_long / LOW_SPEED_SETTLE_MPS)
+		_v_long = move_toward(_v_long, 0.0, coast_decel * dt)
+		if spd_long < 1.0:
+			_v_lat = move_toward(_v_lat, 0.0, coast_decel * 1.5 * dt)
+			_yaw_rate = move_toward(_yaw_rate, 0.0, 10.0 * dt)
 
 	# Clean static stop when no pedals are pressed
-	if eff_throttle < 0.01 and eff_brake < 0.01 and sqrt(_v_long * _v_long + _v_lat * _v_lat) < 0.30:
+	if grounded and eff_throttle < 0.01 and eff_brake < 0.01 and sqrt(_v_long * _v_long + _v_lat * _v_lat) < STATIC_SNAP_SPEED:
 		_v_long = 0.0
 		_v_lat = 0.0
 		_yaw_rate = 0.0
@@ -1496,30 +1699,33 @@ func _sample_suspension() -> Vector3:
 	var track := maxf(fr.hub.x - fl.hub.x, 1.0)
 	pitch = atan((fl.road_y + fr.road_y - rl.road_y - rr.road_y) / (2.0 * wheelbase))
 	roll = atan((fr.road_y + rr.road_y - fl.road_y - rl.road_y) / (2.0 * track))
-	return Vector3(clampf(pitch, -0.31, 0.31), clampf(height_sum * 0.25, -0.18, 0.18), clampf(roll, -0.21, 0.21))
+	return Vector3(clampf(pitch, -0.31, 0.31), clampf(height_sum * 0.25, -0.06, 0.06), clampf(roll, -0.21, 0.21))
 
 
 func _update_visuals(delta: float, steer: float, braking: bool, slip_deg: float) -> void:
 	if _visual_pivot == null:
 		return
 	var goal := _sample_suspension()
-	# Forward is -Z. Positive pitch lifts the nose under power.
-	goal.x += clampf(_forward_accel_si * 0.0034, -0.046, 0.038)
-	goal.y -= 0.012 * launch_pulse
+	# NFS17 ChassisPitchDamping (0.70) & ChassisRollDamping (0.85-0.95): taut, planted supercar
+	# body motion with critically damped suspension and zero artificial engine vibration jitter.
+	_smooth_accel_si = lerpf(_smooth_accel_si, _forward_accel_si, 1.0 - exp(-10.0 * delta))
+	var pitch_scale := lerpf(1.0, 0.55, _tw_chassis_pitch_damping)
+	goal.x += clampf(_smooth_accel_si * 0.0028 * pitch_scale, -0.032, 0.026)
+	goal.y -= 0.008 * launch_pulse
 	var speed_norm := clampf(current_speed_mps / 30.0, 0.0, 1.0)
-	var roll_scale := lerpf(1.0, 0.45, _chassis_roll_damping)
-	goal.z += (-steer * 0.066 * speed_norm - clampf(_v_lat / 18.0, -0.45, 0.45) * 0.040) * roll_scale
-	# Damped spring, substepped to stay stable at low physics tick rates.
+	var roll_scale := lerpf(1.0, 0.35, _chassis_roll_damping)
+	goal.z += (-steer * 0.055 * speed_norm - clampf(_v_lat / 18.0, -0.45, 0.45) * 0.036) * roll_scale
+	# Critically/over-damped suspension spring (zeta ~ 1.08): smooth response, zero ringing.
 	var steps := maxi(1, ceili(delta * 120.0))
 	var dt := delta / steps
 	for i in range(steps):
-		_body_rate += ((goal - _body_pose) * 324.0 - _body_rate * 22.0) * dt
+		var stiff := Vector3(121.0, 144.0, 121.0)
+		var damp := Vector3(24.0, 26.0, 24.0)
+		_body_rate += ((goal - _body_pose) * stiff - _body_rate * damp) * dt
 		_body_pose += _body_rate * dt
-	_body_pose.y = clampf(_body_pose.y, -0.20, 0.20)
-	_engine_phase = fmod(_engine_phase + TAU * (8.0 + 8.0 * rpm_ratio) * delta, TAU)
-	var vibration := (0.0007 + 0.003 * current_throttle + 0.003 * launch_pulse) * (1.0 - speed_norm * 0.55)
-	_visual_pivot.position.y = _body_pose.y + vibration * sin(_engine_phase)
-	_visual_pivot.rotation = Vector3(_body_pose.x, 0.0, _body_pose.z + vibration * 0.55 * cos(_engine_phase))
+	_body_pose.y = clampf(_body_pose.y, -0.08, 0.08)
+	_visual_pivot.position.y = _body_pose.y
+	_visual_pivot.rotation = Vector3(_body_pose.x, 0.0, _body_pose.z)
 
 	if is_inside_tree():
 		_apply_brake_lights(braking)
@@ -1533,10 +1739,13 @@ func _update_visuals(delta: float, steer: float, braking: bool, slip_deg: float)
 			drift_factor
 		)
 		var vis_steer_rad := deg_to_rad(vis_steer_deg)
+		var wheel_blend := 1.0 - exp(-26.0 * delta)
 		for wr in _wheel_rigs:
 			var hub: Vector3 = wr["hub"]
-			var travel := clampf(wr.road_y - (_visual_pivot.transform * hub).y + hub.y, -0.105, 0.085)
-			(wr["steer_pivot"] as Node3D).position = hub + Vector3.UP * travel
+			var raw_travel := clampf(wr.road_y - (_visual_pivot.transform * hub).y + hub.y, -0.055, 0.065)
+			var smooth_travel := lerpf(float(wr.get("smooth_travel", 0.0)), raw_travel, wheel_blend)
+			wr["smooth_travel"] = smooth_travel
+			(wr["steer_pivot"] as Node3D).position = hub + Vector3.UP * smooth_travel
 			var rad := maxf(float(wr["radius"]), 0.22)
 			var spin_p: Node3D = wr["spin_pivot"] as Node3D
 			spin_p.rotation.x = fmod(spin_p.rotation.x - (world_v_long * delta / rad), TAU)
@@ -1685,6 +1894,7 @@ func _rig_car_wheels(visual_root: Node3D) -> void:
 			"corner": ck,
 			"hub": hub_center,
 			"road_y": 0.0,
+			"smooth_travel": 0.0,
 			"steer_pivot": steer_pivot,
 			"spin_pivot": spin_pivot,
 			"radius": vis_radius,
@@ -1783,6 +1993,8 @@ func _apply_brake_lights(braking: bool) -> void:
 		return
 	_brake_state_initialized = true
 	_brake_active_state = braking
+	if _night_rear_flare_mat != null:
+		_night_rear_flare_mat.set_shader_parameter("intensity", _lights_factor * (2.1 if braking else 0.84))
 	for entry in _brake_lights:
 		var kind: String = str(entry["kind"])
 		var mi := entry["mesh"] as MeshInstance3D

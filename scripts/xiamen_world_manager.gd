@@ -569,21 +569,21 @@ func _init_materials() -> void:
 		Vector2(0.09, 0.09)
 	)
 
-	# Shared road materials (Asphalt 8 tileables, matte specular to avoid grazing-angle shimmer)
+	# Distant roads stay matte even at low sun angles, like the drivable asphalt.
 	_road_mats["express"] = _make_tiled_mat(
-		"road_asphalt_express.png", Color(0.92, 0.94, 0.98), 0.88, 0.02
+		"road_asphalt_express.png", Color(0.92, 0.94, 0.98), 0.92, 0.0
 	)
 	_road_mats["coastal"] = _make_tiled_mat(
-		"road_asphalt_coastal.png", Color(0.95, 0.96, 0.98), 0.90, 0.02
+		"road_asphalt_coastal.png", Color(0.95, 0.96, 0.98), 0.93, 0.0
 	)
 	_road_mats["basic"] = _make_tiled_mat(
-		"road_asphalt_basic.png", Color(0.94, 0.94, 0.96), 0.91, 0.02
+		"road_asphalt_basic.png", Color(0.94, 0.94, 0.96), 0.94, 0.0
 	)
-	_road_mats["runway"] = _make_tiled_mat("road_concrete.png", Color(0.84, 0.86, 0.88), 0.88, 0.02)
+	_road_mats["runway"] = _make_tiled_mat("road_concrete.png", Color(0.84, 0.86, 0.88), 0.92, 0.0)
 	for rm_var in _road_mats.values():
 		var rm := rm_var as StandardMaterial3D
 		if rm != null:
-			rm.metallic_specular = 0.28
+			rm.metallic_specular = 0.13
 
 	# Keep the eight window patterns in separate mipmapped layers. Only the
 	# shadow policy splits the wall geometry into two draws per city chunk.
@@ -1155,14 +1155,14 @@ func _should_skip_building(
 					return true
 	# 4. Belt-and-suspenders guard: skip any building overlapping the active stage highway corridor.
 	if _track_builder != null and _track_builder.stage_clear_hw > 0:
-		var clear_r := _track_builder.stage_clear_hw + 3.0
-		if _nearest_stage_sample(cx, cz, clear_r + 24.0).x < clear_r + 24.0:
+		var max_r := _track_builder.stage_clear_hw + 27.0
+		if _nearest_stage_sample(cx, cz, max_r).x < max_r:
 			for bp in pts:
-				if _nearest_stage_sample(bp.x, bp.y, clear_r).x < clear_r:
+				if _track_builder.is_within_stage_corridor(bp.x, bp.y, 3.0):
 					return true
 			for i in range(pts.size()):
 				var mid := (pts[i] + pts[(i + 1) % pts.size()]) * 0.5
-				if _nearest_stage_sample(mid.x, mid.y, clear_r).x < clear_r:
+				if _track_builder.is_within_stage_corridor(mid.x, mid.y, 3.0):
 					return true
 	return false
 
@@ -1226,7 +1226,6 @@ func apply_time_of_day(state: Dictionary) -> void:
 	if state.is_empty():
 		return
 	var nf := clampf(float(state.get("night_factor", 0.0)), 0.0, 1.0)
-	var sheen := clampf(float(state.get("road_sheen", nf)), 0.0, 1.0)
 	_is_night_mode = nf >= 0.5
 	if stage_scenery != null:
 		stage_scenery.material.set_shader_parameter("night", nf)
@@ -1244,15 +1243,6 @@ func apply_time_of_day(state: Dictionary) -> void:
 		var mm := mm_var as ShaderMaterial
 		if mm != null:
 			mm.set_shader_parameter("night_factor", nf)
-
-	# Asphalt 8 sleek dusk/night-road specular sheen (balanced roughness avoids headlight hotspots)
-	var road_r := lerpf(0.89, 0.50, sheen)
-	var road_s := lerpf(0.28, 0.62, sheen)
-	for rm_var in _road_mats.values():
-		var rm := rm_var as StandardMaterial3D
-		if rm != null:
-			rm.roughness = road_r
-			rm.metallic_specular = road_s
 
 	if _ocean_mat != null:
 		_ocean_mat.set_shader_parameter("shallow_color", state.get("ocean_shallow", Color(0.065, 0.44, 0.48)))
@@ -1593,6 +1583,10 @@ func _instantiate_chunk(key: Vector2i) -> void:
 	# 1. Merged road ribbons grouped by asphalt/concrete class
 	var roads: Array = data.get("roads", [])
 	var road_sts: Dictionary = {}
+	var bridge_struct_st := SurfaceTool.new()
+	bridge_struct_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	bridge_struct_st.set_smooth_group(-1)
+	var bridge_struct_tris := 0
 	var bridge_col_st := SurfaceTool.new()
 	bridge_col_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var bridge_tri_count := 0
@@ -1603,6 +1597,7 @@ func _instantiate_chunk(key: Vector2i) -> void:
 	runway_col_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var runway_tri_count := 0
 	var pier_xforms: Array[Transform3D] = []
+	var ramp_pier_xforms: Array[Transform3D] = []
 
 	for r_var in roads:
 		var r: Dictionary = r_var
@@ -1612,84 +1607,152 @@ func _instantiate_chunk(key: Vector2i) -> void:
 			continue
 		if is_way_excluded(rid, excluded_way_ids):
 			continue
+		var is_stage_backdrop := bool(r.get("backdrop_for_stage", false))
+		if is_stage_backdrop and (_track_builder == null or not _track_builder.is_stage_track):
+			continue
 		var rclass := str(r.get("class", "secondary"))
 		var mat_key := _road_mat_key(rclass)
 		var width := float(r.get("width", 14.0))
 		var y_base := _road_layer_y(rclass, rid)
 		var is_bridge := bool(r.get("bridge", false))
+		var preserve_y := bool(r.get("preserve_y", false))
 		var pts := _to_vec2_array(r.get("pts", []))
 		if pts.size() < 2:
 			continue
 		var ys_raw: Array = r.get("ys", [])
 		var ys := _to_float_array(ys_raw, pts, y_base)
-		if _track_builder != null and _track_builder.stage_clear_hw > 0:
-			# Prevent Free Roam chunk road ribbons/colliders from poking above or Z-fighting
-			# with the active stage highway deck; sink overlapping vertices cleanly below deck.
-			var clamp_r := _track_builder.stage_clear_hw + width * 0.5 + 3.5
-			var overlap_cnt := 0
-			for vi in range(pts.size()):
-				var hit := _nearest_stage_sample(pts[vi].x, pts[vi].y, clamp_r)
-				if hit.x < clamp_r:
-					overlap_cnt += 1
-					var cap_y := hit.y - y_base - (0.9 if _track_builder.has_drive_area else 0.52)
-					if ys[vi] > cap_y:
-						ys[vi] = cap_y
-			# If a synthetic Free Roam stage-network road is fully covered by the active stage, skip duplicating it
-			if bool(r.get("stage_network", false)) and overlap_cnt >= maxi(2, pts.size() - 1):
+		var sub_runs: Array = []
+		if is_stage_backdrop:
+			# Keep only the un-raced stretches of Yanwu Bridge in Stage mode, overlapping 1 vertex
+			# tucked cleanly behind the Stage start/finish barricade so the bridge stays continuous.
+			var n_pts := pts.size()
+			var uncov: Array[bool] = []
+			uncov.resize(n_pts)
+			for vi in range(n_pts):
+				uncov[vi] = not _track_builder.is_within_stage_corridor(pts[vi].x, pts[vi].y, 3.5)
+			var k := 0
+			while k < n_pts:
+				if not uncov[k]:
+					k += 1
+					continue
+				var j := k
+				while j < n_pts and uncov[j]:
+					j += 1
+				var s_i := maxi(0, k - 3)
+				var e_i := mini(n_pts - 1, j + 2)
+				if e_i - s_i >= 1:
+					var sp := PackedVector2Array()
+					var sy := PackedFloat32Array()
+					for ii in range(s_i, e_i + 1):
+						sp.append(pts[ii])
+						sy.append(ys[ii] - (0.18 if not uncov[ii] else 0.0))
+					sub_runs.append([sp, sy])
+				k = j
+			if sub_runs.is_empty():
 				continue
+		else:
+			if _track_builder != null and _track_builder.stage_clear_hw > 0 and not preserve_y:
+				# Prevent Free Roam chunk road ribbons/colliders from poking above or Z-fighting
+				# with the active stage highway deck; sink overlapping vertices cleanly below deck.
+				var max_clamp_r := _track_builder.stage_clear_hw + width * 0.5 + 3.5
+				var overlap_cnt := 0
+				for vi in range(pts.size()):
+					var hit := _nearest_stage_sample(pts[vi].x, pts[vi].y, max_clamp_r)
+					if hit.x < hit.z + width * 0.5 + 3.5:
+						overlap_cnt += 1
+						var cap_y := hit.y - y_base - (0.9 if _track_builder.has_drive_area else 0.52)
+						if ys[vi] > cap_y:
+							ys[vi] = cap_y
+				# If a synthetic Free Roam stage-network road is fully covered by the active stage, skip duplicating it
+				if bool(r.get("stage_network", false)) and overlap_cnt >= maxi(2, pts.size() - 1):
+					continue
+			sub_runs.append([pts, ys])
 		if not road_sts.has(mat_key):
 			var st := SurfaceTool.new()
 			st.begin(Mesh.PRIMITIVE_TRIANGLES)
 			road_sts[mat_key] = st
 		var rst: SurfaceTool = road_sts[mat_key]
-		# road_asphalt_express.png paints lane dashes horizontally along U, so swap UV axes for expressways.
-		_append_road_ribbon(
-			rst, pts, ys, width, y_base, 0.08 if mat_key == "runway" else 0.05, mat_key == "express"
-		)
+		for run_pair in sub_runs:
+			var r_pts: PackedVector2Array = run_pair[0]
+			var r_ys: PackedFloat32Array = run_pair[1]
+			# road_asphalt_express.png paints lane dashes horizontally along U, so swap UV axes for expressways.
+			_append_road_ribbon(
+				rst, r_pts, r_ys, width, y_base, 0.08 if mat_key == "runway" else 0.05, mat_key == "express"
+			)
 
-		if is_bridge:
-			_append_road_ribbon(bridge_col_st, pts, ys, width, y_base, 0.05)
-			bridge_tri_count += (pts.size() - 1) * 2
-			# Concrete piers grounded cleanly down to sea bed or valley terrain
-			var accum := 0.0
-			for i in range(pts.size() - 1):
-				var p1 := pts[i]
-				var p2 := pts[i + 1]
-				var d := p1.distance_to(p2)
-				accum += d
-				if accum >= 85.0:
-					accum = 0.0
-					var top_py := ys[i + 1] + y_base
-					var ground_py := minf(sample_terrain_y(p2.x, p2.y), SEA_Y) - 1.5
-					var h_p := top_py - ground_py
-					if h_p > 1.2:
-						pier_xforms.append(
-							Transform3D(
+			if is_bridge:
+				_append_road_ribbon(bridge_col_st, r_pts, r_ys, width, y_base, 0.05)
+				bridge_tri_count += (r_pts.size() - 1) * 2
+				if preserve_y:
+					bridge_struct_tris += _append_bridge_deck_structure(
+						bridge_struct_st,
+						r_pts,
+						r_ys,
+						width,
+						y_base,
+						0.95 if is_stage_backdrop else 0.72,
+						is_stage_backdrop
+					)
+				# Concrete piers grounded cleanly down to sea bed or valley terrain (recessed below deck
+				# so sloped/curved bridge piers never poke through asphalt).
+				var pier_spacing := 42.0 if is_stage_backdrop else (26.0 if preserve_y else 68.0)
+				var accum := 12.0 if preserve_y else 0.0
+				for i in range(r_pts.size() - 1):
+					var p1 := r_pts[i]
+					var p2 := r_pts[i + 1]
+					var d := p1.distance_to(p2)
+					accum += d
+					if accum >= pier_spacing:
+						accum = 0.0
+						if preserve_y and (i < 2 or i >= r_pts.size() - 3):
+							continue
+						var top_py := r_ys[i + 1] + y_base - 0.55
+						# Keep interchange crossing zones and mainline decks clear of upper ramp piers.
+						if preserve_y:
+							if (
+								p2.distance_to(Vector2(-2054.0, 3124.0)) < 24.0
+								or p2.distance_to(Vector2(-2412.0, 2652.0)) < 26.0
+								or p2.distance_to(Vector2(-2396.0, 2666.0)) < 26.0
+							):
+								continue
+							if _track_builder != null and not _track_builder.samples.is_empty():
+								var n_idx := _track_builder.get_closest_sample_index(Vector3(p2.x, 0.0, p2.y))
+								var sp := _track_builder.get_sample_pos(n_idx)
+								var hd := Vector2(p2.x - sp.x, p2.y - sp.z).length()
+								if hd < _track_builder.get_sample_half_width(n_idx) + 4.5 and top_py > sp.y - 1.0:
+									continue
+						var ground_py := minf(sample_terrain_y(p2.x, p2.y), SEA_Y) - 1.5
+						var h_p := top_py - ground_py
+						if h_p > 1.2:
+							var xf := Transform3D(
 								Basis.from_scale(Vector3(1.0, h_p, 1.0)),
 								Vector3(p2.x, ground_py + h_p * 0.5, p2.y)
 							)
-						)
-		elif mat_key == "runway":
-			# Airport runways/taxiways/aprons must have concrete colliders (avoid terrain grass penalty).
-			_append_road_ribbon(runway_col_st, pts, ys, width, y_base, 0.08)
-			runway_tri_count += (pts.size() - 1) * 2
-		elif (
-			rclass
-			in [
-				"motorway",
-				"trunk",
-				"primary",
-				"secondary",
-				"tertiary",
-				"motorway_link",
-				"trunk_link",
-				"primary_link",
-				"secondary_link"
-			]
-		):
-			# Add collider on arterial, tertiary & link ramps so tires sit directly on visible asphalt.
-			_append_road_ribbon(road_col_st, pts, ys, width, y_base, 0.05)
-			road_tri_count += (pts.size() - 1) * 2
+							if preserve_y:
+								ramp_pier_xforms.append(xf)
+							else:
+								pier_xforms.append(xf)
+			elif mat_key == "runway":
+				# Airport runways/taxiways/aprons must have concrete colliders (avoid terrain grass penalty).
+				_append_road_ribbon(runway_col_st, r_pts, r_ys, width, y_base, 0.08)
+				runway_tri_count += (r_pts.size() - 1) * 2
+			elif (
+				rclass
+				in [
+					"motorway",
+					"trunk",
+					"primary",
+					"secondary",
+					"tertiary",
+					"motorway_link",
+					"trunk_link",
+					"primary_link",
+					"secondary_link"
+				]
+			):
+				# Add collider on arterial, tertiary & link ramps so tires sit directly on visible asphalt.
+				_append_road_ribbon(road_col_st, r_pts, r_ys, width, y_base, 0.05)
+				road_tri_count += (r_pts.size() - 1) * 2
 
 	for mat_key in road_sts.keys():
 		var rst: SurfaceTool = road_sts[mat_key]
@@ -1720,6 +1783,17 @@ func _instantiate_chunk(key: Vector2i) -> void:
 		b_body.add_child(b_col)
 		chunk_node.add_child(b_body)
 
+	if bridge_struct_tris > 0:
+		bridge_struct_st.generate_normals()
+		bridge_struct_st.index()
+		var bs_mesh := bridge_struct_st.commit()
+		bs_mesh.surface_set_material(0, _materials["bridge"])
+		var bs_mi := MeshInstance3D.new()
+		bs_mi.name = "BridgeDeckGirders"
+		bs_mi.mesh = bs_mesh
+		bs_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		chunk_node.add_child(bs_mi)
+
 	if not pier_xforms.is_empty():
 		var pier_mesh := BoxMesh.new()
 		pier_mesh.size = Vector3(3.2, 1.0, 3.2)
@@ -1734,6 +1808,25 @@ func _instantiate_chunk(key: Vector2i) -> void:
 		mmi_pier.multimesh = mm_pier
 		mmi_pier.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		chunk_node.add_child(mmi_pier)
+
+	if not ramp_pier_xforms.is_empty():
+		var r_pier := CylinderMesh.new()
+		r_pier.top_radius = 0.95
+		r_pier.bottom_radius = 1.12
+		r_pier.height = 1.0
+		r_pier.radial_segments = 8
+		r_pier.material = _materials["bridge"]
+		var mm_rpier := MultiMesh.new()
+		mm_rpier.transform_format = MultiMesh.TRANSFORM_3D
+		mm_rpier.mesh = r_pier
+		mm_rpier.instance_count = ramp_pier_xforms.size()
+		for i in range(ramp_pier_xforms.size()):
+			mm_rpier.set_instance_transform(i, ramp_pier_xforms[i])
+		var mmi_rpier := MultiMeshInstance3D.new()
+		mmi_rpier.name = "InterchangeRampPiers"
+		mmi_rpier.multimesh = mm_rpier
+		mmi_rpier.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		chunk_node.add_child(mmi_rpier)
 
 	# 2. Detailed multi-part buildings grouped by facade material style + unified structural/roof buckets
 	var storefronts := SurfaceTool.new()
@@ -2600,6 +2693,167 @@ func _append_road_ribbon(
 		_push_up_tri_uv(st, p0, p1, p2, u00, u10, u11)
 		_push_up_tri_uv(st, p0, p2, p3, u00, u11, u01)
 		dist += slen
+
+
+func _push_oriented_quad(
+	st: SurfaceTool, p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, desired_n: Vector3
+) -> void:
+	var n := (p2 - p0).cross(p1 - p0)
+	if n.dot(desired_n) >= 0.0:
+		st.set_uv(Vector2(0.0, 0.0))
+		st.add_vertex(p0)
+		st.set_uv(Vector2(1.0, 0.0))
+		st.add_vertex(p1)
+		st.set_uv(Vector2(1.0, 1.0))
+		st.add_vertex(p2)
+		st.set_uv(Vector2(0.0, 0.0))
+		st.add_vertex(p0)
+		st.set_uv(Vector2(1.0, 1.0))
+		st.add_vertex(p2)
+		st.set_uv(Vector2(0.0, 1.0))
+		st.add_vertex(p3)
+	else:
+		st.set_uv(Vector2(0.0, 0.0))
+		st.add_vertex(p0)
+		st.set_uv(Vector2(1.0, 1.0))
+		st.add_vertex(p2)
+		st.set_uv(Vector2(1.0, 0.0))
+		st.add_vertex(p1)
+		st.set_uv(Vector2(0.0, 0.0))
+		st.add_vertex(p0)
+		st.set_uv(Vector2(0.0, 1.0))
+		st.add_vertex(p3)
+		st.set_uv(Vector2(1.0, 1.0))
+		st.add_vertex(p2)
+
+
+func _append_bridge_deck_structure(
+	st: SurfaceTool,
+	pts: PackedVector2Array,
+	ys: PackedFloat32Array,
+	width: float,
+	y_off: float,
+	deck_depth: float = 0.72,
+	is_backdrop: bool = false
+) -> int:
+	# Lightweight white concrete box girder + underside + low side parapets matching Yanwu Bridge.
+	var clean := PackedVector2Array()
+	var clean_y := PackedFloat32Array()
+	for i in range(pts.size()):
+		var p := pts[i]
+		if clean.is_empty() or clean[clean.size() - 1].distance_to(p) >= 0.5:
+			clean.append(p)
+			clean_y.append(ys[i] + y_off)
+	var m := clean.size()
+	if m < 2:
+		return 0
+
+	var half_in := width * 0.5
+	var half_out := half_in + 0.42
+	var seg_normals: Array[Vector2] = []
+	seg_normals.resize(m - 1)
+	for i in range(m - 1):
+		var dir := (clean[i + 1] - clean[i]).normalized()
+		seg_normals[i] = Vector2(-dir.y, dir.x)
+
+	var unit_offs: Array[Vector2] = []
+	unit_offs.resize(m)
+	for j in range(m):
+		if j == 0:
+			unit_offs[j] = seg_normals[0]
+		elif j == m - 1:
+			unit_offs[j] = seg_normals[m - 2]
+		else:
+			var n_prev := seg_normals[j - 1]
+			var n_next := seg_normals[j]
+			var miter := n_prev + n_next
+			var mlen := miter.length()
+			if mlen < 0.05:
+				unit_offs[j] = n_next
+			else:
+				miter /= mlen
+				var denom := maxf(miter.dot(n_next), 0.55)
+				unit_offs[j] = miter / denom
+
+	var tris := 0
+	for i in range(m - 1):
+		var a := clean[i]
+		var b := clean[i + 1]
+		var ya := clean_y[i]
+		var yb := clean_y[i + 1]
+		var ua := unit_offs[i]
+		var ub := unit_offs[i + 1]
+		# Taper parapet flush at merge/junction ends and beside the mainline curb so side walls
+		# never clip into intersecting decks or road junctions.
+		var rail_a := 0.55 if is_backdrop else (0.0 if (i <= 2 or i >= m - 3) else 0.48)
+		var rail_b := 0.55 if is_backdrop else (0.0 if (i + 1 <= 2 or i + 1 >= m - 3) else 0.48)
+		if is_backdrop and _track_builder != null and not _track_builder.samples.is_empty():
+			var na_b := _track_builder.get_closest_sample_index(Vector3(a.x, 0.0, a.y))
+			var spa_b := _track_builder.get_sample_pos(na_b)
+			var hwa_b := _track_builder.get_sample_half_width(na_b)
+			var hda_b := Vector2(a.x - spa_b.x, a.y - spa_b.z).length()
+			var nb_b := _track_builder.get_closest_sample_index(Vector3(b.x, 0.0, b.y))
+			var spb_b := _track_builder.get_sample_pos(nb_b)
+			var hwb_b := _track_builder.get_sample_half_width(nb_b)
+			var hdb_b := Vector2(b.x - spb_b.x, b.y - spb_b.z).length()
+			if hda_b < hwa_b - 0.5 and hdb_b < hwb_b - 0.5:
+				continue
+			if hda_b < hwa_b + 4.0:
+				rail_a = 0.0
+			if hdb_b < hwb_b + 4.0:
+				rail_b = 0.0
+		if not is_backdrop and _track_builder != null and not _track_builder.samples.is_empty():
+			var na := _track_builder.get_closest_sample_index(Vector3(a.x, 0.0, a.y))
+			var spa := _track_builder.get_sample_pos(na)
+			var hwa := _track_builder.get_sample_half_width(na)
+			var hda := Vector2(a.x - spa.x, a.y - spa.z).length()
+			var at_grade_a := absf(ya - spa.y) < 2.2
+			var nb := _track_builder.get_closest_sample_index(Vector3(b.x, 0.0, b.y))
+			var spb := _track_builder.get_sample_pos(nb)
+			var hwb := _track_builder.get_sample_half_width(nb)
+			var hdb := Vector2(b.x - spb.x, b.y - spb.z).length()
+			var at_grade_b := absf(yb - spb.y) < 2.2
+			# Omit buried girder segments fully inside the active track's deck footprint.
+			if (
+				hda < hwa - 1.2
+				and at_grade_a
+				and hdb < hwb - 1.2
+				and at_grade_b
+			):
+				continue
+			if hda < hwa + 4.8 and at_grade_a:
+				rail_a = 0.0
+			if hdb < hwb + 4.8 and at_grade_b:
+				rail_b = 0.0
+		var bot_la := Vector3(a.x - ua.x * half_out, ya - deck_depth, a.y - ua.y * half_out)
+		var bot_ra := Vector3(a.x + ua.x * half_out, ya - deck_depth, a.y + ua.y * half_out)
+		var bot_rb := Vector3(b.x + ub.x * half_out, yb - deck_depth, b.y + ub.y * half_out)
+		var bot_lb := Vector3(b.x - ub.x * half_out, yb - deck_depth, b.y - ub.y * half_out)
+		# Solid concrete underside slab
+		_push_oriented_quad(st, bot_la, bot_ra, bot_rb, bot_lb, Vector3.DOWN)
+		tris += 2
+
+		for side_v in [-1.0, 1.0]:
+			var s: float = float(side_v)
+			var out_n := Vector3(seg_normals[i].x * s, 0.0, seg_normals[i].y * s)
+			var ob_a := Vector3(a.x + ua.x * (half_out * s), ya - deck_depth, a.y + ua.y * (half_out * s))
+			var ob_b := Vector3(b.x + ub.x * (half_out * s), yb - deck_depth, b.y + ub.y * (half_out * s))
+			var ot_a := Vector3(a.x + ua.x * (half_out * s), ya + rail_a, a.y + ua.y * (half_out * s))
+			var ot_b := Vector3(b.x + ub.x * (half_out * s), yb + rail_b, b.y + ub.y * (half_out * s))
+			var it_a := Vector3(a.x + ua.x * (half_in * s), ya + rail_a, a.y + ua.y * (half_in * s))
+			var it_b := Vector3(b.x + ub.x * (half_in * s), yb + rail_b, b.y + ub.y * (half_in * s))
+			var ib_a := Vector3(a.x + ua.x * (half_in * s), ya - 0.02, a.y + ua.y * (half_in * s))
+			var ib_b := Vector3(b.x + ub.x * (half_in * s), yb - 0.02, b.y + ub.y * (half_in * s))
+			# Outer concrete fascia wall (girder + parapet)
+			_push_oriented_quad(st, ob_a, ob_b, ot_b, ot_a, out_n)
+			# Parapet top cap
+			_push_oriented_quad(st, it_a, ot_a, ot_b, it_b, Vector3.UP)
+			tris += 4
+			# Parapet inner face above road deck
+			if rail_a > 0.01 or rail_b > 0.01:
+				_push_oriented_quad(st, ib_a, ib_b, it_b, it_a, -out_n)
+				tris += 2
+	return tris
 
 
 func _to_float_array(raw_ys: Array, pts: PackedVector2Array, _y_off: float) -> PackedFloat32Array:

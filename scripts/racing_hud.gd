@@ -23,6 +23,12 @@ var show_countdown: bool = false:
 			show_countdown = v
 			queue_redraw()
 
+var show_progress: bool = false:
+	set(v):
+		if show_progress != v:
+			show_progress = v
+			queue_redraw()
+
 # Live telemetry state
 var speed_kmh: int = 0
 var nitro_ratio: float = 0.0
@@ -32,6 +38,8 @@ var rank_total: int = 4
 var lap_current: int = 1
 var lap_total: int = 1
 var countdown_seconds: float = 0.0
+var race_progress: float = 0.0
+var race_finished: bool = false
 var area_name: String = "环岛干道"
 var time_label: String = ""
 
@@ -56,7 +64,7 @@ func _ready() -> void:
 	minimap = HudMinimap.new()
 	minimap.name = "FloatingMinimap"
 	minimap.floating_hud_mode = true
-	minimap.radar_radius = 240.0
+	minimap.radar_radius = HudMinimap.DEFAULT_FLOATING_RADAR_RADIUS
 	add_child(minimap)
 
 	_pause_btn = Button.new()
@@ -109,9 +117,14 @@ func _layout_children() -> void:
 		_pause_btn.size = Vector2(hit, hit)
 
 
-func configure_mode(p_show_rank: bool, p_show_countdown: bool) -> void:
+func configure_mode(
+	p_show_rank: bool,
+	p_show_countdown: bool,
+	p_show_progress: bool = false
+) -> void:
 	show_rank = p_show_rank
 	show_countdown = p_show_countdown
+	show_progress = p_show_progress and not p_show_countdown
 	_layout_children()
 	queue_redraw()
 
@@ -164,6 +177,15 @@ func update_countdown(p_seconds: float) -> void:
 	if absf(clamped - countdown_seconds) > 0.005:
 		countdown_seconds = clamped
 		if show_countdown:
+			queue_redraw()
+
+
+func update_progress(p_ratio: float, p_finished: bool = false) -> void:
+	var clamped := 1.0 if p_finished else clampf(p_ratio, 0.0, 1.0)
+	if absf(clamped - race_progress) > 0.0008 or p_finished != race_finished:
+		race_progress = clamped
+		race_finished = p_finished
+		if show_progress:
 			queue_redraw()
 
 
@@ -256,6 +278,8 @@ func _draw() -> void:
 		_draw_rank_and_lap(s)
 	if show_countdown:
 		_draw_countdown_panel(w, s)
+	elif show_progress:
+		_draw_progress_panel(w, s)
 	_draw_pause_icon(w, s)
 	_draw_minimap_area_label(s)
 	if _start_seconds > -0.8:
@@ -724,14 +748,16 @@ func _draw_curved_strip_outline(
 
 
 # ==============================================================================
-# Top-Right: Countdown Band ("⏱ 倒计时 01:42.36") — ONLY in Time Trial mode
+# Top-Right Shared Glass Strip (Countdown in Time Trial / Progress % in Race)
 # ==============================================================================
-func _draw_countdown_panel(w: float, s: float) -> void:
-	var y_top := 84.0 * s
-	var y_bot := 135.0 * s
-	var x_fade := w - 415.0 * s
-	var x_mid := w - 260.0 * s
-
+func _draw_top_right_glass_band(
+	w: float,
+	s: float,
+	x_fade: float,
+	x_mid: float,
+	y_top: float,
+	y_bot: float
+) -> void:
 	# Right-anchored smoky translucent glass strip fading smoothly leftward
 	_draw_h_gradient_rect(x_fade, x_mid, y_top, y_bot, Color(0.04, 0.07, 0.11, 0.0), Color(0.04, 0.07, 0.11, 0.50))
 	_draw_h_gradient_rect(x_mid, w, y_top, y_bot, Color(0.04, 0.07, 0.11, 0.50), Color(0.04, 0.07, 0.11, 0.66))
@@ -741,6 +767,145 @@ func _draw_countdown_panel(w: float, s: float) -> void:
 	for ly in [y_top, y_bot]:
 		_draw_h_gradient_rect(x_fade, x_mid, ly - lh * 0.5, ly + lh * 0.5, Color(0.88, 0.93, 0.98, 0.0), Color(0.88, 0.93, 0.98, 0.52))
 		_draw_h_gradient_rect(x_mid, w, ly - lh * 0.5, ly + lh * 0.5, Color(0.88, 0.93, 0.98, 0.52), Color(0.92, 0.96, 1.0, 0.78))
+
+
+# ==============================================================================
+# Top-Right: Race Progress Band ("⚑ 进度 42%") — Non-Time-Trial Race Modes
+# ==============================================================================
+func _draw_progress_panel(w: float, s: float) -> void:
+	var y_top := 84.0 * s
+	var y_bot := 135.0 * s
+	var x_fade := w - 375.0 * s
+	var x_mid := w - 235.0 * s
+	_draw_top_right_glass_band(w, s, x_fade, x_mid, y_top, y_bot)
+
+	var clamped_ratio := 1.0 if race_finished else clampf(race_progress, 0.0, 1.0)
+	var pct_int := 100 if race_finished else mini(int(floorf(clamped_ratio * 100.0)), 99)
+	var num_str := str(pct_int)
+
+	var num_sz := maxi(int(roundf(34.0 * s)), 13)
+	var pct_sz := maxi(int(roundf(22.0 * s)), 10)
+	var lbl_sz := maxi(int(roundf(24.0 * s)), 10)
+
+	var pct_w := _hud_font.get_string_size("%", HORIZONTAL_ALIGNMENT_LEFT, -1, pct_sz).x
+	var num_w := _hud_font.get_string_size(num_str, HORIZONTAL_ALIGNMENT_LEFT, -1, num_sz).x
+	var slot_w := maxf(
+		_hud_font.get_string_size("88", HORIZONTAL_ALIGNMENT_LEFT, -1, num_sz).x,
+		num_w
+	)
+	var lbl_w := _hud_font.get_string_size("进度", HORIZONTAL_ALIGNMENT_LEFT, -1, lbl_sz).x
+
+	var right_margin := 46.0 * s
+	var base_y := 119.5 * s
+	var pct_x := w - right_margin - pct_w
+	var num_x := pct_x - 4.0 * s - num_w
+	var lbl_x := pct_x - 4.0 * s - slot_w - 13.0 * s - lbl_w
+	var flag_w := 17.0 * s
+	var flag_h := 20.0 * s
+	var flag_origin := Vector2(lbl_x - 12.0 * s - flag_w, (y_top + y_bot) * 0.5 - flag_h * 0.5 + 0.5 * s)
+
+	_draw_progress_flag_icon(flag_origin, flag_w, flag_h, s)
+	_draw_shadow_string(
+		_hud_font,
+		Vector2(lbl_x, base_y - 1.0 * s),
+		"进度",
+		lbl_sz,
+		Color(0.86, 0.91, 0.96, 0.96),
+		0.48,
+		Vector2(0.0, 1.8 * s)
+	)
+
+	var num_col := Color(0.76, 0.98, 1.0, 1.0) if pct_int >= 100 else Color(1.0, 1.0, 1.0, 1.0)
+	_draw_shadow_string(
+		_hud_font,
+		Vector2(num_x, base_y + 0.5 * s),
+		num_str,
+		num_sz,
+		num_col,
+		0.52,
+		Vector2(0.0, 2.0 * s)
+	)
+	_draw_shadow_string(
+		_hud_font,
+		Vector2(pct_x, base_y - 2.0 * s),
+		"%",
+		pct_sz,
+		Color(0.86, 0.92, 0.98, 0.96),
+		0.48,
+		Vector2(0.0, 1.8 * s)
+	)
+
+	# Sharp 0px-radius cyan progress bar anchored flush along the bottom edge of the band
+	var bar_x0 := flag_origin.x
+	var bar_x1 := w - right_margin
+	var bar_h := maxf(3.0 * s, 2.0)
+	var bar_y0 := y_bot - bar_h
+	draw_rect(Rect2(bar_x0, bar_y0, bar_x1 - bar_x0, bar_h), Color(0.86, 0.92, 0.98, 0.22), true)
+	var fill_w := (bar_x1 - bar_x0) * clamped_ratio
+	if fill_w > 0.5:
+		_draw_h_gradient_rect(
+			bar_x0,
+			bar_x0 + fill_w,
+			bar_y0,
+			y_bot,
+			Color(0.24, 0.66, 1.0, 0.94),
+			Color(0.70, 0.97, 1.0, 1.0)
+		)
+		if clamped_ratio < 0.995:
+			var tip_w := maxf(2.5 * s, 1.5)
+			draw_rect(
+				Rect2(maxf(bar_x0, bar_x0 + fill_w - tip_w), bar_y0 - 0.5 * s, tip_w, bar_h + 1.0 * s),
+				Color(0.96, 1.0, 1.0, 0.98),
+				true
+			)
+
+
+func _draw_progress_flag_icon(origin: Vector2, width: float, height: float, s: float) -> void:
+	var pole_w := maxf(2.0 * s, 1.2)
+	var sh := Vector2(0.0, 1.5 * s)
+	var col_sh := Color(0.0, 0.0, 0.0, 0.45)
+	var col_fg := Color(0.90, 0.94, 0.98, 0.96)
+	var col_dim := Color(0.90, 0.94, 0.98, 0.24)
+
+	var flag_x := origin.x + pole_w + 1.0 * s
+	var flag_y := origin.y + 0.5 * s
+	var flag_w := maxf(width - pole_w - 1.0 * s, 4.0)
+	var flag_h := height * 0.56
+	var cols := 3
+	var rows := 2
+	var cell_w := flag_w / float(cols)
+	var cell_h := flag_h / float(rows)
+
+	# Drop shadow pass
+	draw_rect(Rect2(origin + sh, Vector2(pole_w, height)), col_sh, true)
+	draw_rect(Rect2(Vector2(flag_x, flag_y) + sh, Vector2(flag_w, flag_h)), col_sh, false, maxf(1.3 * s, 1.0))
+
+	# Crisp vertical pole (0px radius)
+	draw_rect(Rect2(origin, Vector2(pole_w, height)), col_fg, true)
+
+	# Crisp 3x2 checkered racing flag (strictly sharp rectangles)
+	for r in range(rows):
+		for c in range(cols):
+			var cell_rect := Rect2(
+				flag_x + float(c) * cell_w,
+				flag_y + float(r) * cell_h,
+				cell_w,
+				cell_h
+			)
+			var is_bright := ((r + c) % 2) == 0
+			draw_rect(cell_rect, col_fg if is_bright else col_dim, true)
+	draw_rect(Rect2(flag_x, flag_y, flag_w, flag_h), col_fg, false, maxf(1.3 * s, 1.0))
+
+
+# ==============================================================================
+# Top-Right: Countdown Band ("⏱ 倒计时 01:42.36") — ONLY in Time Trial mode
+# ==============================================================================
+func _draw_countdown_panel(w: float, s: float) -> void:
+	var y_top := 84.0 * s
+	var y_bot := 135.0 * s
+	var x_fade := w - 415.0 * s
+	var x_mid := w - 260.0 * s
+	_draw_top_right_glass_band(w, s, x_fade, x_mid, y_top, y_bot)
 
 	# Format "MM:SS.cc"
 	var total_cs := int(floor(maxf(countdown_seconds, 0.0) * 100.0))

@@ -20,6 +20,7 @@ var _mm: MultiMesh
 
 func _ready() -> void:
 	top_level = true
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	global_transform = Transform3D.IDENTITY
 	cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_max_quads = MAX_QUADS_MOBILE if (OS.has_feature("android") or OS.has_feature("ios")) else MAX_QUADS_DESKTOP

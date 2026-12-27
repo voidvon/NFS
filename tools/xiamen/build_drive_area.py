@@ -47,18 +47,27 @@ def heights(xz, stages, coast, ring):
 def city_roads():
     for chunk in load("xiamen_manifest.json")["chunks"]:
         for road in load("chunks/" + Path(chunk["file"]).name)["roads"]:
+            if road.get("backdrop_for_stage", False):
+                continue
             rid = road["id"]
-            if len(road["pts"]) >= 2:
-                yield (sh.LineString(road["pts"]), road["width"],
-                       {rid, rid // 10, rid // 100}, road.get("stage_network", False))
+            pts = road["pts"]
+            if len(pts) >= 2:
+                arr = np.asarray(pts, dtype=np.float64)
+                segs = np.hypot(np.diff(arr[:, 0]), np.diff(arr[:, 1]))
+                arc = np.concatenate([[0.0], np.cumsum(segs)])
+                ys = np.asarray(road.get("ys", [0.0] * len(pts)), dtype=np.float64)
+                yield (sh.LineString(pts), road["width"],
+                       {rid, rid // 10, rid // 100}, road.get("stage_network", False),
+                       road.get("preserve_y", False), arc, ys)
 
 
-def exits(area, roads, excluded, racing=False):
-    """Find actual branch mouths, ignoring parallel roads and replaced OSM ways."""
+def exits(area, roads, excluded, racing=False, deck_y_fn=None):
+    """Find actual at-grade branch mouths, ignoring parallel roads, replaced OSM ways,
+    and grade-separated underpasses/flyovers (> 2.2 m vertical separation from deck)."""
     boundary = area.boundary
     sh.prepare(area)
     mouths = []
-    for path, width, ids, synthetic in roads:
+    for path, width, ids, synthetic, preserve_y, arc, ys in roads:
         if (synthetic and not racing) or ids & excluded:
             continue
         if not area.intersects(path) or area.covers(path):
@@ -67,22 +76,60 @@ def exits(area, roads, excluded, racing=False):
             if p.geom_type != "Point":
                 continue
             s = path.project(p)
+            if deck_y_fn is not None and len(ys) == len(arc):
+                road_y = float(np.interp(s, arc, ys))
+                deck_y = float(deck_y_fn(p.x, p.y))
+                if abs(road_y - deck_y) > 2.2:
+                    continue
             a, b = [path.interpolate(d) for d in (max(0, s - 10), min(path.length, s + 10))]
-            if max(a.distance(area), b.distance(area)) > 1.0:
-                mouths.append(p.buffer(width * 0.54 + 1.5))
+            d10 = max(a.distance(area), b.distance(area))
+            if d10 > 1.0:
+                if preserve_y:
+                    # Oblique highway ramp gore spans wider along the guardrail than a 90 deg T-junction.
+                    sin_ang = min(1.0, max(d10 / 10.0, 0.36))
+                    rad = min(15.0, (width * 0.56 + 1.6) / sin_ang)
+                else:
+                    rad = width * 0.54 + 1.5
+                mouths.append(p.buffer(rad))
     return mouths
+
+
+def _course_half_widths(pts_arr, fallback_width):
+    if pts_arr.shape[1] >= 6:
+        return pts_arr[:, 5].astype(np.float64)
+    return np.full(len(pts_arr), float(fallback_width) * 0.5, dtype=np.float64)
+
+
+def _tapered_corridor(axis, radii):
+    """Build a smooth variable-width polygon from per-sample radii along `axis`."""
+    segs = [
+        sh.LineString((axis[i], axis[i + 1])).buffer(
+            0.5 * (float(radii[i]) + float(radii[i + 1])), quad_segs=6
+        )
+        for i in range(len(axis) - 1)
+    ]
+    return sh.union_all(segs)
 
 
 def race_blocks(course, city):
     """Index pairs per span, left then right, in the same direction as the race grid."""
-    axis = np.array(course["pts"])[:, [0, 2]]
+    pts3 = np.asarray(course["pts"], dtype=np.float64)
+    axis = pts3[:, [0, 2]]
+    axis_y = pts3[:, 1]
     tangent = np.roll(axis, -1, axis=0) - np.roll(axis, 1, axis=0)
     tangent[0], tangent[-1] = axis[1] - axis[0], axis[-1] - axis[-2]
-    radius = course["width_m"] / 2 + CURB
-    offset = tangent[:, ::-1] * [-1, 1] * radius / np.linalg.norm(tangent, axis=1)[:, None]
+    radius = _course_half_widths(pts3, course["width_m"]) + CURB
+    offset = tangent[:, ::-1] * [-1, 1] * radius[:, None] / np.linalg.norm(tangent, axis=1)[:, None]
     left, right = axis - offset, axis + offset
-    area = sh.LineString(axis).buffer(radius, cap_style="flat")
-    mouths = exits(area, city, set(course["excluded_way_ids"]), racing=True)
+    area = _tapered_corridor(axis, radius)
+
+    def deck_y(px, pz):
+        d2 = (axis[:, 0] - px) ** 2 + (axis[:, 1] - pz) ** 2
+        return float(axis_y[int(np.argmin(d2))])
+
+    mouths = exits(area, city, set(course["excluded_way_ids"]), racing=True, deck_y_fn=deck_y)
+    if not mouths:
+        return []
     edges = np.stack([left, right], axis=1)
     mid = (edges[:-1] + edges[1:]) * 0.5
     return np.flatnonzero(sh.contains(sh.union_all(mouths), sh.points(mid))).tolist()
@@ -107,13 +154,20 @@ def main():
     track = load("huandao_main_track.json")
     coast = np.array([[s["x"], s["z"], s["y"]] for s in track["samples"]])
     right = np.array([[s["rx"], s["rz"]] for s in track["samples"]])
-    offset = right * (track["width_m"] * 0.5 + CURB)
+    ring_hw = np.array(
+        [float(s.get("hw", track["width_m"] * 0.5)) for s in track["samples"]], dtype=np.float64
+    )
+    offset = right * (ring_hw + CURB)[:, None]
     ring = sh.Polygon(np.vstack((coast[:, :2] - offset, (coast[:, :2] + offset)[::-1])))
     courses = load("xiamen_track_network.json")["stages"]
-    stages = [np.array(s["pts"])[s["start_idx"]:s["finish_idx"] + 1, [0, 2, 1]] for s in courses]
-    # Use the exact timed splines: the shared OSM edges can miss smoothed turns by >10 m.
+    stage_full = [np.asarray(s["pts"], dtype=np.float64)[s["start_idx"]:s["finish_idx"] + 1] for s in courses]
+    stages = [arr[:, [0, 2, 1]] for arr in stage_full]
+    # Use the exact timed splines with per-sample 2/4/6-lane half-widths.
     paths = [sh.LineString(p[:, :2]) for p in stages]
-    roads = sh.union_all([p.buffer(s["width_m"] / 2 + 0.8) for p, s in zip(paths, courses)])
+    roads = sh.union_all([
+        _tapered_corridor(arr[:, [0, 2]], _course_half_widths(arr, s["width_m"]) + 0.8)
+        for arr, s in zip(stage_full, courses)
+    ])
     roads = roads.buffer(1.5).buffer(-1.5).simplify(0.16)
     area = roads.union(ring)
     if area.geom_type != "Polygon" or not area.is_valid or not all(area.covers(p.buffer(3)) for p in paths):
@@ -126,7 +180,13 @@ def main():
     if abs(sh.area(triangles).sum() - deck.area) > 0.001:
         raise ValueError("Road deck has holes. Reduce STEP or split the long boundary edges.")
     city = list(city_roads())
-    mouths = sh.union_all(exits(area, city, set(track["excluded_way_ids"]))
+    all_deck_samples = np.vstack([coast] + stages)
+
+    def roam_deck_y(px, pz):
+        d2 = (all_deck_samples[:, 0] - px) ** 2 + (all_deck_samples[:, 1] - pz) ** 2
+        return float(all_deck_samples[int(np.argmin(d2)), 2])
+
+    mouths = sh.union_all(exits(area, city, set(track["excluded_way_ids"]), deck_y_fn=roam_deck_y)
                           + end_blocks(area, ring, coast, stages))
     # Clockwise exterior and counterclockwise holes give inward normals in Godot XZ.
     area = orient(area, sign=-1.0)

@@ -122,7 +122,7 @@ func prepare(scatter: XiamenScatterManager) -> void:
 				continue
 			var out := track.get_sample_right(i)
 			var foot := track.get_sample_pos(i).lerp(track.get_sample_pos(i + 1), 0.5)
-			var pos := foot + out * (track.road_half_width + 5.4)
+			var pos := foot + out * (track.get_sample_half_width(i) + 5.4)
 			if scatter.is_point_blocked(pos.x, pos.z, XiamenScatterManager.BIT_BUILDING):
 				continue
 			if clear_of_track(pos, 1.3) and _ground(pos).y < pos.y + 1.3:
@@ -152,10 +152,8 @@ func clear_of_track(p: Vector3, radius: float) -> bool:
 	if not terrain_cells.is_empty() and not terrain_cells.has(Vector2i(floori(p.x / 64.0), floori(p.z / 64.0))):
 		return true
 	# A segment is at most 5.02 m. Inflate by its half-step in quadrature
-	# to cover the gap between nearest samples, including adjoining bends.
-	var margin := track.road_half_width + 1.65 + radius
-	var limit := sqrt(margin * margin + 2.55 * 2.55)
-	return world._nearest_stage_sample(p.x, p.z, limit).x >= limit
+	# to cover the gap between nearest samples using each sample's exact local half-width.
+	return not track.is_within_stage_corridor(p.x, p.z, 1.65 + radius, 2.55)
 
 
 func _place(
@@ -235,7 +233,8 @@ func _plant_edge(scatter: XiamenScatterManager, id: String, pts: Array) -> void:
 			var angle := rng.randf() * TAU
 			var wave := sin(i * 0.089 + sign_i * 2.0)
 			var bridge := xyz.size() > 3 and int(xyz[3]) != 0
-			var offset := 21.0 if bridge else 14.8
+			var edge_hw := float(xyz[4]) if xyz.size() >= 5 else 6.5
+			var offset := (edge_hw + 14.5) if bridge else (edge_hw + 8.3)
 			if i - last_feature >= 72 and i % 3 == 0:
 				var feature: String = palette[3]
 				var scale := 0.48 if feature.begins_with("bldg") or feature.ends_with("big") else 0.87
@@ -259,17 +258,17 @@ func _plant_edge(scatter: XiamenScatterManager, id: String, pts: Array) -> void:
 				if not _low and wave > -0.12 and not bridge:
 					var back := "tree_evergreen" if woodland else mid
 					var height := 1.78 + 0.46 * sin(angle) if woodland else size * 1.08
-					_place(scatter, back, p + outward * (28.0 + 5.0 * cos(angle)) - along * drift, outward, height, angle + 2.4)
+					_place(scatter, back, p + outward * (edge_hw + 21.5 + 5.0 * cos(angle)) - along * drift, outward, height, angle + 2.4)
 			# Lower branches and shrubs grow in pockets with occasional open views.
 			if woodland and not bridge and wave + 0.55 * cos(angle) > -0.18:
-				var shrub := p + outward * (16.4 + 3.4 * cos(angle)) - along * drift
+				var shrub := p + outward * (edge_hw + 9.9 + 3.4 * cos(angle)) - along * drift
 				_place(scatter, "bush_b", shrub, outward, 0.76 + 0.35 * sin(angle), angle)
 				if not _low and sin(angle) > -0.12:
 					_place(scatter, "bush_d", shrub + outward * 3.8 + along * 2.2, outward, 1.23, angle + 1.3)
 			if id in ["S3", "S4", "S5", "S7"] and not bridge and i % 5 == 0:
-				_place(scatter, "tree_green", p + outward * (33.0 + 4.0 * sin(angle)), outward, 1.2, angle)
+				_place(scatter, "tree_green", p + outward * (edge_hw + 26.5 + 4.0 * sin(angle)), outward, 1.2, angle)
 			if not bridge and wave > 0.3 and not _low and i % 3 == 1:
-				_place(scatter, "bush_c", p + outward * (15.0 + sin(angle)), outward, 0.88, angle)
+				_place(scatter, "bush_c", p + outward * (edge_hw + 8.5 + sin(angle)), outward, 0.88, angle)
 			if bridge or (i + sign_i) % (3 if _low else 2) != 0:
 				continue
 			var under: String = palette[1]
@@ -278,7 +277,7 @@ func _plant_edge(scatter: XiamenScatterManager, id: String, pts: Array) -> void:
 			elif wave < -0.35:
 				under = "bush_c"
 			var size := 0.69 + 0.18 * sin(angle)
-			_place(scatter, under, p + outward * (11.8 + cos(angle)), outward, size, angle)
+			_place(scatter, under, p + outward * (edge_hw + 5.3 + cos(angle)), outward, size, angle)
 
 
 # One opaque surface per streaming cell. UV2 stores the finish and emissive gain.
@@ -377,9 +376,10 @@ func _roadside(st: SurfaceTool, i: int, side: int) -> void:
 	var waterside := id in ["S1", "S2", "S5", "S7", "F1"]
 	var ra := track.get_sample_right(i) * side
 	var rb := track.get_sample_right(i + 1) * side
-	var width := track.road_half_width + 1.4
-	var a := track.get_sample_pos(i) + ra * width
-	var b := track.get_sample_pos(i + 1) + rb * width
+	var width_a := track.get_sample_half_width(i) + 1.4
+	var width_b := track.get_sample_half_width(i + 1) + 1.4
+	var a := track.get_sample_pos(i) + ra * width_a
+	var b := track.get_sample_pos(i + 1) + rb * width_b
 	var bridge: bool = track.samples[i].kind == "bridge"
 	var bend := (track.get_sample_fwd(i + 1) - track.get_sample_fwd(i)).dot(ra)
 	var outside := bend < -0.075 or _chevrons.has(Vector2i(i, side))

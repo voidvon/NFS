@@ -328,8 +328,9 @@ def build_grid_surface(
                 continue
             base_deck = (ay + (by - ay) * t) + TRACK_Y_OFFSET
             top_req = base_deck + center_req
-            # Flat crest across vault width (0..15m), smooth cosine hillside shoulder (15..58m)
-            bell_t = np.clip((d - 15.0) / 43.0, 0.0, 1.0)
+            # Flat crest across vault width (0..hw+4m), smooth cosine hillside shoulder out to 58m
+            flat_r = float(seg.get("half_w", TRACK_HALF_W)) + 4.0
+            bell_t = np.clip((d - flat_r) / max(58.0 - flat_r, 1.0), 0.0, 1.0)
             bell = np.power(0.5 * (1.0 + np.cos(math.pi * bell_t)), 1.35)
             local_base = yy[iz0:iz1, ix0:ix1]
             # Only lift vertices whose natural z=14 terrain falls below the cover envelope.
@@ -353,15 +354,16 @@ def build_grid_surface(
     # so diagonal terrain triangles NEVER poke up through the asphalt deck or bury the car!
     # Crucially, never let approach road segments recess mountain vertices BEHIND a tunnel portal plane!
     if recess_open and open_samples:
-        core_margin = (TRACK_HALF_W + 8.0) if is_fine else (TRACK_HALF_W + 24.0)
+        extra_core = 8.0 if is_fine else 24.0
         sh_width = 12.0 if is_fine else 14.0
-        max_margin = core_margin + sh_width
         min_d_arr = np.full(yy.shape, 999.0, dtype=np.float32)
         ref_y_arr = yy.copy()
+        open_hw_arr = np.full(yy.shape, TRACK_HALF_W, dtype=np.float32)
         for seg in open_samples:
             ax, az, ay = seg["ax"], seg["az"], seg["ay"]
             bx, bz, by = seg["bx"], seg["bz"], seg["by"]
-            pad_r = max_margin + 6.0
+            hw_seg = float(seg.get("half_w", TRACK_HALF_W))
+            pad_r = hw_seg + extra_core + sh_width + 6.0
             minx, maxx = min(ax, bx) - pad_r, max(ax, bx) + pad_r
             minz, maxz = min(az, bz) - pad_r, max(az, bz) + pad_r
             ix0 = max(0, int(np.searchsorted(xs, minx)) - 1)
@@ -389,16 +391,21 @@ def build_grid_surface(
                 ry = (ay + (by - ay) * t).astype(np.float32)
                 ry_slice = ref_y_arr[iz0:iz1, ix0:ix1]
                 ry_slice[better] = ry[better]
+                hw_slice = open_hw_arr[iz0:iz1, ix0:ix1]
+                hw_slice[better] = hw_seg
                 min_d_arr[iz0:iz1, ix0:ix1] = cur
                 ref_y_arr[iz0:iz1, ix0:ix1] = ry_slice
+                open_hw_arr[iz0:iz1, ix0:ix1] = hw_slice
 
+        core_margin = open_hw_arr + extra_core
+        max_margin = core_margin + sh_width
         in_core = (min_d_arr < core_margin) & land
         in_shoulder = (min_d_arr >= core_margin) & (min_d_arr < max_margin) & land
         core_drop = 0.90 if is_fine else 1.65
         sh_drop = 0.65 if is_fine else 1.15
         yy = np.where(in_core, np.minimum(yy, ref_y_arr - core_drop), yy)
         if np.any(in_shoulder):
-            w = 1.0 - (min_d_arr[in_shoulder] - core_margin) / sh_width
+            w = 1.0 - (min_d_arr[in_shoulder] - core_margin[in_shoulder]) / sh_width
             w = np.clip(w, 0.0, 1.0)
             target = np.minimum(yy[in_shoulder], ref_y_arr[in_shoulder] - sh_drop)
             yy[in_shoulder] = yy[in_shoulder] * (1.0 - w) + target * w
@@ -612,16 +619,17 @@ def build_grid_surface(
             along_b = rbx * best_pg["ifx"] + rbz * best_pg["ifz"]
             lat_a = -rax * best_pg["ifz"] + raz * best_pg["ifx"]
             lat_b = -rbx * best_pg["ifz"] + rbz * best_pg["ifx"]
+            bore_r = float(best_pg.get("hw", TRACK_HALF_W)) + 3.5
             edge_min_lat = 0.0 if (lat_a * lat_b <= 0.0) else min(abs(lat_a), abs(lat_b))
-            edge_touches_bore = edge_min_lat < 14.5
+            edge_touches_bore = edge_min_lat < bore_r
 
             def drop_y(vy: float, along: float, lat: float) -> float:
-                if edge_touches_bore or abs(lat) < 14.5:
+                if edge_touches_bore or abs(lat) < bore_r:
                     if along < -1.0 and max(along_a, along_b) < -1.0:
                         return vy
                     # Behind/atop portal concrete headwall: stop safely inside concrete lintel (11.8m > 7.4m clear)
                     return min(vy, deck_y + 11.8)
-                # Outside wing walls (entire edge |lat| >= 14.5m): drop cleanly below road deck to seal side flanks
+                # Outside wing walls (entire edge |lat| >= bore_r): drop cleanly below road deck to seal side flanks
                 return min(vy, deck_y - 2.6)
 
             ay_b = drop_y(ay, along_a, lat_a)
@@ -802,6 +810,7 @@ def main() -> int:
             "px": float(s0["x"]), "pz": float(s0["z"]),
             "ifx": float(s0["fx"]), "ifz": float(s0["fz"]),
             "deck_y": float(s0["y"]) + TRACK_Y_OFFSET,
+            "hw": float(s0.get("hw", TRACK_HALF_W)),
         })
         # Exit portal: inward direction is -f
         s1 = samples[i1]
@@ -809,6 +818,7 @@ def main() -> int:
             "px": float(s1["x"]), "pz": float(s1["z"]),
             "ifx": -float(s1["fx"]), "ifz": -float(s1["fz"]),
             "deck_y": float(s1["y"]) + TRACK_Y_OFFSET,
+            "hw": float(s1.get("hw", TRACK_HALF_W)),
         })
         for k in range(i0, i1):
             a, b = samples[k], samples[k + 1]
@@ -834,7 +844,7 @@ def main() -> int:
                 covered_segs.append({
                     "ax": float(a["x"]), "az": float(a["z"]), "ay": float(a["y"]),
                     "bx": float(b["x"]), "bz": float(b["z"]), "by": float(b["y"]),
-                    "half_w": TRACK_HALF_W,
+                    "half_w": max(float(a.get("hw", TRACK_HALF_W)), float(b.get("hw", TRACK_HALF_W))),
                     "cover_h": float(cover_h),
                 })
 
@@ -844,7 +854,7 @@ def main() -> int:
             open_segs.append({
                 "ax": float(a["x"]), "az": float(a["z"]), "ay": float(a["y"]),
                 "bx": float(b["x"]), "bz": float(b["z"]), "by": float(b["y"]),
-                "half_w": TRACK_HALF_W,
+                "half_w": max(float(a.get("hw", TRACK_HALF_W)), float(b.get("hw", TRACK_HALF_W))),
             })
 
     # Load city roads inside bounding box of all mountain tunnels (+650m margin)
@@ -874,10 +884,12 @@ def main() -> int:
                 br_b = int(pb[3]) if len(pb) > 3 else 0
                 if br_a == 1 and br_b == 1:
                     continue
+                hw_a = float(pa[5]) if len(pa) >= 6 else hw_s
+                hw_b = float(pb[5]) if len(pb) >= 6 else hw_s
                 stage_open_segs.append({
                     "ax": float(pa[0]), "az": float(pa[2]), "ay": float(pa[1]),
                     "bx": float(pb[0]), "bz": float(pb[2]), "by": float(pb[1]),
-                    "half_w": hw_s,
+                    "half_w": max(hw_a, hw_b),
                 })
         for se in snet.get("shared_edges", []):
             pts_e = se.get("pts", [])
@@ -920,15 +932,16 @@ def main() -> int:
     cutout_segs: List[dict] = []
     fine_rects: List[Tuple[float, float, float, float]] = []
 
-    def add_cutout_range(i0: int, i1: int, half_w: float) -> None:
+    def add_cutout_range(i0: int, i1: int, pad_extra: float) -> None:
         a_i = max(0, i0)
         b_i = min(len(samples) - 1, i1)
         for k in range(a_i, b_i):
             a, b = samples[k], samples[k + 1]
+            hw_seg = max(float(a.get("hw", TRACK_HALF_W)), float(b.get("hw", TRACK_HALF_W)))
             cutout_segs.append({
                 "ax": float(a["x"]), "az": float(a["z"]),
                 "bx": float(b["x"]), "bz": float(b["z"]),
-                "half_w": half_w,
+                "half_w": hw_seg + pad_extra,
             })
 
     def add_patch_for_range(i0: int, i1: int, pad: float = 44.0) -> None:
@@ -946,8 +959,8 @@ def main() -> int:
             ci0 = int(t["covered_start_idx"])
             ci1 = int(t["covered_end_idx"])
             ri1 = int(t["ramp_end_idx"])
-            add_cutout_range(ri0 - 1, ci0 + 1, TRACK_HALF_W + 2.4)
-            add_cutout_range(ci1 - 1, ri1 + 1, TRACK_HALF_W + 2.4)
+            add_cutout_range(ri0 - 1, ci0 + 1, 2.4)
+            add_cutout_range(ci1 - 1, ri1 + 1, 2.4)
             add_patch_for_range(ri0 - 1, ci0 + 1, pad=44.0)
             add_patch_for_range(ci1 - 1, ri1 + 1, pad=44.0)
         else:
@@ -955,8 +968,8 @@ def main() -> int:
             i1 = int(t["end_idx"])
             # Cut ONLY the tight mouth slice right at the portal headwall (NOT 24m out onto the approach bridge!),
             # eliminating blue ocean slits beside approach roads while our rock-cut skirt seals behind the lintel.
-            add_cutout_range(max(0, i0 - 1), min(i1, i0 + 1), TRACK_HALF_W + 1.4)
-            add_cutout_range(max(i0, i1 - 1), min(len(samples) - 1, i1 + 1), TRACK_HALF_W + 1.4)
+            add_cutout_range(max(0, i0 - 1), min(i1, i0 + 1), 1.4)
+            add_cutout_range(max(i0, i1 - 1), min(len(samples) - 1, i1 + 1), 1.4)
             # Full-length crisp 12m patch covering the entire mountain tunnel & ridge flank
             add_patch_for_range(i0 - 6, i1 + 6, pad=126.0)
 
@@ -966,7 +979,7 @@ def main() -> int:
         ta, tb = m_tunnels[idx], m_tunnels[idx + 1]
         if 0.0 < float(tb["start_s"]) - float(ta["end_s"]) < 100.0:
             g0, g1 = int(ta["end_idx"]), int(tb["start_idx"])
-            add_cutout_range(g0, g1, TRACK_HALF_W + 2.0)
+            add_cutout_range(g0, g1, 2.0)
             add_patch_for_range(g0 - 3, g1 + 3, pad=72.0)
 
     # Include mountain stage fine patches in the 12m watertight patch set (snaps to exact 36m coarse grid!)

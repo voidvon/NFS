@@ -21,9 +21,9 @@ const ICON_STAR_EMPTY: Texture2D = preload("res://assets/ui/race_select/icon_sta
 
 const BASE_DARK_BG := Color(0.067, 0.090, 0.110, 1.0)
 
-const CARD_GAP := 19
-const CARD_SELECTED_H := 154.0
-const CARD_UNSELECTED_H := 124.0
+const CARD_GAP := 16
+const CARD_SELECTED_H := 170.0
+const CARD_UNSELECTED_H := 134.0
 
 const HERO_SLIDE_OFF_X := -760.0
 const TOP_RIGHT_SLIDE_OFF_X := 360.0
@@ -88,6 +88,9 @@ var _enter_btn_label: Label
 var _enter_btn_arrow_wrap: Control
 var _enter_btn_arrow: TextureRect
 var _enter_btn_lock: TextureRect
+var _record_card: PanelContainer
+var _record_kicker_label: Label
+var _record_value_label: Label
 
 # Bottom carousel nodes
 var _bottom_anchor: Control
@@ -127,6 +130,8 @@ func _ready() -> void:
 	_build_settings_overlay()
 
 	_apply_stage_selection(_selected_idx, false)
+	if not GameState.progress_changed.is_connected(_on_progress_changed):
+		GameState.progress_changed.connect(_on_progress_changed)
 
 	if overlay_mode:
 		_is_open = false
@@ -140,6 +145,15 @@ func _ready() -> void:
 		start_background_preload()
 		if play_standalone_intro:
 			_play_standalone_intro_deferred()
+
+
+func _exit_tree() -> void:
+	if GameState.progress_changed.is_connected(_on_progress_changed):
+		GameState.progress_changed.disconnect(_on_progress_changed)
+
+
+func _on_progress_changed() -> void:
+	_apply_stage_selection(_selected_idx, false)
 
 
 func _update_process_state() -> void:
@@ -849,7 +863,7 @@ func _build_top_right_controls() -> void:
 	_top_right_nav.offset_top = 44.0
 	_top_right_nav.offset_bottom = 92.0
 	_top_right_nav.offset_right = -72.0
-	_top_right_nav.offset_left = -280.0
+	_top_right_nav.offset_left = -310.0
 	_top_right_nav.alignment = BoxContainer.ALIGNMENT_END
 	_top_right_nav.add_theme_constant_override("separation", 14)
 	_top_right_anchor.add_child(_top_right_nav)
@@ -876,7 +890,7 @@ func _build_top_right_controls() -> void:
 	# Back to Home button ("← 返回主页") — matched 48px height & sharp white style with Home
 	_back_btn = Button.new()
 	_back_btn.name = "BackHomeBtn"
-	_back_btn.custom_minimum_size = Vector2(140.0, 48.0)
+	_back_btn.custom_minimum_size = Vector2(158.0, 48.0)
 	_back_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_back_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_back_btn.focus_mode = Control.FOCUS_NONE
@@ -906,7 +920,7 @@ func _build_top_right_controls() -> void:
 	back_inner.add_child(back_arrow_wrap)
 
 	_back_arrow = TextureRect.new()
-	_back_arrow.position = Vector2(0.0, 0.0)
+	_back_arrow.position = Vector2(0.0, -1.5)
 	_back_arrow.size = Vector2(20.0, 20.0)
 	_back_arrow.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_back_arrow.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
@@ -931,8 +945,8 @@ func _build_top_right_controls() -> void:
 	_back_lbl = Label.new()
 	_back_lbl.text = back_button_text
 	_back_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_back_lbl.add_theme_font_override("font", UI_FONT)
-	_back_lbl.add_theme_font_size_override("font_size", 16)
+	_back_lbl.add_theme_font_override("font", UI_BOLD_FONT)
+	_back_lbl.add_theme_font_size_override("font_size", 20)
 	_back_lbl.add_theme_color_override("font_color", Color(0.067, 0.075, 0.094, 1.0))
 	back_inner.add_child(_back_lbl)
 
@@ -995,7 +1009,7 @@ func _build_hero_block() -> void:
 	_hero_root.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	_hero_root.offset_left = 56.0
 	_hero_root.offset_top = 0.0
-	_hero_root.offset_right = 760.0
+	_hero_root.offset_right = 960.0
 	_hero_root.offset_bottom = 480.0
 	_hero_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hero_anchor.add_child(_hero_root)
@@ -1003,7 +1017,7 @@ func _build_hero_block() -> void:
 	# Cyan architectural accent rail + animated >>> chevrons right above Kicker
 	_hero_accent_fx = Control.new()
 	_hero_accent_fx.name = "HeroAccentFx"
-	_hero_accent_fx.position = Vector2(0.0, 120.0)
+	_hero_accent_fx.position = Vector2(0.0, 108.0)
 	_hero_accent_fx.size = Vector2(180.0, 12.0)
 	_hero_accent_fx.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hero_accent_fx.draw.connect(_draw_hero_accent_fx)
@@ -1012,17 +1026,21 @@ func _build_hero_block() -> void:
 	# Kicker: "01 / 08 · 鹭岛环岛赛事"
 	_kicker_label = Label.new()
 	_kicker_label.name = "KickerLabel"
-	_kicker_label.position = Vector2(0.0, 138.0)
+	_kicker_label.position = Vector2(0.0, 126.0)
 	_kicker_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_kicker_label.add_theme_font_override("font", UI_FONT)
-	_kicker_label.add_theme_font_size_override("font_size", 20)
-	_kicker_label.add_theme_color_override("font_color", Color(0.84, 0.87, 0.91, 0.92))
+	_kicker_label.add_theme_font_override("font", UI_BOLD_FONT)
+	_kicker_label.add_theme_font_size_override("font_size", 24)
+	_kicker_label.add_theme_color_override("font_color", Color(0.88, 0.91, 0.95, 0.94))
+	_kicker_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.62))
+	_kicker_label.add_theme_constant_override("shadow_offset_x", 0)
+	_kicker_label.add_theme_constant_override("shadow_offset_y", 2)
+	_kicker_label.add_theme_constant_override("shadow_outline_size", 3)
 	_hero_root.add_child(_kicker_label)
 
 	# Hero Title: "环岛极速赛"
 	_hero_title_label = Label.new()
 	_hero_title_label.name = "HeroTitleLabel"
-	_hero_title_label.position = Vector2(-3.0, 174.0)
+	_hero_title_label.position = Vector2(-3.0, 164.0)
 	_hero_title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hero_title_label.add_theme_font_override("font", TITLE_FONT)
 	_hero_title_label.add_theme_font_size_override("font_size", 104)
@@ -1035,17 +1053,21 @@ func _build_hero_block() -> void:
 	# English Subtitle: "ISLAND CIRCUIT · STAGE 01"
 	_subtitle_en_label = Label.new()
 	_subtitle_en_label.name = "SubtitleEnLabel"
-	_subtitle_en_label.position = Vector2(1.0, 290.0)
+	_subtitle_en_label.position = Vector2(1.0, 282.0)
 	_subtitle_en_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_subtitle_en_label.add_theme_font_override("font", UI_FONT)
-	_subtitle_en_label.add_theme_font_size_override("font_size", 16)
-	_subtitle_en_label.add_theme_color_override("font_color", Color(0.76, 0.79, 0.83, 0.86))
+	_subtitle_en_label.add_theme_font_override("font", UI_BOLD_FONT)
+	_subtitle_en_label.add_theme_font_size_override("font_size", 20)
+	_subtitle_en_label.add_theme_color_override("font_color", Color(0.82, 0.86, 0.91, 0.92))
+	_subtitle_en_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.62))
+	_subtitle_en_label.add_theme_constant_override("shadow_offset_x", 0)
+	_subtitle_en_label.add_theme_constant_override("shadow_offset_y", 2)
+	_subtitle_en_label.add_theme_constant_override("shadow_outline_size", 3)
 	_hero_root.add_child(_subtitle_en_label)
 
 	# Meta Row: "海滨环岛路 · 全长 4.2 KM · 难度 ★★☆☆☆ · 目标: 前 3 名"
 	_meta_row = HBoxContainer.new()
 	_meta_row.name = "MetaRow"
-	_meta_row.position = Vector2(1.0, 331.0)
+	_meta_row.position = Vector2(1.0, 323.0)
 	_meta_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_meta_row.add_theme_constant_override("separation", 0)
 	_hero_root.add_child(_meta_row)
@@ -1053,25 +1075,29 @@ func _build_hero_block() -> void:
 	_meta_left_label = Label.new()
 	_meta_left_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_meta_left_label.add_theme_font_override("font", UI_FONT)
-	_meta_left_label.add_theme_font_size_override("font_size", 15)
-	_meta_left_label.add_theme_color_override("font_color", Color(0.84, 0.87, 0.91, 0.90))
+	_meta_left_label.add_theme_font_size_override("font_size", 20)
+	_meta_left_label.add_theme_color_override("font_color", Color(0.92, 0.95, 0.98, 0.96))
+	_meta_left_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.72))
+	_meta_left_label.add_theme_constant_override("shadow_offset_x", 0)
+	_meta_left_label.add_theme_constant_override("shadow_offset_y", 2)
+	_meta_left_label.add_theme_constant_override("shadow_outline_size", 4)
 	_meta_row.add_child(_meta_left_label)
 
 	var stars_margin := MarginContainer.new()
 	stars_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stars_margin.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	stars_margin.add_theme_constant_override("margin_top", 1)
+	stars_margin.add_theme_constant_override("margin_bottom", 3)
 	_meta_row.add_child(stars_margin)
 
 	_stars_row = HBoxContainer.new()
 	_stars_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_stars_row.add_theme_constant_override("separation", 2)
+	_stars_row.add_theme_constant_override("separation", 3)
 	stars_margin.add_child(_stars_row)
 
 	for i in range(5):
 		var star := TextureRect.new()
-		star.custom_minimum_size = Vector2(14.0, 14.0)
-		star.pivot_offset = Vector2(7.0, 7.0)
+		star.custom_minimum_size = Vector2(18.0, 18.0)
+		star.pivot_offset = Vector2(9.0, 9.0)
 		star.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		star.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		star.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1080,20 +1106,54 @@ func _build_hero_block() -> void:
 	_meta_right_label = Label.new()
 	_meta_right_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_meta_right_label.add_theme_font_override("font", UI_FONT)
-	_meta_right_label.add_theme_font_size_override("font_size", 15)
-	_meta_right_label.add_theme_color_override("font_color", Color(0.84, 0.87, 0.91, 0.90))
+	_meta_right_label.add_theme_font_size_override("font_size", 20)
+	_meta_right_label.add_theme_color_override("font_color", Color(0.92, 0.95, 0.98, 0.96))
+	_meta_right_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.72))
+	_meta_right_label.add_theme_constant_override("shadow_offset_x", 0)
+	_meta_right_label.add_theme_constant_override("shadow_offset_y", 2)
+	_meta_right_label.add_theme_constant_override("shadow_outline_size", 4)
 	_meta_row.add_child(_meta_right_label)
 
 	# Primary CTA Button: "进入比赛 →"
 	_enter_btn = Button.new()
 	_enter_btn.name = "EnterRaceBtn"
-	_enter_btn.position = Vector2(0.0, 385.0)
-	_enter_btn.size = Vector2(194.0, 59.0)
-	_enter_btn.custom_minimum_size = Vector2(194.0, 59.0)
+	_enter_btn.position = Vector2(0.0, 376.0)
+	_enter_btn.size = Vector2(218.0, 62.0)
+	_enter_btn.custom_minimum_size = Vector2(218.0, 62.0)
 	_enter_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_enter_btn.focus_mode = Control.FOCUS_NONE
 	_enter_btn.pressed.connect(_on_enter_race_pressed)
 	_hero_root.add_child(_enter_btn)
+
+	# Saved Stage Progress & Best Record card beside CTA button (0px sharp corners)
+	_record_card = PanelContainer.new()
+	_record_card.name = "StageRecordCard"
+	_record_card.position = Vector2(232.0, 376.0)
+	_record_card.custom_minimum_size = Vector2(244.0, 62.0)
+	_record_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hero_root.add_child(_record_card)
+
+	var rec_vb := VBoxContainer.new()
+	rec_vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	rec_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rec_vb.add_theme_constant_override("separation", 3)
+	_record_card.add_child(rec_vb)
+
+	_record_kicker_label = Label.new()
+	_record_kicker_label.text = "关卡进度 · STAGE RECORD"
+	_record_kicker_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_record_kicker_label.add_theme_font_override("font", UI_BOLD_FONT)
+	_record_kicker_label.add_theme_font_size_override("font_size", 11)
+	_record_kicker_label.add_theme_color_override("font_color", Color(0.68, 0.78, 0.86, 0.90))
+	rec_vb.add_child(_record_kicker_label)
+
+	_record_value_label = Label.new()
+	_record_value_label.text = "尚未挑战 · 暂无成绩"
+	_record_value_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_record_value_label.add_theme_font_override("font", UI_BOLD_FONT)
+	_record_value_label.add_theme_font_size_override("font_size", 17)
+	_record_value_label.add_theme_color_override("font_color", Color(0.95, 0.97, 1.0, 0.96))
+	rec_vb.add_child(_record_value_label)
 
 	_hero_slide_items = [
 		{"node": _hero_accent_fx, "rest_x": 0.0},
@@ -1102,6 +1162,7 @@ func _build_hero_block() -> void:
 		{"node": _subtitle_en_label, "rest_x": 1.0},
 		{"node": _meta_row, "rest_x": 1.0},
 		{"node": _enter_btn, "rest_x": 0.0},
+		{"node": _record_card, "rest_x": 232.0},
 	]
 
 	_enter_btn_fx = UiMotionFxScript.attach_card_fx(
@@ -1125,7 +1186,8 @@ func _build_hero_block() -> void:
 	cta_center.add_child(cta_inner)
 
 	_enter_btn_lock = TextureRect.new()
-	_enter_btn_lock.custom_minimum_size = Vector2(16.0, 16.0)
+	_enter_btn_lock.custom_minimum_size = Vector2(20.0, 20.0)
+	_enter_btn_lock.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_enter_btn_lock.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_enter_btn_lock.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_enter_btn_lock.texture = ICON_LOCK
@@ -1138,19 +1200,19 @@ func _build_hero_block() -> void:
 	_enter_btn_label.text = "进入比赛"
 	_enter_btn_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_enter_btn_label.add_theme_font_override("font", UI_BOLD_FONT)
-	_enter_btn_label.add_theme_font_size_override("font_size", 22)
+	_enter_btn_label.add_theme_font_size_override("font_size", 27)
 	_enter_btn_label.add_theme_color_override("font_color", Color(0.075, 0.094, 0.118, 1.0))
 	cta_inner.add_child(_enter_btn_label)
 
 	_enter_btn_arrow_wrap = Control.new()
-	_enter_btn_arrow_wrap.custom_minimum_size = Vector2(24.0, 24.0)
+	_enter_btn_arrow_wrap.custom_minimum_size = Vector2(26.0, 26.0)
 	_enter_btn_arrow_wrap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_enter_btn_arrow_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cta_inner.add_child(_enter_btn_arrow_wrap)
 
 	_enter_btn_arrow = TextureRect.new()
-	_enter_btn_arrow.position = Vector2(1.0, 3.0)
-	_enter_btn_arrow.size = Vector2(20.0, 20.0)
+	_enter_btn_arrow.position = Vector2(1.0, 0.0)
+	_enter_btn_arrow.size = Vector2(22.0, 22.0)
 	_enter_btn_arrow.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_enter_btn_arrow.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_enter_btn_arrow.texture = ICON_ARROW_RIGHT
@@ -1183,8 +1245,8 @@ func _build_stage_selector_strip() -> void:
 	_bottom_wrap.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	_bottom_wrap.offset_left = 56.0
 	_bottom_wrap.offset_right = -56.0
-	_bottom_wrap.offset_top = -234.0
-	_bottom_wrap.offset_bottom = -42.0
+	_bottom_wrap.offset_top = -256.0
+	_bottom_wrap.offset_bottom = -34.0
 	_bottom_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_bottom_anchor.add_child(_bottom_wrap)
 
@@ -1195,8 +1257,11 @@ func _build_stage_selector_strip() -> void:
 	_section_label.text = "关卡选择"
 	_section_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_section_label.add_theme_font_override("font", UI_BOLD_FONT)
-	_section_label.add_theme_font_size_override("font_size", 19)
-	_section_label.add_theme_color_override("font_color", Color(0.97, 0.98, 0.99, 0.96))
+	_section_label.add_theme_font_size_override("font_size", 26)
+	_section_label.add_theme_color_override("font_color", Color(0.97, 0.98, 0.99, 0.98))
+	_section_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.45))
+	_section_label.add_theme_constant_override("shadow_offset_x", 0)
+	_section_label.add_theme_constant_override("shadow_offset_y", 2)
 	_bottom_wrap.add_child(_section_label)
 
 	# Strip host (height 154px, starting right under "关卡选择")
@@ -1243,7 +1308,6 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 
 	var btn := Button.new()
 	btn.name = "StageCard_%02d" % (idx + 1)
-	btn.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.pressed.connect(
@@ -1254,6 +1318,11 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 			_apply_stage_selection(idx, true)
 	)
 	slot.add_child(btn)
+	btn.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	btn.offset_left = 0.0
+	btn.offset_top = 0.0
+	btn.offset_right = 0.0
+	btn.offset_bottom = 0.0
 
 	var margin := MarginContainer.new()
 	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -1314,6 +1383,36 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 	curve_thumb_tex.visible = curve_thumb_tex.texture != null
 	curve_margin.add_child(curve_thumb_tex)
 
+	# Sharp 0px cleared status tag inside preview corner
+	var clear_badge := PanelContainer.new()
+	clear_badge.name = "ClearedBadge"
+	clear_badge.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	clear_badge.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	clear_badge.offset_left = -5.0
+	clear_badge.offset_right = -5.0
+	clear_badge.offset_top = 5.0
+	clear_badge.offset_bottom = 22.0
+	clear_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	clear_badge.visible = false
+	var cb_sb := StyleBoxFlat.new()
+	cb_sb.bg_color = Color(0.055, 0.082, 0.118, 0.88)
+	cb_sb.border_width_left = 2
+	cb_sb.border_color = UiMotionFxScript.COLOR_CYAN
+	cb_sb.content_margin_left = 6.0
+	cb_sb.content_margin_right = 6.0
+	cb_sb.content_margin_top = 1.0
+	cb_sb.content_margin_bottom = 1.0
+	clear_badge.add_theme_stylebox_override("panel", cb_sb)
+	preview_stack.add_child(clear_badge)
+
+	var clear_badge_lbl := Label.new()
+	clear_badge_lbl.text = "已通关"
+	clear_badge_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	clear_badge_lbl.add_theme_font_override("font", UI_BOLD_FONT)
+	clear_badge_lbl.add_theme_font_size_override("font_size", 10)
+	clear_badge_lbl.add_theme_color_override("font_color", UiMotionFxScript.COLOR_CYAN)
+	clear_badge.add_child(clear_badge_lbl)
+
 	# Footer labels block
 	var footer_margin := MarginContainer.new()
 	footer_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1321,12 +1420,12 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 
 	var footer_vb := VBoxContainer.new()
 	footer_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	footer_vb.add_theme_constant_override("separation", 1)
+	footer_vb.add_theme_constant_override("separation", 2)
 	footer_margin.add_child(footer_vb)
 
 	var title_row := HBoxContainer.new()
 	title_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	title_row.add_theme_constant_override("separation", 5)
+	title_row.add_theme_constant_override("separation", 4)
 	footer_vb.add_child(title_row)
 
 	var title_lbl := Label.new()
@@ -1335,24 +1434,32 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 	)
 	title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	title_lbl.add_theme_font_override("font", UI_FONT)
-	title_lbl.add_theme_font_size_override("font_size", 13)
+	title_lbl.add_theme_font_size_override("font_size", 18)
 	title_row.add_child(title_lbl)
 
+	var lock_wrap := MarginContainer.new()
+	lock_wrap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	lock_wrap.add_theme_constant_override("margin_bottom", 3)
+	lock_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title_row.add_child(lock_wrap)
+
 	var lock_icon := TextureRect.new()
-	lock_icon.custom_minimum_size = Vector2(11.0, 11.0)
+	lock_icon.custom_minimum_size = Vector2(13.0, 13.0)
 	lock_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	lock_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	lock_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	lock_icon.texture = ICON_LOCK
 	lock_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	title_row.add_child(lock_icon)
+	lock_wrap.add_child(lock_icon)
 
 	var sub_lbl := Label.new()
 	sub_lbl.text = "当前关卡"
+	sub_lbl.clip_text = true
+	sub_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	sub_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	sub_lbl.add_theme_font_override("font", UI_FONT)
-	sub_lbl.add_theme_font_size_override("font_size", 11)
-	sub_lbl.add_theme_color_override("font_color", Color(0.45, 0.49, 0.55, 1.0))
+	sub_lbl.add_theme_font_size_override("font_size", 15)
+	sub_lbl.add_theme_color_override("font_color", Color(0.36, 0.40, 0.46, 1.0))
 	footer_vb.add_child(sub_lbl)
 
 	# Sharp 0px sheen & top cyan accent bar overlay for stage card
@@ -1379,8 +1486,11 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 		"footer_margin": footer_margin,
 		"title_row": title_row,
 		"title_lbl": title_lbl,
+		"lock_wrap": lock_wrap,
 		"lock_icon": lock_icon,
 		"sub_lbl": sub_lbl,
+		"clear_badge": clear_badge,
+		"clear_badge_lbl": clear_badge_lbl,
 		"fx": card_fx,
 		"hover_tw": null,
 	}
@@ -1538,6 +1648,7 @@ func _play_hero_stage_switch_anim(dir: float, diff_stars: int) -> void:
 		{"node": _hero_title_label, "rest_x": -3.0},
 		{"node": _subtitle_en_label, "rest_x": 1.0},
 		{"node": _meta_row, "rest_x": 1.0},
+		{"node": _record_card, "rest_x": 232.0},
 	]
 	for i in range(anim_rows.size()):
 		var node := anim_rows[i]["node"] as Control
@@ -1606,6 +1717,13 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 	)
 	_meta_right_label.text = " · 目标: 前 %d 名" % int(stage.get("target_rank", 3))
 
+	var cleared_total := GameState.get_cleared_stage_count()
+	if _section_label != null:
+		_section_label.text = "关卡选择  ·  已通关 %d / %d" % [cleared_total, _stages.size()]
+
+	var stage_rec := GameState.get_stage_progress(str(stage.get("id", "")))
+	_update_hero_record_card(stage_rec)
+
 	var diff := clampi(int(stage.get("difficulty", 2)), 0, 5)
 	for i in range(_stars_row.get_child_count()):
 		var star := _stars_row.get_child(i) as TextureRect
@@ -1659,9 +1777,20 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 		var footer_margin := entry["footer_margin"] as MarginContainer
 		var title_row := entry["title_row"] as HBoxContainer
 		var title_lbl := entry["title_lbl"] as Label
+		var lock_wrap := entry["lock_wrap"] as MarginContainer
 		var lock_icon := entry["lock_icon"] as TextureRect
 		var sub_lbl := entry["sub_lbl"] as Label
+		var clear_badge := entry["clear_badge"] as PanelContainer
+		var clear_badge_lbl := entry["clear_badge_lbl"] as Label
 		var card_fx := entry["fx"] as UiMotionFxScript.CardSheenOverlay
+		var st_rec := GameState.get_stage_progress(str(_stages[ci].get("id", "")))
+		var is_cleared := bool(st_rec.get("cleared", false))
+		var best_rank := int(st_rec.get("best_rank", 0))
+
+		if clear_badge != null:
+			clear_badge.visible = is_cleared
+			if is_cleared and clear_badge_lbl != null:
+				clear_badge_lbl.text = "第 %d 名" % best_rank if best_rank > 0 else "已通关"
 
 		var target_h := CARD_SELECTED_H if is_sel else CARD_UNSELECTED_H
 		if animate:
@@ -1685,35 +1814,45 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 			margin.add_theme_constant_override("margin_right", 7)
 			margin.add_theme_constant_override("margin_top", 7)
 			margin.add_theme_constant_override("margin_bottom", 8)
-			vb.add_theme_constant_override("separation", 7)
+			vb.add_theme_constant_override("separation", 6)
 			preview_panel.add_theme_stylebox_override("panel", _sb_preview_selected)
 			var has_bg_thumb := bg_thumb_tex.texture != null
 			bg_thumb_tex.visible = has_bg_thumb
 			curve_margin.visible = not has_bg_thumb
 			curve_thumb_tex.modulate = Color(1.0, 1.0, 1.0, 0.96)
-			footer_margin.add_theme_constant_override("margin_left", 3)
-			footer_margin.add_theme_constant_override("margin_right", 3)
-			footer_margin.add_theme_constant_override("margin_top", 2)
-			footer_margin.add_theme_constant_override("margin_bottom", 2)
+			footer_margin.add_theme_constant_override("margin_left", 2)
+			footer_margin.add_theme_constant_override("margin_right", 2)
+			footer_margin.add_theme_constant_override("margin_top", 1)
+			footer_margin.add_theme_constant_override("margin_bottom", 1)
 			title_row.alignment = BoxContainer.ALIGNMENT_BEGIN
-			title_lbl.add_theme_font_override("font", UI_BOLD_FONT)
-			title_lbl.add_theme_font_size_override("font_size", 13)
+			title_lbl.add_theme_font_override("font", UI_FONT)
+			title_lbl.add_theme_font_size_override("font_size", 18)
 			title_lbl.add_theme_color_override("font_color", Color(0.08, 0.10, 0.13, 1.0))
+			lock_wrap.visible = not is_open
 			lock_icon.visible = not is_open
 			lock_icon.modulate = Color(0.36, 0.40, 0.46, 0.90)
 			sub_lbl.visible = true
-			sub_lbl.text = "当前关卡" if is_open else "通关前置解锁"
+			if not is_open:
+				sub_lbl.text = "通关前置解锁"
+			elif is_cleared and best_rank > 0:
+				sub_lbl.text = "已通关 · 第%d名" % best_rank
+			elif is_cleared:
+				sub_lbl.text = "已通关"
+			elif best_rank > 0:
+				sub_lbl.text = "最佳 · 第%d名" % best_rank
+			else:
+				sub_lbl.text = "当前关卡"
 		else:
 			if card_fx != null:
 				card_fx.set_pinned(false, animate)
 			btn.add_theme_stylebox_override("normal", _sb_card_unselected)
 			btn.add_theme_stylebox_override("hover", _sb_card_unselected_hover)
 			btn.add_theme_stylebox_override("pressed", _sb_card_unselected_hover)
-			margin.add_theme_constant_override("margin_left", 8)
-			margin.add_theme_constant_override("margin_right", 8)
-			margin.add_theme_constant_override("margin_top", 8)
-			margin.add_theme_constant_override("margin_bottom", 9)
-			vb.add_theme_constant_override("separation", 8)
+			margin.add_theme_constant_override("margin_left", 6)
+			margin.add_theme_constant_override("margin_right", 6)
+			margin.add_theme_constant_override("margin_top", 7)
+			margin.add_theme_constant_override("margin_bottom", 8)
+			vb.add_theme_constant_override("separation", 6)
 			preview_panel.add_theme_stylebox_override("panel", _sb_preview_unselected)
 			bg_thumb_tex.visible = false
 			curve_margin.visible = curve_thumb_tex.texture != null
@@ -1724,13 +1863,63 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 			footer_margin.add_theme_constant_override("margin_bottom", 0)
 			title_row.alignment = BoxContainer.ALIGNMENT_CENTER
 			title_lbl.add_theme_font_override("font", UI_FONT)
-			title_lbl.add_theme_font_size_override("font_size", 13)
-			title_lbl.add_theme_color_override("font_color", Color(0.92, 0.94, 0.96, 0.92))
+			title_lbl.add_theme_font_size_override("font_size", 18)
+			title_lbl.add_theme_color_override("font_color", Color(0.92, 0.94, 0.96, 0.94))
+			lock_wrap.visible = not is_open
 			lock_icon.visible = not is_open
 			lock_icon.modulate = Color(0.78, 0.82, 0.86, 0.80)
 			sub_lbl.visible = false
 
 	_connector_canvas.call_deferred("queue_redraw")
+
+
+func _update_hero_record_card(rec: Dictionary) -> void:
+	if _record_card == null:
+		return
+	var cleared := bool(rec.get("cleared", false))
+	var best_rank := int(rec.get("best_rank", 0))
+	var best_time := float(rec.get("best_time_sec", 0.0))
+	var plays := int(rec.get("plays", 0))
+
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.055, 0.075, 0.102, 0.78)
+	sb.border_width_left = 3
+	sb.border_width_top = 1
+	sb.border_width_right = 1
+	sb.border_width_bottom = 1
+	sb.border_color = (
+		UiMotionFxScript.COLOR_CYAN if cleared else Color(1.0, 1.0, 1.0, 0.24)
+	)
+	sb.content_margin_left = 14.0
+	sb.content_margin_right = 16.0
+	sb.content_margin_top = 8.0
+	sb.content_margin_bottom = 8.0
+	_record_card.add_theme_stylebox_override("panel", sb)
+
+	if cleared:
+		_record_kicker_label.text = "已通关  ·  BEST RECORD"
+		_record_kicker_label.add_theme_color_override("font_color", UiMotionFxScript.COLOR_CYAN)
+		var time_txt := GameState.format_race_time(best_time) if best_time > 0.0 else "--:--.-"
+		var rank_txt := "第 %d 名" % best_rank if best_rank > 0 else "已达标"
+		_record_value_label.text = "最佳 %s  ·  %s" % [rank_txt, time_txt]
+		_record_value_label.add_theme_color_override("font_color", Color.WHITE)
+	elif best_rank > 0 or best_time > 0.0:
+		_record_kicker_label.text = "历史记录  ·  BEST RECORD"
+		_record_kicker_label.add_theme_color_override("font_color", Color(0.84, 0.89, 0.95, 0.86))
+		var time_txt := GameState.format_race_time(best_time) if best_time > 0.0 else "--:--.-"
+		var rank_txt := "第 %d 名" % best_rank if best_rank > 0 else "已完赛"
+		_record_value_label.text = "最佳 %s  ·  %s" % [rank_txt, time_txt]
+		_record_value_label.add_theme_color_override("font_color", Color(0.95, 0.97, 1.0, 0.95))
+	elif plays > 0:
+		_record_kicker_label.text = "关卡进度  ·  ATTEMPTED"
+		_record_kicker_label.add_theme_color_override("font_color", Color(0.76, 0.83, 0.90, 0.82))
+		_record_value_label.text = "已挑战 %d 次 · 尚未完赛" % plays
+		_record_value_label.add_theme_color_override("font_color", Color(0.84, 0.89, 0.94, 0.90))
+	else:
+		_record_kicker_label.text = "关卡进度  ·  STAGE RECORD"
+		_record_kicker_label.add_theme_color_override("font_color", Color(0.68, 0.76, 0.84, 0.80))
+		_record_value_label.text = "尚未挑战 · 暂无成绩"
+		_record_value_label.add_theme_color_override("font_color", Color(0.82, 0.87, 0.93, 0.86))
 
 
 func _on_enter_race_pressed() -> void:

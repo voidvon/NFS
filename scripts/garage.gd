@@ -189,7 +189,7 @@ func _ready() -> void:
 		_build_race_select_overlay()
 		AudioManager.play_music_mode("frontend")
 
-	_cars = GameState.get_cars()
+	_cars = GameState.get_garage_cars()
 	_count_label.text = "MY GARAGE · 共 %d 辆已解锁车辆" % _cars.size()
 	_build_car_cards()
 

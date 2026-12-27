@@ -39,20 +39,29 @@ var _hud_area_accum: float = 1.0
 var _last_area_name: String = "鹭江初试"
 var _time_hours: float = XiamenTimeOfDay.HOUR_DAY
 var _tod_update_accum: float = 0.0
+var _ai_sample_radius: PackedFloat32Array = PackedFloat32Array()
+var _ai_sample_turn_sign: PackedFloat32Array = PackedFloat32Array()
+var _stage_difficulty: int = 3
+var _ai_profile: Dictionary = {}
 
 @onready var _hud: RacingHud = $HUD/RacingHud
 @onready var _wrong_way_label: Label = $HUD/WrongWayLabel
 
 
 func _ready() -> void:
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	get_tree().physics_interpolation = true
 	GameState.apply_graphics_settings_to_viewport(get_viewport(), false)
 	_touch_user_enabled = GameState.is_mobile_platform()
 	_stage = GameState.get_selected_race_stage()
 	_stage_id = str(_stage.get("id", "stage_01"))
 	_stage_dynamic_time = str(_stage.get("time_mode", "fixed")) == "dynamic"
 	_user_overrode_time = false
-	_is_time_trial = GameState.current_race_mode == GameState.RACE_MODE_TIME_TRIAL
-	_time_trial_remaining = TIME_TRIAL_LIMIT_SECONDS
+	_is_time_trial = (
+		GameState.current_race_mode == GameState.RACE_MODE_TIME_TRIAL
+		or GameState.is_stage_time_trial(_stage)
+	)
+	_time_trial_remaining = GameState.get_stage_time_limit(_stage, TIME_TRIAL_LIMIT_SECONDS)
 	var stage_banner := "%s · %s" % [
 		str(_stage.get("index_str", "01")),
 		str(_stage.get("hero_title", "鹭岛山海赛")),
@@ -85,6 +94,11 @@ func _ready() -> void:
 	if not is_inside_tree():
 		return
 	_huandao.build_stage_track(_stage_id, false)
+	if not _is_time_trial and GameState.is_stage_time_trial(_huandao.stage_meta):
+		_is_time_trial = true
+		_time_trial_remaining = GameState.get_stage_time_limit(
+			_huandao.stage_meta, _time_trial_remaining
+		)
 
 	LoadingOverlay.set_progress(0.54, "正在对齐厦门岛地形、海景与地标…")
 	await get_tree().process_frame
@@ -108,8 +122,10 @@ func _ready() -> void:
 	_world.build_world()
 
 	var player_id := GameState.selected_car_id
+	_stage_difficulty = clampi(int(_stage.get("difficulty", 3)), 1, 5)
+	_ai_profile = _get_ai_difficulty_profile(_stage_difficulty)
 	var ai_count := maxi(NUM_AI, MIN_TOTAL_RACERS - 1)
-	var ai_ids := GameState.get_ai_car_ids(player_id, ai_count)
+	var ai_ids := GameState.get_ai_car_ids(player_id, ai_count, _stage_difficulty)
 	var all_ids: Array[String] = []
 	for id in ai_ids:
 		all_ids.append(id)
@@ -148,16 +164,20 @@ func _ready() -> void:
 	_finish_s = _huandao.get_sample_distance(_finish_idx)
 	_race_length_m = maxf(_finish_s - _start_s, 1.0)
 	_last_area_name = str(_stage.get("card_title", "鹭岛赛道"))
+	_build_ai_corner_profile()
 
-	# Rank is shown in all races; Countdown is shown ONLY in Time Trial mode.
-	_hud.configure_mode(true, _is_time_trial)
-	_hud.update_countdown(_time_trial_remaining)
+	# Rank is shown in all races; Top-right shows Countdown in Time Trial, or Progress % otherwise.
+	_hud.configure_mode(true, _is_time_trial, not _is_time_trial)
+	if _is_time_trial:
+		_hud.update_countdown(_time_trial_remaining)
+	else:
+		_hud.update_progress(0.0, false)
 
 	var start_xf := _huandao.get_start_transform()
 	_hud.minimap.load_xiamen_overview(_world.overview)
 	_hud.minimap.main_track_polyline = _huandao.route_polyline_2d
 	_hud.minimap.home_pos = Vector2(start_xf.origin.x, start_xf.origin.z)
-	_hud.minimap.radar_radius = 240.0
+	_hud.minimap.radar_radius = HudMinimap.DEFAULT_FLOATING_RADAR_RADIUS
 
 	_camera = ChaseCamera.new()
 	add_child(_camera)
@@ -250,6 +270,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		_camera.cycle_view()
 	elif event.is_action_pressed("drive_auto_accel") and _player_car != null:
 		_player_car.auto_accelerate = not _player_car.auto_accelerate
+		if not _touch_user_enabled:
+			GameState.set_desktop_auto_accelerate(_player_car.auto_accelerate)
 	elif event.is_action_pressed("drive_reset") and _race_started:
 		_reset_player_to_track()
 
@@ -354,23 +376,159 @@ func _physics_process(delta: float) -> void:
 
 		if not bool(r["is_player"]) and _race_started:
 			if bool(r["finished"]):
-				car.set_controls(0.0, 0.55, 0.0, false, false)
+				if car.current_speed_mps > 0.25:
+					car.set_controls(0.0, 0.55, 0.0, false, false)
+				else:
+					car.set_controls(0.0, 0.0, 0.0, false, false)
 			else:
 				_drive_ai(r, player_progress)
+
+
+func _get_ai_difficulty_profile(diff: int) -> Dictionary:
+	match diff:
+		1, 2:
+			return {
+				"skill_min": 0.86,
+				"skill_max": 0.94,
+				"lat_g": 33.5,
+				"brake_a": 23.5,
+				"rb_catch_accel": 1.10,
+				"rb_catch_speed": 1.06,
+				"rb_wait_accel": 0.87,
+				"rb_wait_speed": 0.92,
+				"nitro_rate": 0.018,
+			}
+		3:
+			return {
+				"skill_min": 0.89,
+				"skill_max": 0.97,
+				"lat_g": 35.5,
+				"brake_a": 25.0,
+				"rb_catch_accel": 1.13,
+				"rb_catch_speed": 1.08,
+				"rb_wait_accel": 0.90,
+				"rb_wait_speed": 0.94,
+				"nitro_rate": 0.022,
+			}
+		4:
+			return {
+				"skill_min": 0.92,
+				"skill_max": 1.00,
+				"lat_g": 37.2,
+				"brake_a": 26.5,
+				"rb_catch_accel": 1.16,
+				"rb_catch_speed": 1.09,
+				"rb_wait_accel": 0.92,
+				"rb_wait_speed": 0.96,
+				"nitro_rate": 0.026,
+			}
+		_:
+			return {
+				"skill_min": 0.95,
+				"skill_max": 1.03,
+				"lat_g": 38.8,
+				"brake_a": 27.5,
+				"rb_catch_accel": 1.18,
+				"rb_catch_speed": 1.10,
+				"rb_wait_accel": 0.94,
+				"rb_wait_speed": 0.97,
+				"nitro_rate": 0.030,
+			}
+
+
+func _build_ai_corner_profile() -> void:
+	var n := _huandao.samples.size()
+	_ai_sample_radius.resize(n)
+	_ai_sample_turn_sign.resize(n)
+	for i in range(n):
+		var best_r := 1200.0
+		for half_win in [2, 4]:
+			var lo := maxi(0, i - half_win)
+			var hi := mini(n - 1, i + half_win)
+			if hi <= lo:
+				continue
+			var f_lo := _huandao.get_sample_fwd(lo)
+			var f_hi := _huandao.get_sample_fwd(hi)
+			var dtheta := acos(clampf(f_lo.dot(f_hi), -1.0, 1.0))
+			if dtheta > 0.002:
+				var span_m := maxf(
+					_huandao.get_sample_distance(hi) - _huandao.get_sample_distance(lo), 4.0
+				)
+				best_r = minf(best_r, span_m / dtheta)
+		_ai_sample_radius[i] = clampf(best_r, 12.0, 1200.0)
+
+		var lo_s := maxi(0, i - 2)
+		var hi_s := mini(n - 1, i + 3)
+		var r_mid := _huandao.get_sample_right(i)
+		var f_ahead := _huandao.get_sample_fwd(hi_s)
+		var f_back := _huandao.get_sample_fwd(lo_s)
+		var bend_lat := (f_ahead - f_back).dot(r_mid)
+		_ai_sample_turn_sign[i] = clampf(bend_lat / 0.42, -1.0, 1.0)
 
 
 func _drive_ai(r: Dictionary, player_progress: float) -> void:
 	var car: ArcadeCar = r["car"] as ArcadeCar
 	var n := _huandao.samples.size()
-	var wp := int(r["wp"])
-	var look_steps := clampi(int(car.current_speed_mps * 0.28), 5, 16)
+	if n < 4 or _ai_sample_radius.size() != n:
+		car.set_controls(0.85, 0.0, 0.0, false, false)
+		return
+
+	var wp := clampi(int(r["wp"]), 0, n - 1)
+	var cur_s := _huandao.get_sample_distance(wp)
+	var base_skill := float(r["skill"])
+	var kmh := car.displayed_kmh
+	var v_world := car.current_speed_mps
+
+	# 1. Racing-line apex biasing + clean lateral overtaking avoidance
+	# Look ahead along variable-width 2/4/6-lane sections so AIs merge smoothly before lane drops
+	var local_hw := _huandao.get_sample_half_width(wp)
+	var min_hw_ahead := minf(
+		local_hw,
+		minf(
+			_huandao.get_sample_half_width(mini(wp + 5, n - 1)),
+			_huandao.get_sample_half_width(mini(wp + 11, n - 1))
+		)
+	)
+	var safe_hw := maxf(min_hw_ahead - 2.15, 2.0)
+	var base_lane := float(r["lane"])
+	var apex_steps := clampi(int(roundf(clampf(v_world * 0.55, 16.0, 36.0) / 5.0)), 3, 8)
+	var apex_idx := mini(wp + apex_steps, n - 1)
+	var turn_sign := _ai_sample_turn_sign[apex_idx]
+	var desired_lane := base_lane
+	if absf(turn_sign) > 0.14:
+		var apex_lane := turn_sign * safe_hw * 0.68
+		desired_lane = lerpf(base_lane, apex_lane, clampf(absf(turn_sign) * 1.15, 0.0, 0.85))
+
+	# Gentle separation from nearby cars slightly ahead so AIs overtake smoothly
+	var car_pos := car.global_position
+	var road_fwd := _huandao.get_sample_fwd(wp)
+	var road_right := _huandao.get_sample_right(wp)
+	for other_r in _racers:
+		var other_car := other_r["car"] as ArcadeCar
+		if other_car == car:
+			continue
+		var rel := other_car.global_position - car_pos
+		var fwd_d := rel.dot(road_fwd)
+		if fwd_d > -1.5 and fwd_d < 16.0:
+			var lat_d := rel.dot(road_right)
+			if absf(lat_d) < 3.0:
+				var dodge := -2.8 if lat_d >= 0.0 else 2.8
+				desired_lane += dodge * clampf(1.0 - absf(lat_d) / 3.0, 0.25, 1.0)
+	desired_lane = clampf(desired_lane, -safe_hw, safe_hw)
+	var dyn_lane := move_toward(float(r.get("dyn_lane", base_lane)), desired_lane, 4.6 * _physics_delta)
+	r["dyn_lane"] = dyn_lane
+
+	# 2. NFS17-style short dynamic steering lookahead (14m..30m)
+	var look_dist_m := clampf(v_world * 0.40, 14.0, 30.0)
+	var look_steps := clampi(int(roundf(look_dist_m / 5.0)), 3, 7)
 	var look_idx := mini(wp + look_steps, n - 1)
-	var lane := float(r["lane"])
-	var target_pos := _huandao.get_sample_pos(look_idx) + _huandao.get_sample_right(look_idx) * lane
-	var to_target := target_pos - car.global_position
+	var target_pos := (
+		_huandao.get_sample_pos(look_idx) + _huandao.get_sample_right(look_idx) * dyn_lane
+	)
+	var to_target := target_pos - car_pos
 	to_target.y = 0.0
 	if to_target.length_squared() < 1.0:
-		car.set_controls(0.82, 0.0, 0.0, false, false)
+		car.set_controls(0.92, 0.0, 0.0, false, false)
 		return
 	var dir := to_target.normalized()
 	var fwd := car.get_forward_dir()
@@ -379,62 +537,110 @@ func _drive_ai(r: Dictionary, player_progress: float) -> void:
 	var slip_deg := car.get_slip_angle_deg()
 	var yaw_rate := car.get_yaw_rate()
 
-	var steer := cross_y * 1.65 - deg_to_rad(slip_deg) * 0.80 - yaw_rate * 0.16
+	var steer := cross_y * 2.15 - deg_to_rad(slip_deg) * 0.55 - yaw_rate * 0.14
 	if dot_val < 0.0:
-		steer = 0.78 if cross_y >= 0.0 else -0.78
-	steer = clampf(steer, -0.82, 0.82)
+		steer = 0.90 if cross_y >= 0.0 else -0.90
+	steer = clampf(steer, -0.95, 0.95)
 
-	# Lookahead corner curvature scan (handles steep mountain hairpins smoothly)
-	var max_bend := 0.0
-	var f0 := _huandao.get_sample_fwd(wp)
-	for ahead in [6, 12, 18, 24]:
-		var ai_idx := mini(wp + ahead, n - 1)
-		var fa := _huandao.get_sample_fwd(ai_idx)
-		var bend := 1.0 - clampf(f0.dot(fa), -1.0, 1.0)
-		if bend > max_bend:
-			max_bend = bend
+	# 3. Physics-based curvature speed & kinematic braking planner
+	var lat_g := float(_ai_profile.get("lat_g", 36.5)) * clampf(base_skill, 0.86, 1.08)
+	var brake_a := float(_ai_profile.get("brake_a", 25.5)) * clampf(base_skill, 0.88, 1.08)
+	var scan_steps := clampi(int(roundf(maxf(v_world * 2.2, 45.0) / 5.0)), 9, 24)
+	var min_allowed_si := 120.0
+	var near_min_r := 1200.0
+	for k in range(1, scan_steps + 1):
+		var idx := mini(wp + k, n - 1)
+		var r_w := _ai_sample_radius[idx]
+		if k <= 6 and r_w < near_min_r:
+			near_min_r = r_w
+		var v_corner_si := sqrt(ArcadeCar.WORLD_SPEED_DIVISOR * lat_g * r_w)
+		var dist_m := maxf(_huandao.get_sample_distance(idx) - cur_s - 6.0, 0.0)
+		var v_allowed_si := sqrt(
+			v_corner_si * v_corner_si + 2.0 * brake_a * (dist_m * ArcadeCar.WORLD_SPEED_DIVISOR)
+		)
+		if v_allowed_si < min_allowed_si:
+			min_allowed_si = v_allowed_si
 
-	var base_skill := float(r["skill"])
-	var gap_m := player_progress - float(r["score"])
-	var rubber := clampf(gap_m * 0.0007, -0.10, 0.14)
-	var throttle := clampf(base_skill + rubber, 0.65, 1.0)
+	var target_kmh := min_allowed_si * 3.6
+	var throttle := 1.0
 	var brake := 0.0
+	if kmh > target_kmh + 6.0:
+		throttle = 0.0
+		brake = clampf((kmh - target_kmh) / 46.0, 0.22, 0.96)
+	elif kmh > target_kmh - 4.0:
+		throttle = clampf((target_kmh + 6.0 - kmh) / 10.0, 0.28, 0.92)
 
-	var kmh := car.displayed_kmh
-	if max_bend > 0.65 and kmh > 92.0:
+	# Only intervene for genuine off-angle recoveries (no slowdowns on clean fast bends)
+	if absf(cross_y) > 0.56 and kmh > 108.0:
 		throttle = 0.0
-		brake = clampf((kmh - 85.0) / 80.0, 0.35, 0.88)
-	elif max_bend > 0.32 and kmh > 132.0:
-		throttle = 0.0
-		brake = clampf((kmh - 125.0) / 95.0, 0.25, 0.65)
-	elif max_bend > 0.14 and kmh > 178.0:
-		throttle *= 0.55
+		brake = maxf(brake, 0.62)
+	elif absf(slip_deg) > 22.0 and kmh > 95.0:
+		throttle *= 0.65
 
-	if absf(steer) > 0.44:
-		throttle *= 0.62
-	if absf(slip_deg) > 12.0:
-		throttle *= 0.45
-	if absf(cross_y) > 0.34 and kmh > 130.0:
-		throttle = 0.0
-		brake = maxf(brake, 0.48)
-	if absf(cross_y) > 0.62 and kmh > 88.0:
-		throttle = 0.0
-		brake = maxf(brake, 0.72)
-	var use_nitro := (
-		max_bend < 0.10
-		and absf(steer) < 0.14
-		and absf(slip_deg) < 8.0
-		and gap_m > 25.0
-		and car.nitro_amount > 0.30
+	# 4. NFS17-style bidirectional rubberbanding (smooth physical pace scaling, zero teleporting)
+	var gap_m := player_progress - float(r["score"])
+	var rel_gap := gap_m - float(r.get("target_gap_m", 0.0))
+	var dist_to_finish := maxf(_finish_s - cur_s, 0.0)
+
+	var base_accel := clampf(base_skill, 0.85, 1.06)
+	var base_speed := clampf(0.94 + (base_skill - 0.90) * 0.55, 0.91, 1.04)
+	var rb_catch_accel := float(_ai_profile.get("rb_catch_accel", 1.16))
+	var rb_catch_speed := float(_ai_profile.get("rb_catch_speed", 1.09))
+	var rb_wait_accel := float(_ai_profile.get("rb_wait_accel", 0.91))
+	var rb_wait_speed := float(_ai_profile.get("rb_wait_speed", 0.94))
+
+	var accel_scale := base_accel
+	var speed_scale := base_speed
+	if rel_gap > 14.0:
+		var t_catch := clampf((rel_gap - 14.0) / 115.0, 0.0, 1.0)
+		accel_scale = lerpf(base_accel, rb_catch_accel, t_catch)
+		speed_scale = lerpf(base_speed, rb_catch_speed, t_catch)
+	elif rel_gap < -38.0 and dist_to_finish > 360.0:
+		var t_wait := clampf((-rel_gap - 38.0) / 150.0, 0.0, 1.0)
+		accel_scale = lerpf(base_accel, rb_wait_accel, t_wait)
+		speed_scale = lerpf(base_speed, rb_wait_speed, t_wait)
+	car.set_ai_pace_scales(accel_scale, speed_scale)
+
+	# 5. AI tactical nitro recharge & straight-line boost (NFS17-inspired)
+	var nitro_rate := float(_ai_profile.get("nitro_rate", 0.022))
+	if kmh > 65.0 and not car.is_boosting:
+		var corner_bonus := 1.35 if near_min_r < 55.0 else 1.0
+		var chase_bonus := 1.20 if rel_gap > 22.0 else 1.0
+		car.add_ai_nitro(nitro_rate * corner_bonus * chase_bonus * _physics_delta)
+
+	var prev_burst_t := float(r.get("nitro_burst_t", 0.0))
+	var burst_t := maxf(prev_burst_t - _physics_delta, 0.0)
+	var nitro_cd := maxf(float(r.get("nitro_cd", 0.0)) - _physics_delta, 0.0)
+	var open_straight := (
+		brake < 0.01
+		and throttle > 0.85
+		and target_kmh > kmh + 18.0
+		and absf(steer) < 0.26
+		and absf(slip_deg) < 12.0
+		and kmh > 105.0
 	)
+	if prev_burst_t > 0.0:
+		if burst_t <= 0.0 or not open_straight or car.nitro_amount <= 0.03:
+			burst_t = 0.0
+			nitro_cd = 6.5
+	elif open_straight and nitro_cd <= 0.0:
+		var want_chase_boost := rel_gap > 16.0 and car.nitro_amount >= 0.38
+		var want_race_boost := car.nitro_amount >= 0.78 and (dist_to_finish < 1100.0 or int(r.get("grid_rank", 3)) <= 2)
+		if want_chase_boost or want_race_boost:
+			burst_t = 1.65
+	r["nitro_burst_t"] = burst_t
+	r["nitro_cd"] = nitro_cd
+	var use_nitro := burst_t > 0.0 and car.nitro_amount > 0.02
+
 	car.set_controls(throttle, brake, steer, false, use_nitro)
 
 
 func _spawn_racers() -> void:
 	var player_id := GameState.selected_car_id
 	var ai_count := maxi(NUM_AI, MIN_TOTAL_RACERS - 1)
-	var ai_ids := GameState.get_ai_car_ids(player_id, ai_count)
-	var max_lane := clampf(_huandao.road_half_width - 2.6, 2.2, 3.6)
+	var ai_ids := GameState.get_ai_car_ids(player_id, ai_count, _stage_difficulty)
+	var start_hw := _huandao.get_sample_half_width(_huandao.get_start_sample_index())
+	var max_lane := clampf(start_hw - 2.5, 2.2, 4.2)
 	var slots: Array[Dictionary] = [
 		{"back": 8.0, "lane": -max_lane},
 		{"back": 14.5, "lane": max_lane},
@@ -448,15 +654,16 @@ func _spawn_racers() -> void:
 		all_ids.append(id)
 	all_ids.append(player_id)
 
-	var skill_min := float(_huandao.stage_meta.get("ai_skill_min", 0.78))
-	var skill_max := float(_huandao.stage_meta.get("ai_skill_max", 0.92))
+	var skill_min := float(_ai_profile.get("skill_min", 0.90))
+	var skill_max := float(_ai_profile.get("skill_max", 1.00))
 	var lanes: Array[float] = [
-		-max_lane * 0.85,
-		max_lane * 0.85,
-		-max_lane * 0.40,
-		max_lane * 0.40,
-		-max_lane * 0.65,
+		-max_lane * 0.72,
+		max_lane * 0.72,
+		-max_lane * 0.32,
+		max_lane * 0.32,
+		-max_lane * 0.55,
 	]
+	var target_gaps: Array[float] = [-16.0, 6.0, 26.0, 48.0, 72.0]
 
 	for i in range(all_ids.size()):
 		var cid := all_ids[i]
@@ -478,6 +685,7 @@ func _spawn_racers() -> void:
 		var s_m := _huandao.get_sample_distance(wp)
 		var t_skill := 1.0 - float(i) / float(maxi(ai_count - 1, 1))
 		var ai_skill := lerpf(skill_min, skill_max, clampf(t_skill, 0.0, 1.0))
+		var base_lane := lanes[i % lanes.size()]
 		(
 			_racers
 			. append(
@@ -490,13 +698,18 @@ func _spawn_racers() -> void:
 					"finished": false,
 					"finish_order": 0,
 					"skill": ai_skill,
-					"lane": lanes[i % lanes.size()],
+					"lane": base_lane,
+					"dyn_lane": base_lane,
+					"grid_rank": i + 1,
+					"target_gap_m": target_gaps[mini(i, target_gaps.size() - 1)],
+					"nitro_burst_t": 0.0,
+					"nitro_cd": 0.0,
 				}
 			)
 		)
 		if is_p:
 			_player_car = car
-			_player_car.auto_accelerate = _touch_user_enabled
+			_player_car.auto_accelerate = _touch_user_enabled or GameState.desktop_auto_accelerate
 			if _world != null:
 				_world.update_streaming(xf.origin)
 			_camera.set_target(car)
@@ -539,6 +752,8 @@ func _compute_player_rank() -> int:
 
 
 func _exit_tree() -> void:
+	if get_tree() != null:
+		get_tree().physics_interpolation = false
 	if GameState.mobile_controls_changed.is_connected(_sync_touch_controls):
 		GameState.mobile_controls_changed.disconnect(_sync_touch_controls)
 	if GameState.time_of_day_changed.is_connected(_on_time_mode_changed):
@@ -583,7 +798,7 @@ func _apply_time_hours(hours: float) -> void:
 func _toggle_touch_controls() -> void:
 	_touch_user_enabled = not _touch_user_enabled
 	if _player_car != null:
-		_player_car.auto_accelerate = _touch_user_enabled
+		_player_car.auto_accelerate = _touch_user_enabled or GameState.desktop_auto_accelerate
 	_sync_touch_controls()
 
 
@@ -601,10 +816,24 @@ func _sync_touch_controls() -> void:
 
 func _finish_race(timed_out: bool = false) -> void:
 	_race_finished = true
+	if _hud != null:
+		if _is_time_trial:
+			_hud.update_countdown(_time_trial_remaining)
+		elif not timed_out:
+			_hud.update_progress(1.0, true)
 	_sync_touch_controls()
 	var rank := _compute_player_rank()
 	var target_rank := int(_stage.get("target_rank", 3))
 	var passed := (not timed_out) and rank <= target_rank
+	var progress_res := GameState.record_race_result(
+		GameState.selected_race_stage_index,
+		rank,
+		_race_elapsed,
+		passed,
+		timed_out,
+		_race_length_m / 1000.0,
+		GameState.selected_car_id
+	)
 	AudioManager.play_finish(passed)
 	_player_car.controls_locked = true
 	var st_title := "%s · %s" % [
@@ -624,6 +853,11 @@ func _finish_race(timed_out: bool = false) -> void:
 			"distance_km": _race_length_m / 1000.0,
 			"car_name": str(car_meta.get("short_name", GameState.selected_car_id)),
 			"is_time_trial": _is_time_trial,
+			"first_clear": bool(progress_res.get("first_clear", false)),
+			"is_new_best_time": bool(progress_res.get("is_new_best_time", false)),
+			"is_new_best_rank": bool(progress_res.get("is_new_best_rank", false)),
+			"best_time_sec": float(progress_res.get("best_time_sec", 0.0)),
+			"best_rank": int(progress_res.get("best_rank", 0)),
 		}
 	)
 
@@ -635,9 +869,11 @@ func _update_hud(delta: float) -> void:
 	_hud.update_race_info(rank, _racers.size(), 1, 1)
 
 	var p_wp := _start_idx
+	var p_finished := false
 	for r in _racers:
 		if bool(r["is_player"]):
 			p_wp = int(r["wp"])
+			p_finished = bool(r["finished"])
 			break
 
 	_hud_area_accum += delta
@@ -658,6 +894,15 @@ func _update_hud(delta: float) -> void:
 	)
 	if _is_time_trial:
 		_hud.update_countdown(_time_trial_remaining)
+	else:
+		var p_ratio := 1.0
+		if not p_finished and not _huandao.samples.is_empty():
+			var sample_pos := _huandao.get_sample_pos(p_wp)
+			var sample_fwd := _huandao.get_sample_fwd(p_wp)
+			var along := (_player_car.global_position - sample_pos).dot(sample_fwd)
+			var s_exact := _huandao.get_sample_distance(p_wp) + clampf(along, -6.0, 6.0)
+			p_ratio = clampf((s_exact - _start_s) / _race_length_m, 0.0, 1.0)
+		_hud.update_progress(p_ratio, p_finished)
 
 	# Wrong way indicator
 	var track_fwd := _huandao.get_sample_fwd(p_wp)

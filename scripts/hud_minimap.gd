@@ -4,6 +4,8 @@ extends Control
 const BAKE_MAX_DIM_DESKTOP: int = 2048
 const BAKE_MAX_DIM_MOBILE: int = 1280
 const FADE_SHADER_PATH: String = "res://shaders/hud_minimap_fade.gdshader"
+const DEFAULT_FLOATING_RADAR_RADIUS: float = 480.0
+const FLOATING_PLAYER_ANCHOR_Y: float = 0.60
 
 var world_bounds: Rect2 = Rect2(-220.0, -220.0, 440.0, 440.0)
 var track_points: PackedVector2Array = PackedVector2Array()
@@ -25,7 +27,13 @@ var floating_hud_mode: bool = false:
 		if is_inside_tree():
 			_sync_floating_pipeline()
 
-var radar_radius: float = 360.0
+var radar_radius: float = DEFAULT_FLOATING_RADAR_RADIUS:
+	set(value):
+		var clamped := maxf(value, 60.0)
+		if is_equal_approx(radar_radius, clamped):
+			return
+		radar_radius = clamped
+		_invalidate_map_cache()
 var island_polygon: PackedVector2Array = PackedVector2Array()
 var islets: Array[PackedVector2Array] = []
 var lakes: Array[PackedVector2Array] = []
@@ -105,8 +113,8 @@ func _sync_floating_pipeline() -> void:
 			_fade_mat = ShaderMaterial.new()
 			_fade_mat.shader = sh
 			_fade_mat.set_shader_parameter("fade_center", Vector2(0.5, 0.5))
-			_fade_mat.set_shader_parameter("fade_radii", Vector2(0.47, 0.48))
-			_fade_mat.set_shader_parameter("fade_softness", 0.30)
+			_fade_mat.set_shader_parameter("fade_radii", Vector2(0.48, 0.48))
+			_fade_mat.set_shader_parameter("fade_softness", 0.24)
 			_radar_display.material = _fade_mat
 		add_child(_radar_display)
 
@@ -281,14 +289,26 @@ func _map_point(p: Vector2) -> Vector2:
 	return Vector2(pad + u * inner.x, pad + v * inner.y)
 
 
-func _map_radar_point(p: Vector2, center: Vector2, heading: float, scale_px: float, canvas_sz: Vector2 = Vector2.ZERO) -> Vector2:
+func _floating_anchor(csz: Vector2) -> Vector2:
+	return Vector2(csz.x * 0.5, csz.y * FLOATING_PLAYER_ANCHOR_Y)
+
+
+func _map_radar_point(
+	p: Vector2,
+	center: Vector2,
+	heading: float,
+	scale_px: float,
+	canvas_sz: Vector2 = Vector2.ZERO,
+	anchor_override: Vector2 = Vector2(-1.0, -1.0)
+) -> Vector2:
 	var sz := canvas_sz if canvas_sz != Vector2.ZERO else size
+	var anchor := anchor_override if anchor_override.x >= 0.0 else sz * 0.5
 	var d := p - center
 	var cs := cos(heading)
 	var sn := sin(heading)
 	var rx := d.x * cs - d.y * sn
 	var ry := d.x * sn + d.y * cs
-	return sz * 0.5 + Vector2(rx, ry) * scale_px
+	return anchor + Vector2(rx, ry) * scale_px
 
 
 func _resolve_player_marker() -> Dictionary:
@@ -373,12 +393,13 @@ func _draw_floating_radar_on(canvas: Control) -> void:
 	var center: Vector2 = pinfo["center"] as Vector2
 	var heading: float = float(pinfo["heading"])
 	var csz := canvas.size
+	var anchor := _floating_anchor(csz)
 	var scale_px := (minf(csz.x, csz.y) * 0.5) / maxf(radar_radius, 1.0)
 
 	if _bake_vp != null:
 		var tex := _bake_vp.get_texture()
 		if tex != null:
-			canvas.draw_set_transform(csz * 0.5, heading, Vector2.ONE)
+			canvas.draw_set_transform(anchor, heading, Vector2.ONE)
 			canvas.draw_texture_rect(
 				tex,
 				Rect2((world_bounds.position - center) * scale_px, world_bounds.size * scale_px),
@@ -392,10 +413,10 @@ func _draw_floating_radar_on(canvas: Control) -> void:
 		if i == player_idx:
 			continue
 		var m: Dictionary = markers[i]
-		var rp: Vector2 = _map_radar_point(m["pos"] as Vector2, center, heading, scale_px, csz)
+		var rp: Vector2 = _map_radar_point(m["pos"] as Vector2, center, heading, scale_px, csz, anchor)
 		if rp.x < -16.0 or rp.y < -16.0 or rp.x > csz.x + 16.0 or rp.y > csz.y + 16.0:
 			continue
-		var r := 5.6 * ui_s
+		var r := 4.5 * ui_s
 		# Soft outer shadow
 		canvas.draw_circle(rp + Vector2(0.0, 1.2 * ui_s), r + 1.6 * ui_s, Color(0.02, 0.06, 0.10, 0.40))
 		# Crisp dark steel border ring
@@ -410,14 +431,14 @@ func _draw_player_chevron_on(canvas: Control) -> void:
 	if not xiamen_mode:
 		return
 	var csz := canvas.size
-	var mp := csz * 0.5
+	var mp := _floating_anchor(csz)
 	var s := clampf(minf(csz.x, csz.y) / 236.0, 0.65, 1.8)
 
 	# Notched golden-yellow navigation chevron pointing UP (1:1 reference image)
-	var tip := mp + Vector2(0.0, -14.8 * s)
-	var right_wing := mp + Vector2(12.2 * s, 9.6 * s)
-	var notch := mp + Vector2(0.0, 4.4 * s)
-	var left_wing := mp + Vector2(-12.2 * s, 9.6 * s)
+	var tip := mp + Vector2(0.0, -12.4 * s)
+	var right_wing := mp + Vector2(10.2 * s, 8.0 * s)
+	var notch := mp + Vector2(0.0, 3.6 * s)
+	var left_wing := mp + Vector2(-10.2 * s, 8.0 * s)
 
 	var shadow_off := Vector2(0.0, 2.6 * s)
 	var shadow_poly := PackedVector2Array([
@@ -448,22 +469,22 @@ func _draw_floating_roads_on(canvas: Control, xform: Callable, w_mult: float) ->
 	for road in major_roads:
 		var pts: PackedVector2Array = road.pts
 		if pts.size() >= 2 and road["class"] != "runway":
-			canvas.draw_polyline(_map_poly(pts, xform), Color(0.31, 0.40, 0.49, 0.42), 2.8 * w_mult, true)
+			canvas.draw_polyline(_map_poly(pts, xform), Color(0.31, 0.40, 0.49, 0.42), 2.0 * w_mult, true)
 	for line in open_routes:
-		canvas.draw_polyline(_map_poly(line, xform), Color(0.89, 0.95, 1.0), 6.0 * w_mult, true)
+		canvas.draw_polyline(_map_poly(line, xform), Color(0.89, 0.95, 1.0), 4.2 * w_mult, true)
 
 	# 2. Active main Huandao racing route: luminous icy-cyan glowing road ribbon (1:1 reference)
 	if main_track_polyline.size() >= 2:
 		var mapped_main := _map_poly(main_track_polyline, xform)
 		# Wide soft outer cyan halo
-		canvas.draw_polyline(mapped_main, Color(0.22, 0.86, 1.0, 0.16), 22.0 * w_mult, true)
-		canvas.draw_polyline(mapped_main, Color(0.36, 0.92, 1.0, 0.28), 16.0 * w_mult, true)
+		canvas.draw_polyline(mapped_main, Color(0.22, 0.86, 1.0, 0.16), 14.5 * w_mult, true)
+		canvas.draw_polyline(mapped_main, Color(0.36, 0.92, 1.0, 0.28), 10.5 * w_mult, true)
 		# Crisp luminous icy-cyan outer edges
-		canvas.draw_polyline(mapped_main, Color(0.62, 0.97, 1.0, 0.86), 11.2 * w_mult, true)
+		canvas.draw_polyline(mapped_main, Color(0.62, 0.97, 1.0, 0.86), 7.4 * w_mult, true)
 		# Translucent frosted pearl-white road fill
-		canvas.draw_polyline(mapped_main, Color(0.87, 0.95, 0.97, 0.80), 8.2 * w_mult, true)
+		canvas.draw_polyline(mapped_main, Color(0.87, 0.95, 0.97, 0.80), 5.2 * w_mult, true)
 		# Soft inner luminous highlight
-		canvas.draw_polyline(mapped_main, Color(0.96, 0.99, 1.0, 0.35), 4.0 * w_mult, true)
+		canvas.draw_polyline(mapped_main, Color(0.96, 0.99, 1.0, 0.35), 2.6 * w_mult, true)
 
 
 func _draw_xiamen_radar() -> void:

@@ -47,17 +47,22 @@ var _mats: Dictionary = {}
 var _prop_protos: Dictionary = {}  # id -> Array[Dictionary{mesh, xform, mat}]
 var _pending_prop_loads: Dictionary = {}
 var _night_flare_mm: MultiMeshInstance3D
-var _night_pool_mm: MultiMeshInstance3D
 var _night_flare_mat: StandardMaterial3D
-var _night_pool_mat: StandardMaterial3D
 var _tunnel_flare_mat: StandardMaterial3D
-var _tunnel_pool_mat: StandardMaterial3D
 var _tunnel_guide_mat: StandardMaterial3D
 var _chevron_glow_mats: Array[StandardMaterial3D] = []
 var _tunnel_light_positions: PackedVector3Array = PackedVector3Array()
 var _tunnel_omni_pool: Array[OmniLight3D] = []
 var _is_night_mode: bool = false
 var _lights_factor: float = 0.0
+
+# One bounded set of projected lights shared by all drivable road surfaces.
+const MAX_LIGHT_CARS := 6
+var light_cars: Array[ArcadeCar] = []
+var _light_origins := PackedVector4Array()
+var _light_axes := PackedVector4Array()
+var _road_materials: Array[ShaderMaterial] = []
+var _light_count := 0
 
 
 func preload_track_assets_async() -> void:
@@ -176,7 +181,7 @@ func _emit_prop_multimesh(
 		var p: Dictionary = parts[pi]
 		var part_xf: Transform3D = p["xform"]
 		var mat: Material = p["mat"]
-		if is_stage_track and pid == "streetlamp_modern" and p["mat"] is StandardMaterial3D:
+		if pid == "streetlamp_modern" and p["mat"] is StandardMaterial3D:
 			var lamp := ShaderMaterial.new()
 			lamp.shader = preload("res://shaders/stage_lamp.gdshader")
 			lamp.set_shader_parameter("atlas", p["mat"].albedo_texture)
@@ -221,8 +226,6 @@ func build_track() -> void:
 	_ensure_track_props_loaded()
 	_build_road_curbs_and_colliders()
 	_build_bridge_piers()
-	_build_tunnels()
-	_build_streetlamps()
 	_build_race_furniture()
 	_build_start_and_finish_gantries()
 
@@ -245,7 +248,6 @@ func build_stage_track(stage_id: String, road_only: bool = false) -> bool:
 	_build_road_curbs_and_colliders()
 	_build_bridge_piers()
 	_build_curve_chevrons()
-	_build_streetlamps()
 	_build_start_and_finish_gantries()
 	if not road_only:
 		_build_stage_start_finish_furniture()
@@ -322,6 +324,20 @@ func get_sample_distance(idx: int) -> float:
 		return 0.0
 	var s: Dictionary = samples[clampi(idx, 0, samples.size() - 1)]
 	return float(s.get("s", 0.0))
+
+
+func get_sample_half_width(idx: int) -> float:
+	if samples.is_empty():
+		return road_half_width
+	var s: Dictionary = samples[clampi(idx, 0, samples.size() - 1)]
+	return float(s.get("hw", road_half_width))
+
+
+func get_sample_lane_sig(idx: int) -> float:
+	if samples.is_empty():
+		return 0.0
+	var s: Dictionary = samples[clampi(idx, 0, samples.size() - 1)]
+	return float(s.get("lane_sig", 0.0))
 
 
 func get_race_spawn_transform(back_offset_m: float, lateral_offset: float) -> Transform3D:
@@ -401,9 +417,10 @@ func get_section_info(world_pos: Vector3, hint_idx: int = -1) -> Dictionary:
 	var dx := world_pos.x - float(bs["x"])
 	var dz := world_pos.z - float(bs["z"])
 	var best_d2 := dx * dx + dz * dz
+	var best_hw := get_sample_half_width(best_i)
 	return {
 		"sample_idx": best_i,
-		"on_track": best_d2 <= (road_half_width + 7.5) * (road_half_width + 7.5),
+		"on_track": best_d2 <= (best_hw + 7.5) * (best_hw + 7.5),
 		"dist_m": sqrt(best_d2),
 		"label": str(bs.get("label", "环岛干道")),
 		"kind": str(bs.get("kind", "open")),
@@ -425,6 +442,12 @@ func _load_data() -> void:
 	waypoints = track_data.get("waypoints", [])
 	total_length_m = float(track_data.get("total_length_m", 0.0))
 	road_half_width = float(track_data.get("width_m", 22.0)) * 0.5
+	for s_var in samples:
+		var s: Dictionary = s_var
+		if not s.has("hw"):
+			s["hw"] = road_half_width
+		if not s.has("lane_sig"):
+			s["lane_sig"] = -1.0
 	for wid in track_data.get("excluded_way_ids", []):
 		excluded_way_ids[int(wid)] = true
 
@@ -437,35 +460,57 @@ func _load_data() -> void:
 		route_polyline_2d.append(Vector2(float(last["x"]), float(last["z"])))
 
 
-func _cache_stage_point(point: Vector3) -> void:
+func _cache_stage_point(point: Vector3, hw: float = -1.0) -> void:
 	var cell := Vector2i(floori(point.x / 40.0), floori(point.z / 40.0))
 	if not _stage_grid.has(cell):
-		_stage_grid[cell] = [] as Array[Vector3]
-	_stage_grid[cell].append(point)
+		_stage_grid[cell] = [] as Array[Vector4]
+	var sample_hw := hw if hw > 0.0 else road_half_width
+	_stage_grid[cell].append(Vector4(point.x, point.y, point.z, sample_hw))
+
+
+func is_within_stage_corridor(px: float, pz: float, margin: float, chord_pad: float = 0.0) -> bool:
+	if _stage_grid.is_empty():
+		return false
+	var cx := int(floor(px / 40.0))
+	var cz := int(floor(pz / 40.0))
+	var chord2 := chord_pad * chord_pad
+	for dz in range(-1, 2):
+		for dx in range(-1, 2):
+			var k := Vector2i(cx + dx, cz + dz)
+			if not _stage_grid.has(k):
+				continue
+			var bucket: Array[Vector4] = _stage_grid[k]
+			for sp in bucket:
+				var ddx := px - sp.x
+				var ddz := pz - sp.z
+				var r := sp.w + margin
+				if ddx * ddx + ddz * ddz < r * r + chord2:
+					return true
+	return false
 
 
 func at_open_junction(pos: Vector3, margin: float) -> bool:
 	if not has_drive_area:
 		return false
-	var radius := stage_clear_hw + margin
-	return nearest_stage_sample(pos.x, pos.z, radius).x < radius
+	return is_within_stage_corridor(pos.x, pos.z, margin + 0.8)
 
 
 func nearest_stage_sample(px: float, pz: float, max_r: float) -> Vector4:
-	# Returns Vector4(min_dist, track_y, 0, 0); x >= 9999.0 if outside max_r
+	# Returns Vector4(min_dist, track_y, sample_hw, 0); x >= 9999.0 if outside max_r
 	if _stage_grid.is_empty():
 		return Vector4(99999.0, 0.0, 0.0, 0.0)
 	var cx := int(floor(px / 40.0))
 	var cz := int(floor(pz / 40.0))
 	var best_d2 := max_r * max_r
 	var best_y := 0.0
+	var best_hw := 0.0
 	var found := false
 	for dz in range(-1, 2):
 		for dx in range(-1, 2):
 			var k := Vector2i(cx + dx, cz + dz)
 			if not _stage_grid.has(k):
 				continue
-			var bucket: Array[Vector3] = _stage_grid[k]
+			var bucket: Array[Vector4] = _stage_grid[k]
 			for sp in bucket:
 				var ddx := px - sp.x
 				var ddz := pz - sp.z
@@ -473,10 +518,11 @@ func nearest_stage_sample(px: float, pz: float, max_r: float) -> Vector4:
 				if d2 < best_d2:
 					best_d2 = d2
 					best_y = sp.y
+					best_hw = sp.w
 					found = true
 	if not found:
 		return Vector4(99999.0, 0.0, 0.0, 0.0)
-	return Vector4(sqrt(best_d2), best_y, 0.0, 0.0)
+	return Vector4(sqrt(best_d2), best_y, best_hw, 0.0)
 
 
 func get_map_stages() -> Array[Dictionary]:
@@ -498,17 +544,21 @@ func _read_stage_network() -> Dictionary:
 	_map_stages.clear()
 	for stage in parsed.get("stages", []):
 		var line := PackedVector2Array()
+		var hws := PackedFloat32Array()
+		var stage_fb_hw := float(stage.get("width_m", 13.0)) * 0.5
 		if not is_stage_track:
-			stage_clear_hw = maxf(stage_clear_hw, stage.width_m * 0.5 + 0.8)
+			stage_clear_hw = maxf(stage_clear_hw, stage_fb_hw + 0.8)
 		for i in range(stage.start_idx, stage.finish_idx + 1):
 			var pt: Array = stage.pts[i]
+			var pt_hw := float(pt[5]) if pt.size() >= 6 else stage_fb_hw
 			line.append(Vector2(pt[0], pt[2]))
+			hws.append(pt_hw)
 			if not is_stage_track:
 				var h := float(pt[1]) + TRACK_Y_OFFSET
-				_cache_stage_point(Vector3(pt[0], h, pt[2]))
+				_cache_stage_point(Vector3(pt[0], h, pt[2]), pt_hw)
 		_map_stages.append({
 			"id": stage.id, "title": stage.card_title, "location": stage.location,
-			"length_km": stage.length_km, "line": line,
+			"length_km": stage.length_km, "line": line, "hws": hws,
 		})
 	return parsed
 
@@ -555,12 +605,24 @@ func _load_stage_data(stage_id: String) -> bool:
 	is_bridge_arr.resize(n)
 	var surf_y_arr := PackedFloat32Array()
 	surf_y_arr.resize(n)
+	var hw_arr := PackedFloat32Array()
+	hw_arr.resize(n)
+	var lsig_arr := PackedFloat32Array()
+	lsig_arr.resize(n)
+	var max_hw := 0.0
 	for i in range(n):
 		var p: Array = raw_pts[i]
 		pos_arr[i] = Vector3(float(p[0]), float(p[1]), float(p[2]))
-		_cache_stage_point(pos_arr[i] + Vector3.UP * TRACK_Y_OFFSET)
+		var p_hw := float(p[5]) if p.size() >= 6 else road_half_width
+		var p_lsig := float(p[6]) if p.size() >= 7 else 0.0
+		hw_arr[i] = p_hw
+		lsig_arr[i] = p_lsig
+		max_hw = maxf(max_hw, p_hw)
+		_cache_stage_point(pos_arr[i] + Vector3.UP * TRACK_Y_OFFSET, p_hw)
 		is_bridge_arr[i] = 1 if (p.size() >= 4 and int(p[3]) != 0) else 0
 		surf_y_arr[i] = float(p[4]) if p.size() >= 5 else float(p[1])
+	if max_hw > 0.0:
+		stage_clear_hw = max_hw
 
 	samples.clear()
 	samples.resize(n)
@@ -601,6 +663,8 @@ func _load_stage_data(stage_id: String) -> bool:
 			"fz": dir2.y,
 			"rx": rx,
 			"rz": rz,
+			"hw": hw_arr[i],
+			"lane_sig": lsig_arr[i],
 			"kind": "bridge" if is_bridge_arr[i] == 1 else "open",
 			"label": lbl,
 		}
@@ -661,14 +725,28 @@ func _make_mat(
 	return m
 
 
+func _roam_asphalt(ring: bool) -> ShaderMaterial:
+	var mat := ShaderMaterial.new()
+	mat.shader = preload("res://shaders/roam_asphalt.gdshader")
+	mat.set_shader_parameter("ring_road", ring)
+	mat.set_shader_parameter("asphalt", _load_tex("road_asphalt_express.png" if ring else "road_asphalt_coastal.png"))
+	mat.set_shader_parameter("tint", Color(0.95, 0.96, 0.98) if ring else Color(0.88, 0.88, 0.88))
+	return mat
+
+
 func _init_materials() -> void:
+	_road_materials.clear()
+	_light_origins.resize(MAX_LIGHT_CARS)
+	_light_axes.resize(MAX_LIGHT_CARS)
+	_light_count = 0
+	var asphalt := ShaderMaterial.new()
+	asphalt.shader = preload("res://shaders/stage_asphalt.gdshader")
+	asphalt.set_shader_parameter("aggregate", _load_tex("road_asphalt_coastal.png"))
+	asphalt.set_shader_parameter("wear", _load_tex("road_asphalt_basic.png"))
+	asphalt.set_shader_parameter("half_width", road_half_width)
+	asphalt.set_shader_parameter("ring_road", not is_stage_track)
+	_mats["asphalt"] = asphalt
 	if is_stage_track:
-		var asphalt := ShaderMaterial.new()
-		asphalt.shader = preload("res://shaders/stage_asphalt.gdshader")
-		asphalt.set_shader_parameter("aggregate", _load_tex("road_asphalt_coastal.png"))
-		asphalt.set_shader_parameter("wear", _load_tex("road_asphalt_basic.png"))
-		asphalt.set_shader_parameter("half_width", road_half_width)
-		_mats["asphalt"] = asphalt
 		var barrier := ShaderMaterial.new()
 		barrier.shader = preload("res://shaders/stage_barrier.gdshader")
 		barrier.set_shader_parameter("concrete", _load_tex("bridge_concrete.png"))
@@ -678,10 +756,9 @@ func _init_materials() -> void:
 			"sidewalk_a.png", Color(0.93, 0.90, 0.86), 0.93, 0.0, false, Vector3(0.5, 2.98, 1.0)
 		)
 	else:
-		_mats["asphalt"] = _make_mat("road_asphalt_express.png", Color(0.95, 0.96, 0.98), 0.88, 0.02)
-		(_mats["asphalt"] as StandardMaterial3D).metallic_specular = 0.28
 		_mats["curb"] = _make_mat("sidewalk_a.png", Color(0.92, 0.93, 0.95), 0.88, 0.03)
 		_mats["guardrail"] = _make_mat("fence_concrete.png", Color(0.95, 0.96, 0.98), 0.65, 0.18)
+	_road_materials.append(_mats["asphalt"])
 	_mats["curb"].vertex_color_use_as_albedo = true
 	_mats["curb"].vertex_color_is_srgb = false
 	_mats["concrete"] = _make_mat(
@@ -822,8 +899,8 @@ func _build_drive_area(
 	deck.generate_normals()
 	deck.index()
 	var mesh := deck.commit()
-	var asphalt := _make_mat("road_asphalt_coastal.png", Color(0.88, 0.88, 0.88), 0.88)
-	_mats["roam_asphalt"] = asphalt
+	var asphalt := _roam_asphalt(false)
+	_road_materials.append(asphalt)
 	mesh.surface_set_material(0, asphalt)
 	var surface := MeshInstance3D.new()
 	surface.name = "OpenStageRoads"
@@ -877,24 +954,36 @@ func _collect_lamp_indices() -> PackedInt32Array:
 	return indices
 
 
-# Bake approach braking, cornering and distance to the nearest pair of lamps
-# into the existing ribbon. Interpolation follows both grade and curvature.
-func _stage_surface_data() -> PackedColorArray:
+# RGB: stage = braking, cornering, both lanterns; ring road = left lantern,
+# right lantern, tunnel LED. Bake at the actual fixtures, after junction cuts.
+func _build_road_lighting() -> PackedColorArray:
 	var data := PackedColorArray()
-	var lamps := lamp_indices
-	var k := 0
-	for i in samples.size():
-		var here := get_sample_distance(i)
-		while k + 1 < lamps.size() and get_sample_distance(lamps[k + 1]) < here:
-			k += 1
-		var dist := absf(get_sample_distance(lamps[k]) - here) if not lamps.is_empty() else INF
-		if k + 1 < lamps.size():
-			dist = minf(dist, get_sample_distance(lamps[k + 1]) - here)
-		var fwd := get_sample_fwd(i)
-		var braking := smoothstep(0.025, 0.38, 1.0 - fwd.dot(get_sample_fwd(i + 7)))
-		var turn := (get_sample_fwd(i + 3) - get_sample_fwd(i - 3)).dot(get_sample_right(i))
-		data.append(Color(braking, clampf(0.5 + turn * 0.48, 0.0, 1.0), maxf(0.0, 1.0 - dist / 14.0)))
+	data.resize(samples.size())
+	data.fill(Color.BLACK)
+	if is_stage_track:
+		for i in samples.size():
+			var fwd := get_sample_fwd(i)
+			var braking := smoothstep(0.025, 0.38, 1.0 - fwd.dot(get_sample_fwd(i + 7)))
+			var turn := (get_sample_fwd(i + 3) - get_sample_fwd(i - 3)).dot(get_sample_right(i))
+			data[i] = Color(braking, clampf(0.5 + turn * 0.48, 0.0, 1.0), 0.0)
+	else:
+		_build_tunnels(data)
+	_build_streetlamps(data)
 	return data
+
+
+func _bake_pool(data: PackedColorArray, idx: int, channel: int, radius: float) -> void:
+	var origin := get_sample_distance(idx)
+	for step: int in [-1, 1]:
+		var i := idx
+		while i >= 0 and i < data.size():
+			var weight := 1.0 - absf(get_sample_distance(i) - origin) / radius
+			if weight <= 0.0:
+				break
+			var c := data[i]
+			c[channel] = maxf(c[channel], weight)
+			data[i] = c
+			i += step
 
 
 # Each segment has its own vertices. Use four bands of the spare alpha channel
@@ -943,9 +1032,20 @@ func _stage_details(blocks: PackedByteArray) -> Dictionary:
 	return details
 
 
+func _ring_details() -> Dictionary:
+	var details := {}
+	var last_joint := -INF
+	for i in range(1, samples.size() - 1):
+		if str(samples[i].get("kind", "")) == "bridge":
+			var s := get_sample_distance(i)
+			if s - last_joint >= 48.0:
+				details[i] = RoadDetail.JOINT
+				last_joint = s
+	return details
+
+
 func _build_road_curbs_and_colliders() -> void:
 	lamp_indices = _collect_lamp_indices()
-	var surface_data := _stage_surface_data() if is_stage_track else PackedColorArray()
 	var road_st := SurfaceTool.new()
 	road_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
@@ -995,11 +1095,15 @@ func _build_road_curbs_and_colliders() -> void:
 		# Close the absolute ends only, leaving all six grid slots and the full runoff.
 		for idx in [0, samples.size() - 1]:
 			var p := get_sample_pos(idx)
-			var side := get_sample_right(idx) * wall_offset * (1.0 if idx == 0 else -1.0)
-			_append_boundary(block_st, wall_col_st, p - side, p + side, -wall_offset, true)
+			var end_woff := get_sample_half_width(idx) + curb_w
+			var side := get_sample_right(idx) * end_woff * (1.0 if idx == 0 else -1.0)
+			_append_boundary(block_st, wall_col_st, p - side, p + side, -end_woff, true)
+	var surface_data := _build_road_lighting()
 	var wall_col_h := 5.0
 	var bridge_section := 0
-	var details := _stage_details(_race_blocks) if not _race_blocks.is_empty() else {}
+	var details := _stage_details(_race_blocks) if not _race_blocks.is_empty() else (
+		_ring_details() if not is_stage_track else {}
+	)
 	for i in range(samples.size() - 1):
 		var a: Dictionary = samples[i]
 		var b: Dictionary = samples[i + 1]
@@ -1009,6 +1113,12 @@ func _build_road_curbs_and_colliders() -> void:
 		var rb := Vector3(float(b["rx"]), 0.0, float(b["rz"]))
 		var sa := float(a["s"])
 		var sb := float(b["s"])
+		var hw_a := get_sample_half_width(i)
+		var hw_b := get_sample_half_width(i + 1)
+		var wall_off_a := hw_a + curb_w
+		var wall_off_b := hw_b + curb_w
+		var uv2_a := Vector2(hw_a, get_sample_lane_sig(i))
+		var uv2_b := Vector2(hw_b, get_sample_lane_sig(i + 1))
 		# Only the underside casts shadows. Keep it local to each shadow cascade
 		# without splitting the driving surface or changing the physics bodies.
 		var section := floori(sa / 480.0)
@@ -1017,20 +1127,20 @@ func _build_road_curbs_and_colliders() -> void:
 			deck_skirt_st = SurfaceTool.new()
 			deck_skirt_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 			bridge_section = section
-		# Stage materials use metres along the road. The ring road uses a printed lane atlas.
-		var u0 := sa if is_stage_track else sa * 0.045
-		var u1 := sb if is_stage_track else sb * 0.045
+		# Both stages and the Huandao ring road use metres along the centreline for shader lane markings.
+		var u0 := sa
+		var u1 := sb
 
-		var ca := surface_data[i] if is_stage_track else Color.TRANSPARENT
-		var cb := surface_data[i + 1] if is_stage_track else Color.TRANSPARENT
+		var ca := surface_data[i]
+		var cb := surface_data[i + 1]
 		if details.has(i):
 			ca.a = (details[i] + 0.125) * 0.25
 			cb.a = (details[i] + 0.875) * 0.25
-		# U follows the centreline, V spans the full width from left to right.
-		var r0 := pa - ra * road_half_width
-		var r1 := pa + ra * road_half_width
-		var r2 := pb + rb * road_half_width
-		var r3 := pb - rb * road_half_width
+		# U follows the centreline, V spans the full width from left to right; UV2 carries (hw, lane_sig).
+		var r0 := pa - ra * hw_a
+		var r1 := pa + ra * hw_a
+		var r2 := pb + rb * hw_b
+		var r3 := pb - rb * hw_b
 		_push_up_quad_uv(
 			road_st,
 			r0,
@@ -1041,7 +1151,8 @@ func _build_road_curbs_and_colliders() -> void:
 			Vector2(u0, 1.0),
 			Vector2(u1, 1.0),
 			Vector2(u1, 0.0),
-			ca, ca, cb, cb
+			ca, ca, cb, cb,
+			uv2_a, uv2_a, uv2_b, uv2_b, true
 		)
 		_push_up_quad_uv(
 			col_st, r0, r1, r2, r3, Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN
@@ -1049,10 +1160,10 @@ func _build_road_curbs_and_colliders() -> void:
 		if is_stage_track:
 			# Solid underside concrete slab so elevated mountain hairpins look solid from below
 			var u_off := Vector3(0.0, -1.1, 0.0)
-			var b0 := pa - ra * wall_offset + u_off
-			var b1 := pa + ra * wall_offset + u_off
-			var b2 := pb + rb * wall_offset + u_off
-			var b3 := pb - rb * wall_offset + u_off
+			var b0 := pa - ra * wall_off_a + u_off
+			var b1 := pa + ra * wall_off_a + u_off
+			var b2 := pb + rb * wall_off_b + u_off
+			var b3 := pb - rb * wall_off_b + u_off
 			_push_inward_wall_quad_uv(
 				deck_skirt_st,
 				b0,
@@ -1071,10 +1182,10 @@ func _build_road_curbs_and_colliders() -> void:
 		var rail_h := 0.92 if (is_bridge or is_stage_track) else 0.78  # Clear side guardrail framing
 		for side_v in [-1.0, 1.0]:
 			var side: float = float(side_v)
-			var c_in_a: Vector3 = pa + ra * (side * road_half_width)
-			var c_out_a: Vector3 = pa + ra * (side * wall_offset)
-			var c_in_b: Vector3 = pb + rb * (side * road_half_width)
-			var c_out_b: Vector3 = pb + rb * (side * wall_offset)
+			var c_in_a: Vector3 = pa + ra * (side * hw_a)
+			var c_out_a: Vector3 = pa + ra * (side * wall_off_a)
+			var c_in_b: Vector3 = pb + rb * (side * hw_b)
+			var c_out_b: Vector3 = pb + rb * (side * wall_off_b)
 			var lift_in := Vector3.ZERO
 			var lift_out := Vector3(0.0, 0.06, 0.0)
 			_push_up_quad_uv(
@@ -1235,11 +1346,16 @@ func _build_bridge_piers() -> void:
 		var cur_s := float(s["s"])
 		if cur_s - last_s < 46.0:
 			continue
+		var px := float(s["x"])
+		var pz := float(s["z"])
+		# Keep piers clear of the Yanwu Interchange lower underpass ramps crossing beneath the viaduct.
+		if Vector2(px, pz).distance_to(Vector2(-2051.0, 3120.0)) < 24.0:
+			continue
 		last_s = cur_s
-		var p := Vector3(float(s["x"]), 0.0, float(s["z"]))
+		var p := Vector3(px, 0.0, pz)
 		var r := Vector3(float(s["rx"]), 0.0, float(s["rz"]))
 		var cy := bottom_y + pier_h * 0.5
-		var pier_off := clampf(road_half_width * 0.62, 3.6, 7.2)
+		var pier_off := clampf(get_sample_half_width(i) * 0.62, 3.6, 7.2)
 		for side_v in [-pier_off, pier_off]:
 			var side: float = float(side_v)
 			var pos: Vector3 = p + r * side + Vector3(0.0, cy, 0.0)
@@ -1256,7 +1372,7 @@ func _build_bridge_piers() -> void:
 	_add_multimesh("BridgePiers", pm, pier_xforms, false)
 
 
-func _build_tunnels() -> void:
+func _build_tunnels(data: PackedColorArray) -> void:
 	var inner_st := SurfaceTool.new()
 	inner_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var trench_st := SurfaceTool.new()
@@ -1266,11 +1382,9 @@ func _build_tunnels() -> void:
 	coping_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var led_xforms: Array[Transform3D] = []
 	var tunnel_flare_xforms: Array[Transform3D] = []
-	var tunnel_pool_xforms: Array[Transform3D] = []
 	var tunnel_guide_xforms: Array[Transform3D] = []
 	_tunnel_light_positions.clear()
 
-	var arch_r := road_half_width + 1.65  # 0.15m clearance behind 0.10m-thick guardrail outer face
 	var arch_segs := 12
 
 	for t_var in tunnels:
@@ -1279,22 +1393,27 @@ func _build_tunnels() -> void:
 		var t_kind := str(t.get("tunnel_kind", "mountain"))
 
 		if t_kind == "underpass":
+			var ci0_u := clampi(int(t.get("covered_start_idx", t["start_idx"])), 0, samples.size() - 1)
+			var ci1_u := clampi(int(t.get("covered_end_idx", t["end_idx"])), ci0_u, samples.size() - 1)
+			var u_wall_r := get_sample_half_width((ci0_u + ci1_u) / 2) + 1.65
 			_build_underpass_tunnel(
 				t,
 				t_name,
-				arch_r,
+				u_wall_r,
 				inner_st,
 				trench_st,
 				coping_st,
 				led_xforms,
 				tunnel_flare_xforms,
-				tunnel_pool_xforms,
+				data,
 				tunnel_guide_xforms
 			)
 			continue
 
 		var i0 := clampi(int(t["start_idx"]), 0, samples.size() - 2)
 		var i1 := clampi(int(t["end_idx"]), i0 + 1, samples.size() - 1)
+		var t_hw := get_sample_half_width((i0 + i1) / 2)
+		var arch_r := t_hw + 1.65  # 0.15m clearance behind 0.10m-thick guardrail outer face
 
 		# Smooth single-sided strictly inward-facing arch vault shell for mountain bore tunnels
 		inner_st.set_smooth_group(0)
@@ -1356,13 +1475,12 @@ func _build_tunnels() -> void:
 			led_xforms.append(Transform3D(led_basis, p))
 			_tunnel_light_positions.append(p - Vector3(0.0, 0.45, 0.0))
 			tunnel_flare_xforms.append(Transform3D(Basis.IDENTITY, p - Vector3(0.0, 0.28, 0.0)))
-			var pool_p := Vector3(float(s["x"]), road_y + 0.068, float(s["z"]))
-			var pool_basis := Basis(Vector3.RIGHT, -PI * 0.5)
-			tunnel_pool_xforms.append(Transform3D(pool_basis, pool_p))
+			_bake_pool(data, i, 2, 18.0)
+			var g_hw := get_sample_half_width(i)
 			for side: float in [-1.0, 1.0]:
 				var gp: Vector3 = (
 					Vector3(float(s["x"]), road_y + 1.35, float(s["z"]))
-					+ rgt * (side * (road_half_width + 1.12))
+					+ rgt * (side * (g_hw + 1.12))
 				)
 				tunnel_guide_xforms.append(Transform3D(led_basis, gp))
 
@@ -1408,12 +1526,11 @@ func _build_tunnels() -> void:
 		led_m.material = _mats["tunnel_led"]
 		_add_multimesh("TunnelCeilingLights", led_m, led_xforms, false)
 
-	_build_tunnel_lighting_fx(tunnel_flare_xforms, tunnel_pool_xforms, tunnel_guide_xforms)
+	_build_tunnel_lighting_fx(tunnel_flare_xforms, tunnel_guide_xforms)
 
 
 func _build_tunnel_lighting_fx(
 	flare_xforms: Array[Transform3D],
-	pool_xforms: Array[Transform3D],
 	guide_xforms: Array[Transform3D],
 ) -> void:
 	if not flare_xforms.is_empty():
@@ -1425,6 +1542,7 @@ func _build_tunnel_lighting_fx(
 		fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		fmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 		fmat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		fmat.disable_fog = true
 		fmat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 		fmat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		_tunnel_flare_mat = fmat
@@ -1433,23 +1551,6 @@ func _build_tunnel_lighting_fx(
 		fm.size = Vector2(6.6, 1.9)
 		fm.material = fmat
 		_add_multimesh("TunnelLampFlares", fm, flare_xforms, false)
-
-	if not pool_xforms.is_empty():
-		var pmat := StandardMaterial3D.new()
-		var ppath := "%s/fx_night_pool.png" % ENV_TEX_DIR
-		if ResourceLoader.exists(ppath):
-			pmat.albedo_texture = load(ppath) as Texture2D
-		pmat.albedo_color = Color(0.45, 0.36, 0.24, 1.0)
-		pmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		pmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		pmat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-		pmat.cull_mode = BaseMaterial3D.CULL_DISABLED
-		_tunnel_pool_mat = pmat
-
-		var pm := QuadMesh.new()
-		pm.size = Vector2(24.5, 21.0)
-		pm.material = pmat
-		_add_multimesh("TunnelRoadPools", pm, pool_xforms, false)
 
 	if not guide_xforms.is_empty():
 		var gmat := StandardMaterial3D.new()
@@ -1484,7 +1585,37 @@ func _build_tunnel_lighting_fx(
 		_tunnel_omni_pool.append(ol)
 
 
+func update_road_lights() -> void:
+	if _lights_factor <= 0.02 and _light_count == 0:
+		return
+	var count := 0
+	if _lights_factor > 0.02:
+		var camera := get_viewport().get_camera_3d()
+		for car in light_cars:
+			if not is_instance_valid(car) or not car.is_visible_in_tree():
+				continue
+			var axis := car.road_light_axis()
+			if not car.is_player and camera != null:
+				var dist := car.global_position.distance_to(camera.global_position)
+				if dist >= 110.0:
+					continue
+				axis.z *= 1.0 - smoothstep(75.0, 110.0, dist)
+			_light_origins[count] = car.road_light_origin()
+			_light_axes[count] = axis
+			count += 1
+			if count == MAX_LIGHT_CARS:
+				break
+	for mat in _road_materials:
+		if count != _light_count:
+			mat.set_shader_parameter("light_count", count)
+		if count > 0:
+			mat.set_shader_parameter("light_origins", _light_origins)
+			mat.set_shader_parameter("light_axes", _light_axes)
+	_light_count = count
+
+
 func _process(_delta: float) -> void:
+	update_road_lights()
 	if _tunnel_light_positions.is_empty() or _tunnel_omni_pool.is_empty():
 		return
 	var vp := get_viewport()
@@ -1548,7 +1679,7 @@ func _build_underpass_tunnel(
 	coping_st: SurfaceTool,
 	led_xforms: Array[Transform3D],
 	tunnel_flare_xforms: Array[Transform3D],
-	tunnel_pool_xforms: Array[Transform3D],
+	data: PackedColorArray,
 	tunnel_guide_xforms: Array[Transform3D],
 ) -> void:
 	var ri0 := clampi(int(t.get("ramp_start_idx", t["start_idx"])), 0, samples.size() - 2)
@@ -1797,8 +1928,7 @@ func _build_underpass_tunnel(
 		led_xforms.append(Transform3D(led_basis, p))
 		_tunnel_light_positions.append(p - Vector3(0.0, 0.35, 0.0))
 		tunnel_flare_xforms.append(Transform3D(Basis.IDENTITY, p - Vector3(0.0, 0.20, 0.0)))
-		var pool_p := Vector3(float(s["x"]), road_y + 0.068, float(s["z"]))
-		tunnel_pool_xforms.append(Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), pool_p))
+		_bake_pool(data, i, 2, 18.0)
 		for side: float in [-1.0, 1.0]:
 			var gp: Vector3 = (
 				Vector3(float(s["x"]), road_y + 1.20, float(s["z"]))
@@ -1819,8 +1949,7 @@ func _build_underpass_tunnel(
 			var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
 			var rgt := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
 			var led_basis := Basis.looking_at(fwd, Vector3.UP)
-			var pool_p := Vector3(float(s["x"]), road_y + 0.068, float(s["z"]))
-			tunnel_pool_xforms.append(Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), pool_p))
+			_bake_pool(data, i, 2, 18.0)
 			for side: float in [-1.0, 1.0]:
 				var gp: Vector3 = (
 					Vector3(float(s["x"]), road_y + 1.15, float(s["z"]))
@@ -1914,11 +2043,10 @@ func _add_tunnel_portal(idx: int, dir_sign: float, t_name: String, arch_r: float
 	add_child(portal)
 
 
-func _build_streetlamps() -> void:
+func _build_streetlamps(data: PackedColorArray) -> void:
 	var lamp_xforms: Array[Transform3D] = []
 	var bulb_xforms: Array[Transform3D] = []
 	var flare_xforms: Array[Transform3D] = []
-	var pool_xforms: Array[Transform3D] = []
 	var use_a8_lamp := _prop_protos.has("streetlamp_modern")
 	for i in lamp_indices:
 		var s: Dictionary = samples[i]
@@ -1927,9 +2055,10 @@ func _build_streetlamps() -> void:
 		var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
 		var b_fwd := Basis.looking_at(fwd, Vector3.UP)
 		var b_perp := Basis.looking_at(r, Vector3.UP)
+		var hw_i := get_sample_half_width(i)
 		for side_v in [-1.0, 1.0]:
 			var side: float = float(side_v)
-			var base: Vector3 = p + r * (side * (road_half_width + 1.52))
+			var base: Vector3 = p + r * (side * (hw_i + 1.52))
 			if at_open_junction(base, 1.0):
 				continue
 			if use_a8_lamp:
@@ -1944,13 +2073,10 @@ func _build_streetlamps() -> void:
 				var bpos := base - r * (side * 1.6) + Vector3(0.0, 8.15, 0.0)
 				bulb_xforms.append(Transform3D(b_fwd, bpos))
 				flare_xforms.append(Transform3D(Basis.IDENTITY, bpos))
-			# Stages shade the asphalt directly. Free roam keeps the junction-aware quads.
-			if is_stage_track:
-				continue
-			var pool_inward := minf(road_half_width * 0.48, maxf(road_half_width - 2.4, 1.8))
-			var pool_pos := p + r * (side * pool_inward) + Vector3(0.0, 0.065, 0.0)
-			var pool_basis := b_fwd * Basis(Vector3.RIGHT, -PI * 0.5)
-			pool_xforms.append(Transform3D(pool_basis, pool_pos))
+			if not is_stage_track:
+				_bake_pool(data, i, 0 if side < 0.0 else 1, 23.0)
+		if is_stage_track:
+			_bake_pool(data, i, 2, 23.0)
 
 	if use_a8_lamp:
 		_emit_prop_multimesh("HuandaoA8Streetlamps", "streetlamp_modern", lamp_xforms, false)
@@ -1968,30 +2094,28 @@ func _build_streetlamps() -> void:
 		bulb_m.material = _mats["lamp_bulb"]
 		_add_multimesh("HuandaoLampBulbs", bulb_m, bulb_xforms, false)
 
-	_build_night_streetlamp_fx(flare_xforms, pool_xforms)
+	_build_night_streetlamp_fx(flare_xforms)
 
 
-func _build_night_streetlamp_fx(
-	flare_xforms: Array[Transform3D], pool_xforms: Array[Transform3D]
-) -> void:
+func _build_night_streetlamp_fx(flare_xforms: Array[Transform3D]) -> void:
 	if not flare_xforms.is_empty():
 		var flare_mat := StandardMaterial3D.new()
 		var ftex_path := "%s/fx_night_flare.png" % ENV_TEX_DIR
 		if ResourceLoader.exists(ftex_path):
 			flare_mat.albedo_texture = load(ftex_path) as Texture2D
-		flare_mat.albedo_color = Color(1.55, 1.18, 0.62, 1.0)
+		flare_mat.albedo_color = Color(1.16, 0.90, 0.54)
 		flare_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		flare_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 		flare_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
 		# Fog adds a non-black rectangle to the additive billboard at sunset.
-		flare_mat.disable_fog = is_stage_track
+		flare_mat.disable_fog = true
 		flare_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 		flare_mat.no_depth_test = false
 		flare_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		_night_flare_mat = flare_mat
 
 		var fm := QuadMesh.new()
-		fm.size = Vector2(2.45, 2.1) if is_stage_track else Vector2(3.9, 1.85)
+		fm.size = Vector2(3.65, 4.15)
 		fm.material = flare_mat
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -2005,36 +2129,6 @@ func _build_night_streetlamp_fx(
 		_night_flare_mm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_night_flare_mm.visible = _is_night_mode
 		add_child(_night_flare_mm)
-
-	if not pool_xforms.is_empty():
-		var pool_mat := StandardMaterial3D.new()
-		var ptex_path := "%s/fx_night_pool.png" % ENV_TEX_DIR
-		if ResourceLoader.exists(ptex_path):
-			pool_mat.albedo_texture = load(ptex_path) as Texture2D
-		pool_mat.albedo_color = Color(0.46, 0.31, 0.14, 1.0)
-		pool_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		pool_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		pool_mat.disable_fog = is_stage_track
-		pool_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-		pool_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-		_night_pool_mat = pool_mat
-
-		var pool_sz := clampf(road_half_width * 1.15, 7.2, 15.5)
-		var pm := QuadMesh.new()
-		pm.size = Vector2(pool_sz, pool_sz)
-		pm.material = pool_mat
-		var pmm := MultiMesh.new()
-		pmm.transform_format = MultiMesh.TRANSFORM_3D
-		pmm.mesh = pm
-		pmm.instance_count = pool_xforms.size()
-		for idx in range(pool_xforms.size()):
-			pmm.set_instance_transform(idx, pool_xforms[idx])
-		_night_pool_mm = MultiMeshInstance3D.new()
-		_night_pool_mm.name = "HuandaoNightRoadPools"
-		_night_pool_mm.multimesh = pmm
-		_night_pool_mm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_night_pool_mm.visible = _is_night_mode
-		add_child(_night_pool_mm)
 
 
 func set_night_mode(is_night: bool) -> void:
@@ -2059,25 +2153,11 @@ func apply_time_of_day(state: Dictionary) -> void:
 	if _night_flare_mm != null and is_instance_valid(_night_flare_mm):
 		_night_flare_mm.visible = show_fx
 	if _night_flare_mat != null:
-		_night_flare_mat.albedo_color = Color(1.55 * lf, 1.18 * lf, 0.62 * lf, 1.0)
+		_night_flare_mat.albedo_color = Color(1.16 * lf, 0.90 * lf, 0.54 * lf)
 
-	if _night_pool_mm != null and is_instance_valid(_night_pool_mm):
-		_night_pool_mm.visible = show_fx
-	if _night_pool_mat != null:
-		var gain := lf
-		_night_pool_mat.albedo_color = Color(0.46 * gain, 0.31 * gain, 0.14 * gain, 1.0)
-
-	var asphalt := _mats.get("asphalt") as Material
-	if asphalt is ShaderMaterial:
+	for asphalt in _road_materials:
 		asphalt.set_shader_parameter("sheen", sheen)
 		asphalt.set_shader_parameter("lamps", lf)
-	elif asphalt is StandardMaterial3D:
-		asphalt.roughness = lerpf(0.88, 0.48, sheen)
-		asphalt.metallic_specular = lerpf(0.28, 0.64, sheen)
-
-	if _mats.has("roam_asphalt"):
-		_mats["roam_asphalt"].roughness = asphalt.roughness
-		_mats["roam_asphalt"].metallic_specular = asphalt.metallic_specular
 
 	var bulb := _mats.get("lamp_bulb") as StandardMaterial3D
 	if bulb != null:
@@ -2115,10 +2195,6 @@ func apply_time_of_day(state: Dictionary) -> void:
 	if _tunnel_flare_mat != null:
 		var tf := lerpf(0.22, 0.82, lf)
 		_tunnel_flare_mat.albedo_color = Color(1.05 * tf, 0.86 * tf, 0.58 * tf, 1.0)
-
-	if _tunnel_pool_mat != null:
-		var tp := lerpf(0.22, 0.44, lf)
-		_tunnel_pool_mat.albedo_color = Color(0.92 * tp, 0.74 * tp, 0.48 * tp, 1.0)
 
 	if _tunnel_guide_mat != null:
 		_tunnel_guide_mat.emission_energy_multiplier = lerpf(1.4, 2.8, lf)
@@ -2163,7 +2239,7 @@ func _build_curve_chevrons() -> void:
 		var p := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET, float(s["z"]))
 		var r := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
 		var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
-		var base_pos := p + r * (side * (road_half_width + 1.56))
+		var base_pos := p + r * (side * (get_sample_half_width(idx) + 1.56))
 		# Face oncoming traffic (-fwd) angled slightly inward toward road center for crystal-clear reading
 		var face_dir := (-fwd - r * (side * 0.24)).normalized()
 		var b := Basis.looking_at(face_dir, Vector3.UP)
@@ -2232,9 +2308,10 @@ func _build_stage_start_finish_furniture() -> void:
 		var r := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
 		var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
 		var b_mat := Basis.looking_at(fwd, Vector3.UP).scaled(Vector3.ONE * 0.44)
+		var hw_b := get_sample_half_width(bi)
 		for sv in [-1.0, 1.0]:
 			var sd: float = float(sv)
-			var pos := p + r * (sd * (road_half_width + 2.35))
+			var pos := p + r * (sd * (hw_b + 2.35))
 			banner_xforms.append(Transform3D(b_mat, pos))
 	_emit_prop_multimesh("StageRaceBanners", "race_banner_chn", banner_xforms, false)
 
@@ -2276,9 +2353,10 @@ func _build_race_furniture() -> void:
 			var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
 			var b_mat := Basis.looking_at(fwd, Vector3.UP).scaled(Vector3(0.88, 0.88, 0.96))
 			var sides := [-1.0, 1.0] if side_mode == 0 else [float(side_mode)]
+			var hw_i := get_sample_half_width(i)
 			for sv in sides:
 				var sd: float = float(sv)
-				var pos := p + r * (sd * (road_half_width + 2.08))
+				var pos := p + r * (sd * (hw_i + 2.08))
 				if not at_open_junction(pos, 6.0):
 					barrier_xforms.append(Transform3D(b_mat, pos))
 
@@ -2302,9 +2380,10 @@ func _build_race_furniture() -> void:
 			var r := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
 			var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
 			var b_mat := Basis.looking_at(fwd, Vector3.UP).scaled(Vector3(1.0, 0.82, 1.0))
+			var hw_f := get_sample_half_width(i)
 			for sv in [-1.0, 1.0]:
 				var sd: float = float(sv)
-				var pos := p + r * (sd * (road_half_width + 2.68))
+				var pos := p + r * (sd * (hw_f + 2.68))
 				fence_xforms.append(Transform3D(b_mat, pos))
 
 	# Festive vertical banners framing Start, Yanwu Curve, Huandao East Showcase & Finish
@@ -2323,9 +2402,10 @@ func _build_race_furniture() -> void:
 		var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
 		# Banner plane faces +-Z in local coords; align face toward oncoming traffic (+fwd / -fwd)
 		var b_mat := Basis.looking_at(fwd, Vector3.UP).scaled(Vector3.ONE * 0.44)
+		var hw_b := get_sample_half_width(bi)
 		for sv in [-1.0, 1.0]:
 			var sd: float = float(sv)
-			var pos := p + r * (sd * (road_half_width + 3.15))
+			var pos := p + r * (sd * (hw_b + 3.15))
 			banner_xforms.append(Transform3D(b_mat, pos))
 
 	_emit_prop_multimesh("HuandaoRaceBarriers", "race_barrier_concrete", barrier_xforms, false)
@@ -2347,9 +2427,10 @@ func _add_gantry(idx: int, title: String, banner_mat: Material) -> void:
 	g.basis = Basis.looking_at(fwd, Vector3.UP)
 
 	# Crisp checkered road paint stripe under the gantry
+	var gantry_hw := get_sample_half_width(c)
 	var line_mi := MeshInstance3D.new()
 	var line_qm := QuadMesh.new()
-	line_qm.size = Vector2(road_half_width * 2.0, 2.6)
+	line_qm.size = Vector2(gantry_hw * 2.0, 2.6)
 	line_mi.mesh = line_qm
 	var line_mat := StandardMaterial3D.new()
 	line_mat.albedo_texture = ProcTextures.get_checkered()
@@ -2362,7 +2443,7 @@ func _add_gantry(idx: int, title: String, banner_mat: Material) -> void:
 	line_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	g.add_child(line_mi)
 
-	var span := road_half_width * 2.0 + 3.2
+	var span := gantry_hw * 2.0 + 3.2
 	for side in [-1.0, 1.0]:
 		var leg := MeshInstance3D.new()
 		var lm := BoxMesh.new()
@@ -2429,26 +2510,37 @@ func _push_up_quad_uv(
 	u3: Vector2,
 	c0 := Color.TRANSPARENT, c1 := Color.TRANSPARENT,
 	c2 := Color.TRANSPARENT, c3 := Color.TRANSPARENT,
+	uv2_0 := Vector2.ZERO, uv2_1 := Vector2.ZERO,
+	uv2_2 := Vector2.ZERO, uv2_3 := Vector2.ZERO,
+	use_uv2 := false,
 ) -> void:
-	_push_up_tri_uv(st, p0, p1, p2, u0, u1, u2, c0, c1, c2)
-	_push_up_tri_uv(st, p0, p2, p3, u0, u2, u3, c0, c2, c3)
+	_push_up_tri_uv(st, p0, p1, p2, u0, u1, u2, c0, c1, c2, uv2_0, uv2_1, uv2_2, use_uv2)
+	_push_up_tri_uv(st, p0, p2, p3, u0, u2, u3, c0, c2, c3, uv2_0, uv2_2, uv2_3, use_uv2)
 
 
 func _push_up_tri_uv(
 	st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, ua: Vector2, ub: Vector2, uc: Vector2,
-	ca: Color, cb: Color, cc: Color
+	ca: Color, cb: Color, cc: Color,
+	uv2a := Vector2.ZERO, uv2b := Vector2.ZERO, uv2c := Vector2.ZERO,
+	use_uv2 := false,
 ) -> void:
 	var flip := (c - a).cross(b - a).y < 0.0
 	if ca.a > 0.0:
 		st.set_color(ca)
+	if use_uv2:
+		st.set_uv2(uv2a)
 	st.set_uv(ua)
 	st.add_vertex(a)
 	if ca.a > 0.0:
 		st.set_color(cc if flip else cb)
+	if use_uv2:
+		st.set_uv2(uv2c if flip else uv2b)
 	st.set_uv(uc if flip else ub)
 	st.add_vertex(c if flip else b)
 	if ca.a > 0.0:
 		st.set_color(cb if flip else cc)
+	if use_uv2:
+		st.set_uv2(uv2b if flip else uv2c)
 	st.set_uv(ub if flip else uc)
 	st.add_vertex(b if flip else c)
 

@@ -534,7 +534,8 @@ func _build_exclusion_mask() -> void:
 			var a: Dictionary = samples[i]
 			var b: Dictionary = samples[i + 1]
 			var kind := str(a.get("kind", "open"))
-			var pad := 34.0 if kind == "ramp" else (hw + 7.5)
+			var seg_hw := maxf(_track.get_sample_half_width(i), _track.get_sample_half_width(i + 1))
+			var pad := 34.0 if kind == "ramp" else (seg_hw + 7.5)
 			_rasterize_segment(
 				Vector2(float(a["x"]), float(a["z"])),
 				Vector2(float(b["x"]), float(b["z"])),
@@ -544,8 +545,10 @@ func _build_exclusion_mask() -> void:
 		if _track.has_drive_area:
 			for stage in _track.get_map_stages():
 				var line: PackedVector2Array = stage.line
+				var hws: PackedFloat32Array = stage.get("hws", PackedFloat32Array())
 				for i in range(1, line.size()):
-					_rasterize_segment(line[i - 1], line[i], _track.stage_clear_hw + 3.0, BIT_TRACK)
+					var shw := maxf(hws[i - 1], hws[i]) if hws.size() == line.size() else _track.stage_clear_hw
+					_rasterize_segment(line[i - 1], line[i], shw + 3.0, BIT_TRACK)
 		for pt in _portal_cache:
 			var p3: Vector3 = pt["pos"]
 			var fwd: Vector3 = pt["fwd"]
@@ -1194,10 +1197,11 @@ func _build_trackside_props() -> void:
 
 		# 2. Open scenic sections: Zengcuo'an, Huandao East, Software Park II
 		elif kind == "open":
+			var hw_i := _track.get_sample_half_width(i)
 			# Sea side (+r): Palm colonnade + flowerbeds + park benches
 			if cs - last_east_palm >= 20.0:
-				var sx := p.x + right.x * 16.5
-				var sz := p.z + right.z * 16.5
+				var sx := p.x + right.x * (hw_i + 5.5)
+				var sz := p.z + right.z * (hw_i + 5.5)
 				var sty := _world.sample_terrain_y(sx, sz)
 				if is_dry_ocean(sx, sz) and not is_point_blocked(sx, sz, BIT_BUILDING | BIT_WATER) and is_safe_from_tunnels(sx, sz, sty, 2.2, 0.2):
 					var sc := rng.randf_range(0.95, 1.35)
@@ -1207,8 +1211,8 @@ func _build_trackside_props() -> void:
 
 			# Flowerbed planters between sea-side palms
 			if cs - last_flower >= 40.0:
-				var fx := p.x + right.x * 14.8
-				var fz := p.z + right.z * 14.8
+				var fx := p.x + right.x * (hw_i + 3.8)
+				var fz := p.z + right.z * (hw_i + 3.8)
 				var fty := _world.sample_terrain_y(fx, fz)
 				if is_dry_ocean(fx, fz) and not is_point_blocked(fx, fz, BIT_BUILDING | BIT_WATER) and is_safe_from_tunnels(fx, fz, fty, 1.0, 0.1):
 					add_static.call("flowerbed", Transform3D(Basis.looking_at(fwd, Vector3.UP).scaled(Vector3.ONE * 1.15), Vector3(fx, fty - 0.05, fz)), Color.WHITE, 0.0, 2.0, "prop")
@@ -1216,8 +1220,8 @@ func _build_trackside_props() -> void:
 
 			# Promenade benches facing the sea along Huandao East
 			if i >= 795 and i <= 1030 and cs - last_bench >= 90.0:
-				var bx := p.x + right.x * 15.6
-				var bz := p.z + right.z * 15.6
+				var bx := p.x + right.x * (hw_i + 4.6)
+				var bz := p.z + right.z * (hw_i + 4.6)
 				var bty := _world.sample_terrain_y(bx, bz)
 				if is_dry_ocean(bx, bz) and not is_point_blocked(bx, bz, BIT_BUILDING | BIT_WATER) and is_safe_from_tunnels(bx, bz, bty, 1.2, 0.0):
 					var b_rot := Basis.looking_at(right, Vector3.UP)
@@ -1226,8 +1230,8 @@ func _build_trackside_props() -> void:
 
 			# Land side (-r): alternating shade trees & flowering pink accents
 			if cs - last_east_land >= 24.0:
-				var lx := p.x - right.x * 17.5
-				var lz := p.z - right.z * 17.5
+				var lx := p.x - right.x * (hw_i + 6.5)
+				var lz := p.z - right.z * (hw_i + 6.5)
 				var lty := _world.sample_terrain_y(lx, lz)
 				if is_dry_ocean(lx, lz) and not is_point_blocked(lx, lz, BIT_BUILDING | BIT_WATER) and is_safe_from_tunnels(lx, lz, lty, 2.6, 0.2):
 					var r := rng.randf()
@@ -1240,8 +1244,8 @@ func _build_trackside_props() -> void:
 
 			# Bus stops on land side every ~430m along scenic open boulevard
 			if bus_stop_count < 6 and cs - last_bus_stop >= 430.0 and ((i >= 382 and i <= 402) or (i >= 800 and i <= 1030) or (i >= 1142 and i <= 1185)):
-				var bsx := p.x - right.x * (hw + 4.4)
-				var bsz := p.z - right.z * (hw + 4.4)
+				var bsx := p.x - right.x * (hw_i + 4.4)
+				var bsz := p.z - right.z * (hw_i + 4.4)
 				var bsty := _world.sample_terrain_y(bsx, bsz)
 				if is_dry_ocean(bsx, bsz) and not is_point_blocked(bsx, bsz, BIT_BUILDING | BIT_WATER) and is_safe_from_tunnels(bsx, bsz, bsty, 4.0, 0.1):
 					# Face bus stop toward the road center (+right)
@@ -1312,7 +1316,7 @@ func _build_beach_props() -> void:
 			if _track != null:
 				var ci := _track.get_closest_sample_index(Vector3(px, ty, pz))
 				var sp := _track.get_sample_pos(ci)
-				if Vector2(px, pz).distance_to(Vector2(sp.x, sp.z)) < track_hw + 9.0:
+				if Vector2(px, pz).distance_to(Vector2(sp.x, sp.z)) < _track.get_sample_half_width(ci) + 9.0:
 					continue
 			if is_point_blocked(px, pz, BIT_BUILDING | BIT_ROAD | BIT_TUNNEL_ZONE):
 				continue

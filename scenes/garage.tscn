@@ -86,7 +86,7 @@ mouse_filter = 2
 theme_override_colors/font_color = Color(0.84, 0.88, 0.94, 0.88)
 theme_override_fonts/font = ExtResource("4_sub_font")
 theme_override_font_sizes/font_size = 12
-text = "MY GARAGE · 共 6 辆已解锁车辆"
+text = "MY GARAGE · 共 3 辆已解锁车辆"
 
 [node name="RightPanel" type="PanelContainer" parent="UI"]
 custom_minimum_size = Vector2(352, 0)

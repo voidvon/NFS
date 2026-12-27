@@ -167,6 +167,7 @@ var _scratch_weights: PackedFloat32Array = PackedFloat32Array()
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_setup_buses()
+	GameState.apply_audio_settings()
 	_setup_players()
 	_race_track_idx = randi() % RACE_TRACKS.size()
 

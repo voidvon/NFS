@@ -14,11 +14,14 @@ var _hud_area_accum: float = 1.0
 var _last_hud_zone: String = "演武大桥"
 var _time_hours: float = XiamenTimeOfDay.HOUR_DAY
 var _tod_update_accum: float = 0.0
+var _accum_drive_dist_m: float = 0.0
 
 @onready var _hud: RacingHud = $HUD/RacingHud
 
 
 func _ready() -> void:
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	get_tree().physics_interpolation = true
 	GameState.apply_graphics_settings_to_viewport(get_viewport(), false)
 	_touch_user_enabled = GameState.is_mobile_platform()
 	if not LoadingOverlay.is_showing():
@@ -103,13 +106,13 @@ func _ready() -> void:
 			_hud.minimap.open_routes.append(stage.line)
 	_hud.minimap.main_track_polyline = _huandao.route_polyline_2d
 	_hud.minimap.home_pos = Vector2(start_xform.origin.x, start_xform.origin.z)
-	_hud.minimap.radar_radius = 240.0
+	_hud.minimap.radar_radius = HudMinimap.DEFAULT_FLOATING_RADAR_RADIUS
 
 	_player_car = ArcadeCar.new()
 	_player_car.name = "PlayerCar"
 	add_child(_player_car)
 	_player_car.setup(car_id, true)
-	_player_car.auto_accelerate = _touch_user_enabled
+	_player_car.auto_accelerate = _touch_user_enabled or GameState.desktop_auto_accelerate
 	_player_car.set_track_builder(_huandao)
 	_player_car.reset_to_transform(start_xform)
 	_world.update_streaming(start_xform.origin)
@@ -173,6 +176,12 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	if get_tree() != null:
+		get_tree().physics_interpolation = false
+	if _accum_drive_dist_m >= 10.0:
+		GameState.add_driven_distance_km(_accum_drive_dist_m / 1000.0)
+		_accum_drive_dist_m = 0.0
+	GameState.flush_driven_distance()
 	if GameState.mobile_controls_changed.is_connected(_sync_touch_controls):
 		GameState.mobile_controls_changed.disconnect(_sync_touch_controls)
 	if GameState.time_of_day_changed.is_connected(_on_time_mode_changed):
@@ -211,7 +220,7 @@ func _apply_time_hours(hours: float) -> void:
 func _toggle_touch_controls() -> void:
 	_touch_user_enabled = not _touch_user_enabled
 	if _player_car != null:
-		_player_car.auto_accelerate = _touch_user_enabled
+		_player_car.auto_accelerate = _touch_user_enabled or GameState.desktop_auto_accelerate
 	_sync_touch_controls()
 
 
@@ -264,6 +273,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		_camera.cycle_view()
 	elif event.is_action_pressed("drive_auto_accel") and _player_car != null:
 		_player_car.auto_accelerate = not _player_car.auto_accelerate
+		if not _touch_user_enabled:
+			GameState.set_desktop_auto_accelerate(_player_car.auto_accelerate)
 	elif event.is_action_pressed("drive_home") or event.is_action_pressed("drive_reset"):
 		_teleport_home()
 
@@ -279,6 +290,11 @@ func _process(delta: float) -> void:
 			_tod_update_accum = 0.0
 			_apply_time_hours(_time_hours)
 	if _player_car != null:
+		if _player_car.current_speed_mps > 0.5:
+			_accum_drive_dist_m += _player_car.current_speed_mps * delta
+			if _accum_drive_dist_m >= 500.0:
+				GameState.add_driven_distance_km(_accum_drive_dist_m / 1000.0)
+				_accum_drive_dist_m = 0.0
 		_world.update_streaming(_player_car.global_position)
 		if _player_car.global_position.y < -14.0:
 			_teleport_home()
