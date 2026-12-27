@@ -1484,10 +1484,11 @@ func _build_tunnels(data: PackedColorArray) -> void:
 				)
 				tunnel_guide_xforms.append(Transform3D(led_basis, gp))
 
+		var portal_mesh := _build_tunnel_portal_mesh(arch_r, arch_segs)
 		for end_pair in [[i0, -1.0], [i1, 1.0]]:
 			var idx: int = end_pair[0]
 			var dir_sign: float = end_pair[1]
-			_add_tunnel_portal(idx, dir_sign, t_name, arch_r)
+			_add_tunnel_portal(idx, dir_sign, t_name, portal_mesh)
 
 	for pair in [
 		[
@@ -1997,7 +1998,244 @@ func _build_underpass_tunnel(
 		add_child(portal)
 
 
-func _add_tunnel_portal(idx: int, dir_sign: float, t_name: String, arch_r: float) -> void:
+func _build_tunnel_portal_mesh(arch_r: float, arch_segs: int) -> ArrayMesh:
+	# Unified watertight concrete portal headwall with exact arched cutout matching the
+	# tunnel vault shell (eliminating upper-corner spandrel holes and box-wall overlaps).
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var clear_h := TUNNEL_CLEAR_HEIGHT
+	var outer_x := arch_r + 17.0
+	var top_y := clear_h + 6.2
+	var bot_y := -2.2
+	var arch_bot_y := -1.2
+	var z_front := 2.75
+	var z_back := -2.75
+	var back_pad := 0.55  # Rear cutout flares outside vault shell on curved/sloped entries
+	var rim_w := 0.55
+	var rim_d := 0.22
+	var z_rim := z_front + rim_d
+
+	var inner_pts: Array[Vector2] = []
+	var back_pts: Array[Vector2] = []
+	var rim_pts: Array[Vector2] = []
+	for k in range(arch_segs + 1):
+		var ang := PI * float(k) / float(arch_segs)
+		var ca := -cos(ang)
+		var sa := sin(ang)
+		var is_foot := (k == 0 or k == arch_segs)
+		inner_pts.append(Vector2(ca * arch_r, arch_bot_y if is_foot else sa * clear_h))
+		back_pts.append(
+			Vector2(ca * (arch_r + back_pad), arch_bot_y if is_foot else sa * (clear_h + back_pad))
+		)
+		rim_pts.append(
+			Vector2(ca * (arch_r + rim_w), arch_bot_y if is_foot else sa * (clear_h + rim_w))
+		)
+
+	var uv_xy := func(x: float, y: float) -> Vector2:
+		return Vector2(x * 0.08, y * 0.08)
+	var uv_zy := func(z: float, y: float) -> Vector2:
+		return Vector2(z * 0.08, y * 0.08)
+	var uv_xz := func(x: float, z: float) -> Vector2:
+		return Vector2(x * 0.08, z * 0.08)
+
+	# 1. Flat architectural concrete faces (front, back, perimeter, front collar ring)
+	st.set_smooth_group(-1)
+
+	# Front headwall face (+Z): left/right full-height wings + spandrels & top fascia above arch
+	for side_pair in [[-outer_x, -arch_r], [arch_r, outer_x]]:
+		var xa: float = side_pair[0]
+		var xb: float = side_pair[1]
+		for y_pair in [[bot_y, arch_bot_y], [arch_bot_y, top_y]]:
+			var ya: float = y_pair[0]
+			var yb: float = y_pair[1]
+			_push_inward_wall_quad_uv(
+				st,
+				Vector3(xa, ya, z_front),
+				Vector3(xb, ya, z_front),
+				Vector3(xb, yb, z_front),
+				Vector3(xa, yb, z_front),
+				Vector3(0.0, 0.0, 1.0),
+				uv_xy.call(xa, ya),
+				uv_xy.call(xb, ya),
+				uv_xy.call(xb, yb),
+				uv_xy.call(xa, yb),
+			)
+	for k in range(arch_segs):
+		var a := inner_pts[k]
+		var b := inner_pts[k + 1]
+		_push_inward_wall_quad_uv(
+			st,
+			Vector3(a.x, a.y, z_front),
+			Vector3(b.x, b.y, z_front),
+			Vector3(b.x, top_y, z_front),
+			Vector3(a.x, top_y, z_front),
+			Vector3(0.0, 0.0, 1.0),
+			uv_xy.call(a.x, a.y),
+			uv_xy.call(b.x, b.y),
+			uv_xy.call(b.x, top_y),
+			uv_xy.call(a.x, top_y),
+		)
+
+	# Back headwall face (-Z): slightly expanded cutout so curved/sloped tunnel vaults never clip
+	var back_r := arch_r + back_pad
+	for side_pair in [[-outer_x, -back_r], [back_r, outer_x]]:
+		var xa: float = side_pair[0]
+		var xb: float = side_pair[1]
+		for y_pair in [[bot_y, arch_bot_y], [arch_bot_y, top_y]]:
+			var ya: float = y_pair[0]
+			var yb: float = y_pair[1]
+			_push_inward_wall_quad_uv(
+				st,
+				Vector3(xa, ya, z_back),
+				Vector3(xb, ya, z_back),
+				Vector3(xb, yb, z_back),
+				Vector3(xa, yb, z_back),
+				Vector3(0.0, 0.0, -1.0),
+				uv_xy.call(xa, ya),
+				uv_xy.call(xb, ya),
+				uv_xy.call(xb, yb),
+				uv_xy.call(xa, yb),
+			)
+	for k in range(arch_segs):
+		var a := back_pts[k]
+		var b := back_pts[k + 1]
+		_push_inward_wall_quad_uv(
+			st,
+			Vector3(a.x, a.y, z_back),
+			Vector3(b.x, b.y, z_back),
+			Vector3(b.x, top_y, z_back),
+			Vector3(a.x, top_y, z_back),
+			Vector3(0.0, 0.0, -1.0),
+			uv_xy.call(a.x, a.y),
+			uv_xy.call(b.x, b.y),
+			uv_xy.call(b.x, top_y),
+			uv_xy.call(a.x, top_y),
+		)
+
+	# Outer perimeter box shell (top, left flank, right flank)
+	_push_inward_wall_quad_uv(
+		st,
+		Vector3(-outer_x, top_y, z_front),
+		Vector3(outer_x, top_y, z_front),
+		Vector3(outer_x, top_y, z_back),
+		Vector3(-outer_x, top_y, z_back),
+		Vector3(0.0, 1.0, 0.0),
+		uv_xz.call(-outer_x, z_front),
+		uv_xz.call(outer_x, z_front),
+		uv_xz.call(outer_x, z_back),
+		uv_xz.call(-outer_x, z_back),
+	)
+	for side_x in [-1.0, 1.0]:
+		var x_edge: float = side_x * outer_x
+		_push_inward_wall_quad_uv(
+			st,
+			Vector3(x_edge, bot_y, z_front),
+			Vector3(x_edge, bot_y, z_back),
+			Vector3(x_edge, top_y, z_back),
+			Vector3(x_edge, top_y, z_front),
+			Vector3(side_x, 0.0, 0.0),
+			uv_zy.call(z_front, bot_y),
+			uv_zy.call(z_back, bot_y),
+			uv_zy.call(z_back, top_y),
+			uv_zy.call(z_front, top_y),
+		)
+
+	# Front protruding concrete arch portal collar face (+Z at z_rim)
+	for k in range(arch_segs):
+		var ia := inner_pts[k]
+		var ib := inner_pts[k + 1]
+		var oa := rim_pts[k]
+		var ob := rim_pts[k + 1]
+		_push_inward_wall_quad_uv(
+			st,
+			Vector3(ia.x, ia.y, z_rim),
+			Vector3(ib.x, ib.y, z_rim),
+			Vector3(ob.x, ob.y, z_rim),
+			Vector3(oa.x, oa.y, z_rim),
+			Vector3(0.0, 0.0, 1.0),
+			uv_xy.call(ia.x, ia.y),
+			uv_xy.call(ib.x, ib.y),
+			uv_xy.call(ob.x, ob.y),
+			uv_xy.call(oa.x, oa.y),
+		)
+
+	# 2. Smooth curved outer edge of protruding concrete arch collar
+	st.set_smooth_group(2)
+	for k in range(arch_segs):
+		var oa := rim_pts[k]
+		var ob := rim_pts[k + 1]
+		var seg := ob - oa
+		var out_n := Vector3(-seg.y, seg.x, 0.0).normalized()
+		var t0 := float(k) / float(arch_segs)
+		var t1 := float(k + 1) / float(arch_segs)
+		_push_inward_wall_quad_uv(
+			st,
+			Vector3(oa.x, oa.y, z_front),
+			Vector3(ob.x, ob.y, z_front),
+			Vector3(ob.x, ob.y, z_rim),
+			Vector3(oa.x, oa.y, z_rim),
+			out_n,
+			Vector2(t0 * 2.0, z_front * 0.08),
+			Vector2(t1 * 2.0, z_front * 0.08),
+			Vector2(t1 * 2.0, z_rim * 0.08),
+			Vector2(t0 * 2.0, z_rim * 0.08),
+		)
+
+	# 3. Smooth inner arch soffit from z_rim flush to tunnel vault mouth at z = 0.0
+	st.set_smooth_group(1)
+	for k in range(arch_segs):
+		var ia := inner_pts[k]
+		var ib := inner_pts[k + 1]
+		var seg := ib - ia
+		var in_n := Vector3(seg.y, -seg.x, 0.0).normalized()
+		var t0 := float(k) / float(arch_segs)
+		var t1 := float(k + 1) / float(arch_segs)
+		_push_inward_wall_quad_uv(
+			st,
+			Vector3(ia.x, ia.y, z_rim),
+			Vector3(ib.x, ib.y, z_rim),
+			Vector3(ib.x, ib.y, 0.0),
+			Vector3(ia.x, ia.y, 0.0),
+			in_n,
+			Vector2(t0 * 2.0, z_rim * 0.08),
+			Vector2(t1 * 2.0, z_rim * 0.08),
+			Vector2(t1 * 2.0, 0.0),
+			Vector2(t0 * 2.0, 0.0),
+		)
+
+	# 4. Flared rear sealing sleeve from z = 0.0 to z_back (tucked outside vault shell)
+	st.set_smooth_group(3)
+	for k in range(arch_segs):
+		var ia := inner_pts[k]
+		var ib := inner_pts[k + 1]
+		var ba := back_pts[k]
+		var bb := back_pts[k + 1]
+		var seg := ib - ia
+		var in_n := Vector3(seg.y, -seg.x, 0.0).normalized()
+		var t0 := float(k) / float(arch_segs)
+		var t1 := float(k + 1) / float(arch_segs)
+		_push_inward_wall_quad_uv(
+			st,
+			Vector3(ia.x, ia.y, 0.0),
+			Vector3(ib.x, ib.y, 0.0),
+			Vector3(bb.x, bb.y, z_back),
+			Vector3(ba.x, ba.y, z_back),
+			in_n,
+			Vector2(t0 * 2.0, 0.0),
+			Vector2(t1 * 2.0, 0.0),
+			Vector2(t1 * 2.0, z_back * 0.08),
+			Vector2(t0 * 2.0, z_back * 0.08),
+		)
+
+	st.generate_normals()
+	var mesh := st.commit()
+	if mesh.get_surface_count() > 0:
+		mesh.surface_set_material(0, _mats["tunnel_portal"])
+	return mesh
+
+
+func _add_tunnel_portal(idx: int, dir_sign: float, t_name: String, portal_mesh: ArrayMesh) -> void:
 	var s: Dictionary = samples[idx]
 	var pos := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET, float(s["z"]))
 	var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized() * (-dir_sign)
@@ -2005,30 +2243,17 @@ func _add_tunnel_portal(idx: int, dir_sign: float, t_name: String, arch_r: float
 	portal.position = pos
 	portal.basis = Basis.looking_at(fwd, Vector3.UP)
 
-	# Flared wing headwall seals seamlessly into widened carved hillside cutout
-	var top_beam := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = Vector3(arch_r * 2.0 + 34.0, 6.2, 5.5)
-	bm.material = _mats["tunnel_portal"]
-	top_beam.mesh = bm
-	top_beam.position = Vector3(0.0, TUNNEL_CLEAR_HEIGHT + 3.1, 0.0)
-	portal.add_child(top_beam)
+	var headwall := MeshInstance3D.new()
+	headwall.mesh = portal_mesh
+	portal.add_child(headwall)
 
-	for side in [-1.0, 1.0]:
-		var wall := MeshInstance3D.new()
-		var wm := BoxMesh.new()
-		wm.size = Vector3(16.0, TUNNEL_CLEAR_HEIGHT + 6.4, 5.5)
-		wm.material = _mats["tunnel_portal"]
-		wall.mesh = wm
-		wall.position = Vector3(side * (arch_r + 7.8), (TUNNEL_CLEAR_HEIGHT + 3.2) * 0.5, 0.0)
-		portal.add_child(wall)
-
+	var sign_y := TUNNEL_CLEAR_HEIGHT + 1.90
 	var sign_plate := MeshInstance3D.new()
 	var sp := BoxMesh.new()
-	sp.size = Vector3(15.0, 2.5, 0.36)
+	sp.size = Vector3(15.0, 2.4, 0.36)
 	sp.material = _mats["sign_green"]
 	sign_plate.mesh = sp
-	sign_plate.position = Vector3(0.0, TUNNEL_CLEAR_HEIGHT + 1.15, 2.92)
+	sign_plate.position = Vector3(0.0, sign_y, 2.95)
 	portal.add_child(sign_plate)
 
 	var lbl := Label3D.new()
@@ -2037,7 +2262,7 @@ func _add_tunnel_portal(idx: int, dir_sign: float, t_name: String, arch_r: float
 	lbl.pixel_size = 0.017
 	lbl.modulate = Color(1.0, 1.0, 1.0, 1.0)
 	lbl.outline_size = 8
-	lbl.position = Vector3(0.0, TUNNEL_CLEAR_HEIGHT + 1.15, 3.20)
+	lbl.position = Vector3(0.0, sign_y, 3.22)
 	portal.add_child(lbl)
 
 	add_child(portal)

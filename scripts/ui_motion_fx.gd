@@ -399,3 +399,486 @@ static func draw_kinetic_stat_bar(
 					Color(COLOR_AMBER.r, COLOR_AMBER.g, COLOR_AMBER.b, delta_flash * 0.72),
 					true
 				)
+
+
+## Shared 0px 36-segment cyan RPM loading progress bar used across Race Select and Free Roam.
+## Features per-segment ignition pop, precision top/bottom rails, laser leading cursor,
+## quarter-mark ticks, and 100% overdrive sweep (pure lightweight 2D _draw(), WebGL2 safe).
+static func draw_segmented_loading_bar(
+	ctrl: Control,
+	progress: float,
+	elapsed: float,
+	segment_count: int = 36,
+	seg_flash: PackedFloat32Array = PackedFloat32Array(),
+	ready_wave: float = -1.0
+) -> void:
+	var sz := ctrl.size
+	if sz.x < 40.0 or sz.y < 14.0:
+		return
+
+	var segs := maxi(segment_count, 8)
+	var top_pad := 4.0
+	var bar_h := 11.0
+	var gap := 3.0
+	var seg_w := (sz.x - gap * float(segs - 1)) / float(segs)
+	var frac := clampf(progress, 0.0, 1.0)
+	var exact_fill := frac * float(segs)
+	var sweep_pos := fmod(elapsed * 24.0, float(segs) + 14.0) - 7.0
+
+	# Top 1px precision guard rail & bottom 1px housing rail
+	ctrl.draw_rect(Rect2(0.0, 0.0, sz.x, 1.0), Color(0.42, 0.68, 0.78, 0.24), true)
+	ctrl.draw_rect(
+		Rect2(0.0, top_pad + bar_h + 4.0, sz.x, 1.0), Color(0.42, 0.62, 0.74, 0.36), true
+	)
+
+	# Soft trailing afterglow behind the active leading edge
+	if frac > 0.01 and frac < 0.998:
+		var lead_x := frac * sz.x
+		var glow_w := minf(42.0, lead_x)
+		var glow_steps := 4
+		for g in range(glow_steps):
+			var gt := float(g + 1) / float(glow_steps)
+			var gw := glow_w * gt
+			var ga := (1.0 - gt * 0.78) * 0.14
+			ctrl.draw_rect(
+				Rect2(lead_x - gw, top_pad - 1.0, gw, bar_h + 2.0),
+				Color(COLOR_CYAN.r, COLOR_CYAN.g, COLOR_CYAN.b, ga),
+				true
+			)
+
+	for i in range(segs):
+		var x := float(i) * (seg_w + gap)
+		var t := float(i) / float(maxi(segs - 1, 1))
+		var seg_fill := clampf(exact_fill - float(i), 0.0, 1.0)
+		var pop := seg_flash[i] if i < seg_flash.size() else 0.0
+
+		# Crisp 0px unfilled segment track
+		ctrl.draw_rect(
+			Rect2(x, top_pad, seg_w, bar_h), Color(1.0, 1.0, 1.0, 0.12), true
+		)
+		if seg_fill > 0.01:
+			var base_col := (
+				COLOR_CYAN_DARK.lerp(COLOR_CYAN_MID, t / 0.5)
+				if t < 0.5
+				else COLOR_CYAN_MID.lerp(COLOR_CYAN, (t - 0.5) / 0.5)
+			)
+			var sweep_d := absf(float(i) - sweep_pos)
+			var sheen := exp(-sweep_d * sweep_d * 0.14) * 0.42
+			var tip_boost := 0.0
+			if exact_fill < float(segs) and absf(float(i) - (exact_fill - 0.5)) < 1.2:
+				tip_boost = 0.58
+			elif frac >= 0.999:
+				tip_boost = 0.24
+			var ready_boost := 0.0
+			if ready_wave >= 0.0 and ready_wave <= 1.5:
+				var rw_d := absf(t - ready_wave)
+				ready_boost = exp(-rw_d * rw_d * 64.0) * 0.85
+			var white_mix := clampf(sheen + tip_boost + pop * 0.72 + ready_boost, 0.0, 0.96)
+			var fill_col := base_col.lerp(Color(0.94, 1.0, 1.0, 1.0), white_mix)
+
+			# Subtle 2px vertical ignition kick as each new segment lights up
+			var kick := pop * 2.0
+			ctrl.draw_rect(
+				Rect2(x, top_pad - kick * 0.5, seg_w * seg_fill, bar_h + kick),
+				fill_col,
+				true
+			)
+
+	# Razor-sharp 2px vertical laser cursor at the leading edge
+	if frac > 0.005 and frac < 0.998:
+		var cx := clampf(frac * sz.x - 1.0, 0.0, sz.x - 2.0)
+		ctrl.draw_rect(
+			Rect2(cx, top_pad - 2.0, 2.0, bar_h + 4.0), Color(0.92, 1.0, 1.0, 0.96), true
+		)
+
+	# Sharp 0px quarter-mark ruler ticks (0%, 25%, 50%, 75%, 100%)
+	for q in range(5):
+		var qf := float(q) * 0.25
+		var qx := clampf(sz.x * qf, 0.0, sz.x - 2.0)
+		var lit := frac >= qf - 0.005
+		var qcol := COLOR_CYAN if lit else Color(0.55, 0.69, 0.78, 0.38)
+		var qh := 6.0 if lit else 4.0
+		ctrl.draw_rect(Rect2(qx, top_pad + bar_h + 4.0, 2.0, qh), qcol, true)
+
+
+## Shared symmetrical cyan editorial accent bar ([72px fade wing — 54px bar — 72px fade wing]).
+## Also supports smooth morphing from left-aligned [40px bar >>>] when morph < 1.0.
+static func draw_symmetrical_wings(
+	ctrl: Control,
+	elapsed: float,
+	morph: float = 1.0,
+	show_chevrons_when_left: bool = false
+) -> void:
+	var sz := ctrl.size
+	var total_w := maxf(sz.x, 220.0)
+	var cy := maxf(sz.y * 0.5, 5.0)
+	var m := clampf(morph, 0.0, 1.0)
+	var bar_w := lerpf(40.0, 54.0, m)
+	var bar_x := lerpf(0.0, (total_w - bar_w) * 0.5, m)
+
+	if m > 0.02:
+		var wing_len := 72.0 * m
+		var wing_gap := 10.0
+		var segs := 8
+		var seg_w := wing_len / float(segs)
+		for i in range(segs):
+			var frac := float(i + 1) / float(segs)
+			var a := frac * 0.72 * m
+			var col := Color(COLOR_CYAN.r, COLOR_CYAN.g, COLOR_CYAN.b, a)
+			var lx := (bar_x - wing_gap - wing_len) + float(i) * seg_w
+			ctrl.draw_rect(Rect2(lx, cy - 0.5, seg_w + 0.5, 1.0), col, true)
+			var rx := (bar_x + bar_w + wing_gap) + float(segs - 1 - i) * seg_w
+			ctrl.draw_rect(Rect2(rx, cy - 0.5, seg_w + 0.5, 1.0), col, true)
+
+	ctrl.draw_rect(Rect2(bar_x, cy - 1.5, bar_w, 3.0), COLOR_CYAN, true)
+	var p := fmod(elapsed * 0.78, 1.9)
+	if p < 1.0:
+		var px := bar_x + p * bar_w
+		var x0 := clampf(px - 7.0, bar_x, bar_x + bar_w)
+		var x1 := clampf(px + 7.0, bar_x, bar_x + bar_w)
+		if x1 > x0:
+			ctrl.draw_rect(
+				Rect2(x0, cy - 1.5, x1 - x0, 3.0), Color(0.95, 1.0, 1.0, 0.94), true
+			)
+
+	if show_chevrons_when_left:
+		var chev_a := clampf(1.0 - m * 2.2, 0.0, 1.0)
+		if chev_a > 0.01:
+			draw_chevrons(
+				ctrl,
+				Vector2(bar_x + bar_w + 11.0, cy),
+				elapsed,
+				COLOR_CYAN,
+				3,
+				0.78 * chev_a,
+				9.0,
+				3.6
+			)
+
+
+## Reusable 0px 36-segment telemetry loading module (live dot + >>> chevrons + status + % +
+## segmented ignition bar + optional lightweight 4-stage milestone stepper).
+## Shared identically by Race Select in-place loading and Free Roam loading.
+class SegmentedLoadingModule:
+	extends VBoxContainer
+
+	const DEFAULT_WIDTH := 580.0
+	const DEFAULT_SEGMENTS := 36
+
+	var live_dot: ColorRect
+	var chevron_fx: Control
+	var status_label: Label
+	var pct_label: Label
+	var bar_canvas: Control
+	var milestones_canvas: Control
+	var segment_count: int = DEFAULT_SEGMENTS
+	var target_progress: float = 0.0
+	var displayed_progress: float = 0.0
+	var _elapsed: float = 0.0
+	var _body_font: Font = null
+	var _seg_flash: PackedFloat32Array = PackedFloat32Array()
+	var _last_lit_seg: int = -1
+	var _ready_wave: float = -1.0
+	var _milestone_labels: Array[String] = []
+	var _milestone_thresholds: PackedFloat32Array = PackedFloat32Array()
+
+
+	func setup(
+		bar_width: float,
+		body_font: Font,
+		numeric_font: Font,
+		initial_status: String = "正在异步加载场景资源…"
+	) -> void:
+		_body_font = body_font
+		custom_minimum_size = Vector2(bar_width, 0.0)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_theme_constant_override("separation", 8)
+		_seg_flash.resize(segment_count)
+		_seg_flash.fill(0.0)
+
+		var head_row := HBoxContainer.new()
+		head_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		head_row.add_theme_constant_override("separation", 12)
+		add_child(head_row)
+
+		var status_row := HBoxContainer.new()
+		status_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		status_row.size_flags_vertical = Control.SIZE_SHRINK_END
+		status_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		status_row.add_theme_constant_override("separation", 8)
+		head_row.add_child(status_row)
+
+		var dot_wrap := CenterContainer.new()
+		dot_wrap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		dot_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		status_row.add_child(dot_wrap)
+
+		live_dot = ColorRect.new()
+		live_dot.custom_minimum_size = Vector2(7.0, 7.0)
+		live_dot.color = UiMotionFx.COLOR_CYAN
+		live_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		dot_wrap.add_child(live_dot)
+
+		chevron_fx = Control.new()
+		chevron_fx.custom_minimum_size = Vector2(24.0, 12.0)
+		chevron_fx.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		chevron_fx.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		chevron_fx.draw.connect(_draw_status_chevrons)
+		status_row.add_child(chevron_fx)
+
+		status_label = Label.new()
+		status_label.text = initial_status
+		status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		status_label.clip_text = true
+		status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		status_label.add_theme_font_override("font", body_font)
+		status_label.add_theme_font_size_override("font_size", 14)
+		status_label.add_theme_color_override("font_color", Color(0.89, 0.93, 0.97, 0.94))
+		status_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.62))
+		status_label.add_theme_constant_override("shadow_offset_y", 1)
+		status_row.add_child(status_label)
+
+		pct_label = Label.new()
+		pct_label.text = "00%"
+		pct_label.size_flags_vertical = Control.SIZE_SHRINK_END
+		pct_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		pct_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		pct_label.add_theme_font_override("font", numeric_font)
+		pct_label.add_theme_font_size_override("font_size", 28)
+		pct_label.add_theme_color_override("font_color", Color.WHITE)
+		pct_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.55))
+		pct_label.add_theme_constant_override("shadow_offset_y", 2)
+		head_row.add_child(pct_label)
+
+		bar_canvas = Control.new()
+		bar_canvas.name = "SegmentedLoadingBar"
+		bar_canvas.custom_minimum_size = Vector2(0.0, 27.0)
+		bar_canvas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		bar_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bar_canvas.draw.connect(_draw_bar)
+		add_child(bar_canvas)
+
+		milestones_canvas = Control.new()
+		milestones_canvas.name = "MilestoneStepper"
+		milestones_canvas.custom_minimum_size = Vector2(0.0, 24.0)
+		milestones_canvas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		milestones_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		milestones_canvas.visible = false
+		milestones_canvas.draw.connect(_draw_milestones)
+		add_child(milestones_canvas)
+
+
+	func set_milestones(labels: Array[String], thresholds: PackedFloat32Array) -> void:
+		_milestone_labels = labels
+		_milestone_thresholds = thresholds
+		if milestones_canvas != null:
+			milestones_canvas.visible = not labels.is_empty()
+			milestones_canvas.queue_redraw()
+
+
+	func reset(initial_progress: float, status: String) -> void:
+		var clamped := clampf(initial_progress, 0.0, 1.0)
+		target_progress = clamped
+		displayed_progress = clamped
+		_seg_flash.resize(segment_count)
+		_seg_flash.fill(0.0)
+		_last_lit_seg = int(floor(clamped * float(segment_count))) - 1
+		_ready_wave = -1.0
+		if status_label != null:
+			status_label.text = status
+		if pct_label != null:
+			var pct_int := int(roundf(clamped * 100.0))
+			pct_label.text = "%02d%%" % pct_int
+			pct_label.add_theme_color_override(
+				"font_color", UiMotionFx.COLOR_CYAN if pct_int >= 100 else Color.WHITE
+			)
+		if bar_canvas != null:
+			bar_canvas.queue_redraw()
+		if milestones_canvas != null and milestones_canvas.visible:
+			milestones_canvas.queue_redraw()
+
+
+	func set_progress(progress: float, status: String = "") -> void:
+		target_progress = maxf(target_progress, clampf(progress, 0.0, 1.0))
+		if not status.is_empty() and status_label != null:
+			status_label.text = status
+
+
+	func set_progress_immediate(progress: float, status: String = "") -> void:
+		var clamped := clampf(progress, 0.0, 1.0)
+		target_progress = clamped
+		displayed_progress = clamped
+		_last_lit_seg = int(floor(clamped * float(segment_count))) - 1
+		if clamped >= 0.999 and _ready_wave < 0.0:
+			_ready_wave = 0.0
+		if pct_label != null:
+			var pct_int := int(roundf(clamped * 100.0))
+			pct_label.text = "%02d%%" % pct_int
+			pct_label.add_theme_color_override(
+				"font_color", UiMotionFx.COLOR_CYAN if pct_int >= 100 else Color.WHITE
+			)
+		if not status.is_empty() and status_label != null:
+			status_label.text = status
+		if bar_canvas != null:
+			bar_canvas.queue_redraw()
+		if milestones_canvas != null and milestones_canvas.visible:
+			milestones_canvas.queue_redraw()
+
+
+	func tick(delta: float, elapsed: float) -> void:
+		# Clamp visual delta so occasional heavy load frames never cause harsh jump/teleport
+		var vis_dt := minf(delta, 0.033)
+		_elapsed = elapsed
+		var lerp_rate := 1.0 - exp(-11.0 * vis_dt)
+		displayed_progress = lerpf(displayed_progress, target_progress, lerp_rate)
+		if absf(target_progress - displayed_progress) < 0.002:
+			displayed_progress = target_progress
+
+		# Trigger crisp per-segment ignition flash whenever new segments cross into lit state
+		if _seg_flash.size() != segment_count:
+			_seg_flash.resize(segment_count)
+			_seg_flash.fill(0.0)
+		var cur_lit := int(floor(clampf(displayed_progress, 0.0, 1.0) * float(segment_count))) - 1
+		if cur_lit > _last_lit_seg:
+			for s in range(maxi(_last_lit_seg + 1, 0), mini(cur_lit + 1, segment_count)):
+				_seg_flash[s] = 1.0
+			_last_lit_seg = cur_lit
+		var decay := exp(-7.2 * vis_dt)
+		for i in range(_seg_flash.size()):
+			if _seg_flash[i] > 0.005:
+				_seg_flash[i] *= decay
+			elif _seg_flash[i] > 0.0:
+				_seg_flash[i] = 0.0
+
+		# 100% READY fast cyan-white overdrive sweep across all 36 segments
+		if displayed_progress >= 0.999 and _ready_wave < 0.0:
+			_ready_wave = 0.0
+		if _ready_wave >= 0.0 and _ready_wave <= 1.5:
+			_ready_wave += vis_dt * 4.8
+
+		var pct_int := int(roundf(clampf(displayed_progress, 0.0, 1.0) * 100.0))
+		if pct_label != null:
+			pct_label.text = "%02d%%" % pct_int
+			if pct_int >= 100:
+				pct_label.add_theme_color_override("font_color", UiMotionFx.COLOR_CYAN)
+		if live_dot != null:
+			var blink := 0.35 + 0.65 * (0.5 + 0.5 * sin(elapsed * 6.2))
+			var c := UiMotionFx.COLOR_CYAN
+			live_dot.color = Color(c.r, c.g, c.b, blink)
+		if chevron_fx != null and visible:
+			chevron_fx.queue_redraw()
+		if bar_canvas != null and visible:
+			bar_canvas.queue_redraw()
+		if milestones_canvas != null and milestones_canvas.visible and visible:
+			milestones_canvas.queue_redraw()
+
+
+	func set_bar_width(w: float) -> void:
+		custom_minimum_size = Vector2(w, 0.0)
+		size = Vector2(w, get_combined_minimum_size().y)
+
+
+	func get_target_progress() -> float:
+		return target_progress
+
+
+	func get_displayed_progress() -> float:
+		return displayed_progress
+
+
+	func get_status_text() -> String:
+		return status_label.text if status_label != null else ""
+
+
+	func _draw_status_chevrons() -> void:
+		UiMotionFx.draw_chevrons(
+			chevron_fx, Vector2(1.0, chevron_fx.size.y * 0.5), _elapsed, UiMotionFx.COLOR_CYAN, 3, 0.80, 7.2, 3.0
+		)
+
+
+	func _draw_bar() -> void:
+		UiMotionFx.draw_segmented_loading_bar(
+			bar_canvas, displayed_progress, _elapsed, segment_count, _seg_flash, _ready_wave
+		)
+
+
+	func _draw_milestones() -> void:
+		var count := _milestone_labels.size()
+		if count <= 0 or _body_font == null:
+			return
+		var sz := milestones_canvas.size
+		if sz.x < 120.0 or sz.y < 14.0:
+			return
+		var gap := 8.0
+		var cell_w := (sz.x - gap * float(count - 1)) / float(count)
+		var cell_h := sz.y
+		var frac := clampf(displayed_progress, 0.0, 1.0)
+		var cyan := UiMotionFx.COLOR_CYAN
+
+		for i in range(count):
+			var x := float(i) * (cell_w + gap)
+			var start_p := _milestone_thresholds[i] if i < _milestone_thresholds.size() else float(i) / float(count)
+			var end_p := (
+				_milestone_thresholds[i + 1]
+				if (i + 1) < _milestone_thresholds.size()
+				else 1.0
+			)
+			var is_done := frac >= end_p - 0.005 or frac >= 0.998
+			var is_active := (not is_done) and frac >= start_p - 0.005
+			var cell_rect := Rect2(x, 0.0, cell_w, cell_h)
+
+			if is_done:
+				milestones_canvas.draw_rect(cell_rect, Color(0.055, 0.130, 0.155, 0.78), true)
+				milestones_canvas.draw_rect(Rect2(x, 0.0, 3.0, cell_h), cyan, true)
+				milestones_canvas.draw_rect(
+					Rect2(x, cell_h - 1.5, cell_w, 1.5), Color(cyan.r, cyan.g, cyan.b, 0.65), true
+				)
+			elif is_active:
+				var pulse := 0.55 + 0.45 * (0.5 + 0.5 * sin(_elapsed * 7.2))
+				milestones_canvas.draw_rect(cell_rect, Color(0.050, 0.078, 0.118, 0.84), true)
+				milestones_canvas.draw_rect(
+					Rect2(x, 0.0, 3.0, cell_h), Color(cyan.r, cyan.g, cyan.b, pulse), true
+				)
+				var span := maxf(end_p - start_p, 0.01)
+				var local_p := clampf((frac - start_p) / span, 0.05, 1.0)
+				milestones_canvas.draw_rect(
+					Rect2(x, cell_h - 2.0, cell_w * local_p, 2.0), cyan, true
+				)
+			else:
+				milestones_canvas.draw_rect(cell_rect, Color(0.045, 0.062, 0.092, 0.52), true)
+				milestones_canvas.draw_rect(
+					Rect2(x, 0.0, 2.0, cell_h), Color(0.45, 0.56, 0.68, 0.30), true
+				)
+
+			# Small crisp 0px status square on the right of each milestone cell
+			var dot_sz := 4.0
+			var dot_pos := Vector2(x + cell_w - 10.0, (cell_h - dot_sz) * 0.5)
+			if is_done:
+				milestones_canvas.draw_rect(Rect2(dot_pos, Vector2(dot_sz, dot_sz)), cyan, true)
+			elif is_active:
+				var dp := 0.40 + 0.60 * (0.5 + 0.5 * sin(_elapsed * 7.2))
+				milestones_canvas.draw_rect(
+					Rect2(dot_pos, Vector2(dot_sz, dot_sz)), Color(cyan.r, cyan.g, cyan.b, dp), true
+				)
+			else:
+				milestones_canvas.draw_rect(
+					Rect2(dot_pos, Vector2(dot_sz, dot_sz)), Color(0.50, 0.60, 0.70, 0.30), true
+				)
+
+			var txt_col := (
+				cyan
+				if is_done
+				else (Color.WHITE if is_active else Color(0.64, 0.72, 0.80, 0.66))
+			)
+			var fsz := 11
+			var baseline_y := (cell_h + float(fsz) * 0.72) * 0.5
+			milestones_canvas.draw_string(
+				_body_font,
+				Vector2(x + 9.0, baseline_y),
+				_milestone_labels[i],
+				HORIZONTAL_ALIGNMENT_LEFT,
+				cell_w - 22.0,
+				fsz,
+				txt_col
+			)

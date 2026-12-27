@@ -8,6 +8,8 @@ const REF_H: float = 756.0
 const NITRO_SEGMENTS: int = 4
 
 const HUD_FONT_PATH: String = "res://resources/hud_numeric_font.tres"
+const START_PREROLL_SEC: float = 0.28
+const START_GO_END_SEC: float = -1.05
 
 # Visibility mode flags (strictly controlled per game mode)
 var show_rank: bool = false:
@@ -46,12 +48,13 @@ var time_label: String = ""
 var minimap: HudMinimap = null
 
 var _hud_font: Font = null
+var _countdown_font: Font = null
 var _pause_btn: Button = null
 var _pause_hovered: bool = false
 var _pause_down: bool = false
 var _pulse_time: float = 0.0
 var _boost_alpha := 0.0
-var _start_seconds := -1.0
+var _start_seconds := -2.0
 
 
 func _ready() -> void:
@@ -60,6 +63,13 @@ func _ready() -> void:
 	_hud_font = load(HUD_FONT_PATH) as Font
 	if _hud_font == null:
 		_hud_font = ThemeDB.fallback_font
+	if _hud_font is FontVariation:
+		var bold_var := (_hud_font as FontVariation).duplicate() as FontVariation
+		bold_var.variation_embolden = 0.24
+		bold_var.spacing_glyph = 2
+		_countdown_font = bold_var
+	else:
+		_countdown_font = _hud_font
 
 	minimap = HudMinimap.new()
 	minimap.name = "FloatingMinimap"
@@ -201,43 +211,308 @@ func update_start_lights(seconds: float) -> void:
 	queue_redraw()
 
 
+func _draw_anamorphic_flare(cx: float, cy: float, half_w: float, half_h: float, col_core: Color, col_edge: Color) -> void:
+	if half_w <= 1.0 or half_h <= 0.4 or col_core.a <= 0.004:
+		return
+	var left := Vector2(cx - half_w, cy)
+	var right := Vector2(cx + half_w, cy)
+	var top := Vector2(cx, cy - half_h)
+	var bot := Vector2(cx, cy + half_h)
+	# Crisp 4-triangle diamond streak so the center core stays blazing hot while wings feather cleanly to zero
+	draw_polygon(
+		PackedVector2Array([left, top, right, bot]),
+		PackedColorArray([col_edge, col_core, col_edge, col_core])
+	)
+
+
 func _draw_start_lights(s: float) -> void:
-	var go := _start_seconds <= 0.0
-	var digit := ceili(_start_seconds)
-	var age := -_start_seconds if go else digit - _start_seconds
-	var kick := exp(-11.0 * age)
-	var opacity := 1.0 - smoothstep(0.38, 0.8, age) if go else 1.0 - smoothstep(0.78, 1.0, age)
-	var ink := Color(0.025, 0.055, 0.11, opacity * 0.88)
-	var signal_color := Color(0.18, 1.0, 0.88, opacity) if go else Color(1.0, 0.24, 0.07, opacity)
-	var text := "GO!" if go else str(digit)
-	var origin := Vector2(size.x * 0.5, size.y * 0.32 - (age * 38.0 * s if go else 0.0))
-	var zoom := s * (1.0 + 0.38 * kick + (0.32 * age if go else 0.0))
-	draw_set_transform(origin, 0.0, Vector2.ONE * zoom)
-	var font := get_theme_default_font()
-	var font_size := 122 if go else 144
-	var width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
-	var baseline := Vector2(-width * 0.5, font_size * 0.32)
-	draw_string_outline(font, baseline + Vector2(0, 2), text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, 11, ink)
-	draw_string(font, baseline + Vector2(0, 4), text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, signal_color)
-	draw_string(font, baseline, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color(Color.WHITE, opacity))
-	draw_set_transform(origin, 0.0, Vector2.ONE * s)
-	var spread := 124.0 + age * 160.0 if go else 70.0 + kick * 52.0
+	if _start_seconds <= START_GO_END_SEC:
+		return
+	var w := size.x
+	var h := size.y
+	var cx := w * 0.5
+	var cy := h * 0.355
+
+	var is_preroll := _start_seconds > 3.0
+	var is_go := _start_seconds <= 0.0
+	var digit := clampi(ceili(_start_seconds), 1, 3)
+
+	var age := 0.0
+	var band_alpha := 1.0
+	var open_t := 1.0
+	if is_preroll:
+		var raw_open := clampf((3.0 + START_PREROLL_SEC - _start_seconds) / maxf(START_PREROLL_SEC, 0.01), 0.0, 1.0)
+		open_t = 1.0 - pow(1.0 - raw_open, 3.0)
+		band_alpha = open_t
+		age = 1.0
+	elif is_go:
+		age = clampf(-_start_seconds, 0.0, absf(START_GO_END_SEC))
+		band_alpha = 1.0 - smoothstep(0.46, 1.02, age)
+	else:
+		age = clampf(float(digit) - _start_seconds, 0.0, 1.0)
+		band_alpha = 1.0
+
+	if band_alpha <= 0.004:
+		return
+
+	# Authentic NFS17 Fairhaven escalating palette: Crimson (3) -> Amber (2) -> Gold (1) -> Electric Cyan-Emerald (GO!)
+	var signal_col: Color
+	var eyebrow_text: String
+	var lit_count := 0
+	if is_preroll:
+		signal_col = Color(0.76, 0.88, 1.0, 1.0)
+		eyebrow_text = "发车准备  ·  GRID LOCK"
+		lit_count = 0
+	elif is_go:
+		signal_col = Color(0.18, 0.98, 0.82, 1.0)
+		eyebrow_text = "全速起跑  ·  FULL THROTTLE"
+		lit_count = 3
+	elif digit == 3:
+		signal_col = Color(1.0, 0.24, 0.16, 1.0)
+		eyebrow_text = "准备发车  ·  READY"
+		lit_count = 1
+	elif digit == 2:
+		signal_col = Color(1.0, 0.56, 0.10, 1.0)
+		eyebrow_text = "拉高转速  ·  SET"
+		lit_count = 2
+	else:
+		signal_col = Color(1.0, 0.80, 0.14, 1.0)
+		eyebrow_text = "即将起跑  ·  LAUNCH"
+		lit_count = 3
+
+	var kick := 0.0 if is_preroll else exp((-5.5 if is_go else -10.5) * age)
+	var go_expand := smoothstep(0.0, 0.90, age) if is_go else 0.0
+
+	# 1. Subtle NFS17 cinematic edge framing (retracts smoothly on GO!) + GO! peripheral hud_flash
+	var cine_alpha := (1.0 - smoothstep(0.0, 0.36, age)) if is_go else open_t
+	if cine_alpha > 0.01:
+		var edge_h := 22.0 * s * cine_alpha
+		var c_edge := Color(0.02, 0.035, 0.06, 0.30 * cine_alpha)
+		var c_zero := Color(0.02, 0.035, 0.06, 0.0)
+		_draw_quad_4col(0.0, w, 0.0, edge_h, c_edge, c_edge, c_zero, c_zero)
+		_draw_quad_4col(0.0, w, h - edge_h, h, c_zero, c_zero, c_edge, c_edge)
+	if is_go and age < 0.36:
+		var flash_a := 0.18 * exp(-8.5 * age)
+		var c_fl := Color(0.68, 1.0, 0.94, flash_a)
+		var c_fl0 := Color(0.68, 1.0, 0.94, 0.0)
+		var side_w := w * 0.18
+		_draw_h_gradient_rect(0.0, side_w, 0.0, h, c_fl, c_fl0)
+		_draw_h_gradient_rect(w - side_w, w, 0.0, h, c_fl0, c_fl)
+
+	# 2. Feathered Smoked-Glass Callout Ribbon (NFS17 hud/messaging_bg aesthetic, strict 0px corners)
+	var ribbon_half_h := (71.0 + (6.0 * go_expand)) * s
+	var y_top := cy - ribbon_half_h
+	var y_bot := cy + ribbon_half_h
+	var half_w := (375.0 + 165.0 * go_expand) * s * lerpf(0.18, 1.0, open_t)
+	var core_w := half_w * 0.48
+
+	var bg_core := Color(0.028, 0.048, 0.084, 0.72 * band_alpha)
+	var bg_mid := Color(0.028, 0.048, 0.084, 0.46 * band_alpha)
+	var bg_zero := Color(0.028, 0.048, 0.084, 0.0)
+	_draw_h_gradient_rect(cx - half_w, cx - core_w, y_top, y_bot, bg_zero, bg_mid)
+	_draw_h_gradient_rect(cx - core_w, cx, y_top, y_bot, bg_mid, bg_core)
+	_draw_h_gradient_rect(cx, cx + core_w, y_top, y_bot, bg_core, bg_mid)
+	_draw_h_gradient_rect(cx + core_w, cx + half_w, y_top, y_bot, bg_mid, bg_zero)
+
+	# Inner ambient signal wash behind numeral so glass glows subtly like smoked acrylic over LEDs
+	var wash_w := (240.0 + 130.0 * go_expand + 50.0 * kick) * s * open_t
+	var wash_a := (0.14 + 0.18 * kick + (0.08 if is_go else 0.0)) * band_alpha
+	var wash_c := Color(signal_col.r, signal_col.g, signal_col.b, wash_a)
+	var wash_0 := Color(signal_col.r, signal_col.g, signal_col.b, 0.0)
+	_draw_h_gradient_rect(cx - wash_w, cx, y_top + 2.0 * s, y_bot - 2.0 * s, wash_0, wash_c)
+	_draw_h_gradient_rect(cx, cx + wash_w, y_top + 2.0 * s, y_bot - 2.0 * s, wash_c, wash_0)
+
+	# 3. Top & Bottom Luminous NFS17 hud_line Scan Hairlines + Sharp 0px Corner Brackets
+	var lh := maxf(1.6 * s, 1.2)
+	var line_core := Color(
+		lerpf(0.92, signal_col.r, 0.25 + 0.45 * kick),
+		lerpf(0.96, signal_col.g, 0.25 + 0.45 * kick),
+		lerpf(1.0, signal_col.b, 0.25 + 0.45 * kick),
+		minf(0.86 + 0.14 * kick, 1.0) * band_alpha
+	)
+	var line_mid := Color(signal_col.r, signal_col.g, signal_col.b, (0.34 + 0.26 * kick) * band_alpha)
+	var line_zero := Color(signal_col.r, signal_col.g, signal_col.b, 0.0)
+	for ly in [y_top, y_bot]:
+		if kick > 0.03:
+			var glow_h := (4.5 + 3.0 * kick) * s
+			var gl_c := Color(signal_col.r, signal_col.g, signal_col.b, 0.28 * kick * band_alpha)
+			var gl_0 := Color(signal_col.r, signal_col.g, signal_col.b, 0.0)
+			_draw_h_gradient_rect(cx - half_w * 0.85, cx, ly - glow_h, ly + glow_h, gl_0, gl_c)
+			_draw_h_gradient_rect(cx, cx + half_w * 0.85, ly - glow_h, ly + glow_h, gl_c, gl_0)
+		_draw_h_gradient_rect(cx - half_w, cx - core_w, ly - lh * 0.5, ly + lh * 0.5, line_zero, line_mid)
+		_draw_h_gradient_rect(cx - core_w, cx, ly - lh * 0.5, ly + lh * 0.5, line_mid, line_core)
+		_draw_h_gradient_rect(cx, cx + core_w, ly - lh * 0.5, ly + lh * 0.5, line_core, line_mid)
+		_draw_h_gradient_rect(cx + core_w, cx + half_w, ly - lh * 0.5, ly + lh * 0.5, line_mid, line_zero)
+
+	# Crisp 0px Fairhaven telemetry framing brackets flanking the central aperture
+	var br_x := (164.0 + 48.0 * go_expand + 12.0 * kick) * s * open_t
+	var br_t := maxf(2.0 * s, 1.4)
+	var br_v := 16.0 * s
+	var br_h := 11.0 * s
+	var br_col := Color(
+		lerpf(0.92, signal_col.r, 0.35),
+		lerpf(0.96, signal_col.g, 0.35),
+		lerpf(1.0, signal_col.b, 0.35),
+		0.72 * band_alpha
+	)
 	for dir: float in [-1.0, 1.0]:
-		var a := Vector2(dir * spread, 0.0)
-		var b := a + Vector2(dir * 135.0, 0.0)
-		draw_polygon(PackedVector2Array([a, a + Vector2.DOWN * 4.0, b + Vector2.DOWN, b]),
-			PackedColorArray([signal_color, signal_color, Color(signal_color, 0.0), Color(signal_color, 0.0)]))
-		for i in range(3):
-			var v := a + Vector2(dir * (5.0 + 10.0 * i), 0)
-			draw_line(v + Vector2(-4,-9), v + Vector2(4,9), ink, 7.0, true)
-			draw_line(v + Vector2(-4,-9), v + Vector2(4,9), Color(Color.WHITE, opacity), 4.0, true)
-	if not go:
-		for i in range(3):
-			var rect := Rect2(-57.0 + i * 39.0, 65.0, 36.0, 7.0)
-			draw_rect(rect.grow(2.0), ink)
-			if i <= 3 - digit:
-				draw_rect(rect, signal_color)
-	draw_set_transform(Vector2.ZERO)
+		var bx := cx + dir * br_x
+		var vx := bx - (br_t if dir > 0.0 else 0.0)
+		var hx := bx - (br_h if dir > 0.0 else 0.0)
+		# Top corner L-tick
+		draw_rect(Rect2(vx, y_top, br_t, br_v), br_col, true)
+		draw_rect(Rect2(hx, y_top, br_h, br_t), br_col, true)
+		# Bottom corner L-tick
+		draw_rect(Rect2(vx, y_bot - br_v, br_t, br_v), br_col, true)
+		draw_rect(Rect2(hx, y_bot - br_t, br_h, br_t), br_col, true)
+
+	# 4. NFS17 Anamorphic Horizontal Lens Flare Sweep (messaging_white_flare + messaging_whitebed)
+	if not is_preroll and kick > 0.015:
+		var fl_y := cy - 3.0 * s
+		var fl_outer_w := ((350.0 + 230.0 * age) if is_go else (255.0 + 140.0 * age)) * s
+		var fl_outer_h := ((28.0 * kick + 4.5) if is_go else (18.0 * kick + 3.0)) * s
+		_draw_anamorphic_flare(
+			cx,
+			fl_y,
+			fl_outer_w,
+			fl_outer_h,
+			Color(signal_col.r, signal_col.g, signal_col.b, (0.54 if is_go else 0.42) * kick * band_alpha),
+			Color(signal_col.r, signal_col.g, signal_col.b, 0.0)
+		)
+		var fl_core_w := ((280.0 + 270.0 * age) if is_go else (195.0 + 125.0 * age)) * s
+		var fl_core_h := ((9.0 * kick + 1.6) if is_go else (6.0 * kick + 1.2)) * s
+		_draw_anamorphic_flare(
+			cx,
+			fl_y,
+			fl_core_w,
+			fl_core_h,
+			Color(1.0, 1.0, 1.0, (0.94 if is_go else 0.82) * kick * band_alpha),
+			Color(1.0, 1.0, 1.0, 0.0)
+		)
+
+	# 5. Top Eyebrow Telemetry Tag ("准备发车 · READY" etc.)
+	var eye_sz := maxi(int(roundf(14.5 * s)), 10)
+	var eye_w := _hud_font.get_string_size(eyebrow_text, HORIZONTAL_ALIGNMENT_LEFT, -1, eye_sz).x
+	var eye_y := y_top + 22.0 * s
+	var eye_col := Color(
+		lerpf(0.93, signal_col.r, 0.18),
+		lerpf(0.96, signal_col.g, 0.18),
+		lerpf(1.0, signal_col.b, 0.18),
+		0.96 * band_alpha
+	)
+	_draw_shadow_string(
+		_hud_font,
+		Vector2(cx - eye_w * 0.5, eye_y),
+		eyebrow_text,
+		eye_sz,
+		eye_col,
+		0.62 * band_alpha,
+		Vector2(0.0, 1.5 * s)
+	)
+	# Crisp 0px square accent markers flanking eyebrow
+	var sq := maxf(4.2 * s, 3.0)
+	var sq_y := eye_y - eye_sz * 0.36 - sq * 0.5
+	var sq_col := Color(signal_col.r, signal_col.g, signal_col.b, 0.96 * band_alpha)
+	draw_rect(Rect2(cx - eye_w * 0.5 - 12.0 * s - sq, sq_y, sq, sq), sq_col, true)
+	draw_rect(Rect2(cx + eye_w * 0.5 + 12.0 * s, sq_y, sq, sq), sq_col, true)
+
+	# 6. Hero Bold Geometric Numeral ("3", "2", "1", "GO!") — Clean Shadow + LED Glow + Impact Echo (ZERO comic outline)
+	if not is_preroll:
+		var digit_alpha := band_alpha if is_go else (1.0 - smoothstep(0.76, 0.98, age))
+		if digit_alpha > 0.005:
+			var hero_text := "GO!" if is_go else str(digit)
+			var base_font_sz := 74 if is_go else 82
+			var hero_font := _countdown_font if _countdown_font != null else _hud_font
+			var text_sz := hero_font.get_string_size(hero_text, HORIZONTAL_ALIGNMENT_LEFT, -1, base_font_sz)
+			var ascent := hero_font.get_ascent(base_font_sz)
+			var baseline := Vector2(-text_sz.x * 0.5, ascent * 0.38)
+			var hero_origin := Vector2(cx, cy - 3.0 * s - (10.0 * go_expand * s if is_go else 0.0))
+
+			# Crisp kinetic slam-in + subtle live motion
+			var slam := exp(-15.0 * age)
+			var hero_zoom := s * (
+				(1.0 + 0.34 * slam + 0.14 * go_expand) if is_go
+				else (1.0 + 0.28 * slam - 0.03 * age)
+			)
+
+			# Fast expanding impact echo copy (authentic NFS17 kinetic burst)
+			if age < 0.28:
+				var echo_u := age / 0.28
+				var echo_a := (1.0 - echo_u) * (1.0 - echo_u) * (0.44 if is_go else 0.34) * digit_alpha
+				var echo_zoom := hero_zoom * (1.0 + (0.42 if is_go else 0.30) * echo_u)
+				draw_set_transform(hero_origin, 0.0, Vector2.ONE * echo_zoom)
+				draw_string(
+					hero_font,
+					baseline,
+					hero_text,
+					HORIZONTAL_ALIGNMENT_LEFT,
+					-1,
+					base_font_sz,
+					Color(signal_col.r, signal_col.g, signal_col.b, echo_a)
+				)
+
+			# Main crisp hero glyph
+			draw_set_transform(hero_origin, 0.0, Vector2.ONE * hero_zoom)
+			# Soft colored LED halo
+			var halo_a := (0.28 + 0.18 * kick) * digit_alpha
+			var halo_col := Color(signal_col.r, signal_col.g, signal_col.b, halo_a)
+			draw_string(hero_font, baseline + Vector2(0.0, 2.5), hero_text, HORIZONTAL_ALIGNMENT_LEFT, -1, base_font_sz, halo_col)
+			draw_string(hero_font, baseline + Vector2(0.0, -1.5), hero_text, HORIZONTAL_ALIGNMENT_LEFT, -1, base_font_sz, Color(signal_col.r, signal_col.g, signal_col.b, halo_a * 0.55))
+			# Deep crisp drop shadow for rock-solid daylight sky contrast
+			draw_string(hero_font, baseline + Vector2(0.0, 4.0), hero_text, HORIZONTAL_ALIGNMENT_LEFT, -1, base_font_sz, Color(0.0, 0.0, 0.0, 0.62 * digit_alpha))
+			# Blazing pure-white core
+			var core_col := Color(
+				lerpf(1.0, 0.90, 0.25 * (1.0 - kick)) if is_go else 1.0,
+				1.0,
+				lerpf(1.0, 0.97, 0.25 * (1.0 - kick)) if is_go else 1.0,
+				digit_alpha
+			)
+			draw_string(hero_font, baseline, hero_text, HORIZONTAL_ALIGNMENT_LEFT, -1, base_font_sz, core_col)
+			draw_set_transform(Vector2.ZERO)
+
+	# 7. Crisp 0px-Corner 3-Segment Start-Light Bar + 1-Second Beat-Sweep Hairline
+	var seg_w := (58.0 + 18.0 * go_expand) * s
+	var seg_h := 7.0 * s
+	var seg_gap := (9.0 + 8.0 * go_expand) * s
+	var total_seg_w := seg_w * 3.0 + seg_gap * 2.0
+	var seg_x0 := cx - total_seg_w * 0.5
+	var seg_y := y_bot - 17.0 * s
+	var border_w := maxf(1.2 * s, 1.0)
+
+	for i in range(3):
+		var rx := seg_x0 + float(i) * (seg_w + seg_gap)
+		var r := Rect2(rx, seg_y, seg_w, seg_h)
+		var is_lit := i < lit_count
+		if is_lit:
+			var is_newest := (not is_go) and (i == lit_count - 1)
+			var seg_flash := kick if (is_newest or is_go) else (kick * 0.35)
+			# Soft rectangular LED bloom (0px corners)
+			draw_rect(r.grow(5.0 * s), Color(signal_col.r, signal_col.g, signal_col.b, (0.14 + 0.14 * seg_flash) * band_alpha), true)
+			draw_rect(r.grow(2.2 * s), Color(signal_col.r, signal_col.g, signal_col.b, (0.28 + 0.20 * seg_flash) * band_alpha), true)
+			# Vivid solid signal fill
+			draw_rect(r, Color(signal_col.r, signal_col.g, signal_col.b, 0.96 * band_alpha), true)
+			# Hot white specular top core strip
+			var core_h := seg_h * lerpf(0.36, 0.72, seg_flash)
+			draw_rect(
+				Rect2(rx + 1.0 * s, seg_y, maxf(seg_w - 2.0 * s, 1.0), core_h),
+				Color(1.0, 1.0, 1.0, (0.58 + 0.38 * seg_flash) * band_alpha),
+				true
+			)
+		else:
+			draw_rect(r, Color(0.84, 0.90, 0.96, 0.14 * band_alpha), true)
+			draw_rect(r, Color(0.88, 0.93, 0.98, 0.34 * band_alpha), false, border_w)
+
+	# Precision 1-second beat-sweep progress hairline flush along bottom edge (telegraphs next tick/GO!)
+	if not is_preroll and not is_go:
+		var remain := clampf(1.0 - age, 0.0, 1.0)
+		var sweep_half := total_seg_w * 0.5 * remain
+		if sweep_half > 1.0:
+			var sw_h := maxf(2.4 * s, 1.6)
+			draw_rect(
+				Rect2(cx - sweep_half, y_bot - sw_h, sweep_half * 2.0, sw_h),
+				Color(signal_col.r, signal_col.g, signal_col.b, 0.88 * band_alpha),
+				true
+			)
 
 
 func _draw_boost_edges(s: float) -> void:
@@ -282,7 +557,7 @@ func _draw() -> void:
 		_draw_progress_panel(w, s)
 	_draw_pause_icon(w, s)
 	_draw_minimap_area_label(s)
-	if _start_seconds > -0.8:
+	if _start_seconds > START_GO_END_SEC:
 		_draw_start_lights(s)
 
 

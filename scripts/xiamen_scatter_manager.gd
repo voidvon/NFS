@@ -184,6 +184,77 @@ func initialize(world: XiamenWorldManager, track: HuandaoTrackBuilder, quality: 
 	_stats["regions_total"] = _region_data.size()
 
 
+## Frame-sliced async version of initialize() so the loading progress bar keeps animating smoothly.
+func initialize_async(
+	world: XiamenWorldManager,
+	track: HuandaoTrackBuilder,
+	quality: String = "medium",
+	on_progress: Callable = Callable()
+) -> void:
+	var t0 := Time.get_ticks_msec()
+	_world = world
+	_track = track
+	_quality = quality
+	_min_x = world._hm_min_x
+	_max_x = world._hm_max_x
+	_min_z = world._hm_min_z
+	_max_z = world._hm_max_z
+	_span_x = maxf(_max_x - _min_x, 1.0)
+	_span_z = maxf(_max_z - _min_z, 1.0)
+
+	_ensure_protos_loaded_sync()
+
+	_static_root = Node3D.new()
+	_static_root.name = "ScatterStaticProps"
+	add_child(_static_root)
+	_region_root = Node3D.new()
+	_region_root.name = "ScatterRegions"
+	add_child(_region_root)
+	_landmark_root = Node3D.new()
+	_landmark_root.name = "ScatterCuratedBuildings"
+	add_child(_landmark_root)
+
+	_cache_tunnels()
+	_ground_shade.resize(MASK_W * MASK_H)
+	_ground_shade.fill(0)
+	_build_exclusion_mask()
+	if on_progress.is_valid():
+		on_progress.call(0.20)
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+
+	var ground := _scatter_mountain_and_park_regions()
+	if on_progress.is_valid():
+		on_progress.call(0.45)
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+
+	_build_trackside_props()
+	if on_progress.is_valid():
+		on_progress.call(0.65)
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+
+	_build_beach_props()
+	_build_boats(ground)
+	if on_progress.is_valid():
+		on_progress.call(0.82)
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+
+	_build_curated_landmarks_and_buildings()
+	_upload_ground_shade()
+	_stats["build_ms"] = Time.get_ticks_msec() - t0
+	_stats["regions_total"] = _region_data.size()
+	if on_progress.is_valid():
+		on_progress.call(1.0)
+	await get_tree().process_frame
+
+
 func _upload_ground_shade() -> void:
 	# Reuse the placement grid, with texel centres aligned to _world_to_mask.
 	# Only the terrain samples this map. Bridges and the race surface stay clear.
@@ -209,6 +280,35 @@ func build_priority_regions(spawn_pos: Vector3) -> void:
 				else:
 					_region_queue.append(rk)
 	_sort_region_queue(ck)
+	_stats["regions_loaded"] = _loaded_regions.size()
+
+
+func build_priority_regions_async(spawn_pos: Vector3, on_progress: Callable = Callable()) -> void:
+	var ck := _pos_to_region(spawn_pos)
+	_last_region_ck = ck
+	_region_queue.clear()
+	var priority_keys: Array[Vector2i] = []
+	for dz in range(-ACTIVE_REGION_RADIUS, ACTIVE_REGION_RADIUS + 1):
+		for dx in range(-ACTIVE_REGION_RADIUS, ACTIVE_REGION_RADIUS + 1):
+			var rk := Vector2i(ck.x + dx, ck.y + dz)
+			if _region_data.has(rk):
+				if abs(dx) <= 2 and abs(dz) <= 2:
+					priority_keys.append(rk)
+				else:
+					_region_queue.append(rk)
+	_sort_region_queue(ck)
+
+	var total := maxi(priority_keys.size(), 1)
+	var frame_budget_start := Time.get_ticks_usec()
+	for i in range(priority_keys.size()):
+		if not is_inside_tree():
+			return
+		_instantiate_region(priority_keys[i])
+		if on_progress.is_valid():
+			on_progress.call(float(i + 1) / float(total))
+		if Time.get_ticks_usec() - frame_budget_start >= 10000:
+			await get_tree().process_frame
+			frame_budget_start = Time.get_ticks_usec()
 	_stats["regions_loaded"] = _loaded_regions.size()
 
 

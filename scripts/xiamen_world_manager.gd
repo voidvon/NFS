@@ -162,6 +162,118 @@ func build_world() -> void:
 	_sky_atmo.build_atmosphere()
 
 
+## Frame-sliced async version of build_world() so the loading progress UI animates smoothly at 60 FPS.
+func build_world_async(on_progress: Callable = Callable()) -> void:
+	_init_materials()
+	_load_heightmap()
+	_load_metadata()
+	_cache_underpass_ramps()
+
+	if _track_builder != null and _track_builder.is_stage_track:
+		stage_scenery = StageScenery.new(self, _track_builder)
+
+	_chunk_root = Node3D.new()
+	_chunk_root.name = "Chunks"
+	add_child(_chunk_root)
+
+	if on_progress.is_valid():
+		on_progress.call(0.08, "正在构建厦门海面与海岸地形…")
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+
+	_build_ocean()
+	_build_island_shell()
+	if on_progress.is_valid():
+		on_progress.call(0.22, "正在生成岛屿地貌与山体特征…")
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+
+	_build_land_features()
+	if on_progress.is_valid():
+		on_progress.call(0.32, "正在装配双子塔与演武大桥地标…")
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+
+	_build_iconic_landmarks()
+	_compute_home_spawn()
+	_cache_landmark_spawns()
+	if on_progress.is_valid():
+		on_progress.call(0.42, "正在加载演武大桥周边街区…")
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+
+	# Populate immediate spawn neighborhood one chunk per frame so UI stays responsive.
+	var start_pos := _home_spawn.origin
+	if _track_builder != null and not _track_builder.samples.is_empty():
+		start_pos = _track_builder.get_start_transform().origin
+	var start_key := _pos_to_chunk(start_pos)
+	_last_center_chunk = start_key
+	var immediate_chunks: Array[Vector2i] = []
+	for dz in range(-LOAD_RADIUS, LOAD_RADIUS + 1):
+		for dx in range(-LOAD_RADIUS, LOAD_RADIUS + 1):
+			var k := Vector2i(start_key.x + dx, start_key.y + dz)
+			if chunk_index.has(k) and abs(dx) <= 1 and abs(dz) <= 1:
+				immediate_chunks.append(k)
+			elif chunk_index.has(k):
+				pending_queue.append(k)
+	_sort_pending_queue(start_key)
+
+	var c_total := maxi(immediate_chunks.size(), 1)
+	for i in range(immediate_chunks.size()):
+		if not is_inside_tree():
+			return
+		_instantiate_chunk(immediate_chunks[i])
+		if on_progress.is_valid():
+			on_progress.call(
+				lerpf(0.42, 0.70, float(i + 1) / float(c_total)),
+				"正在加载厦门岛首屏街区 (%d/%d)…" % [i + 1, c_total]
+			)
+		await get_tree().process_frame
+
+	if not is_inside_tree():
+		return
+	if _scatter == null:
+		_scatter = XiamenScatterManager.new()
+		_scatter.name = "XiamenScatterManager"
+		add_child(_scatter)
+	if on_progress.is_valid():
+		on_progress.call(0.73, "正在布置滨海植被与路侧道具…")
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+	await _scatter.initialize_async(
+		self,
+		_track_builder,
+		GameState.get_scatter_quality(),
+		func(p: float) -> void:
+			if on_progress.is_valid():
+				on_progress.call(lerpf(0.73, 0.85, p), "正在布置滨海植被与路侧道具…")
+	)
+	if not is_inside_tree():
+		return
+	await _scatter.build_priority_regions_async(
+		start_pos,
+		func(p: float) -> void:
+			if on_progress.is_valid():
+				on_progress.call(lerpf(0.85, 0.96, p), "正在装配近景植被与山石区块…")
+	)
+	if not is_inside_tree():
+		return
+
+	if _sky_atmo == null:
+		_sky_atmo = XiamenSkyAtmosphere.new()
+		_sky_atmo.name = "XiamenSkyAtmosphere"
+		add_child(_sky_atmo)
+	_sky_atmo.build_atmosphere()
+	if on_progress.is_valid():
+		on_progress.call(1.0, "厦门岛世界装配完成")
+	await get_tree().process_frame
+
+
 func update_streaming(player_pos: Vector3) -> void:
 	var ck := _pos_to_chunk(player_pos)
 	if ck != _last_center_chunk:

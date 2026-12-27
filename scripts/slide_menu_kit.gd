@@ -399,3 +399,17 @@ static func get_graphics_quality_accent_color(quality: String) -> Color:
 			return Color(0.96, 0.62, 0.22, 1.0)
 		_:
 			return COLOR_CYAN
+
+
+static func get_target_fps_accent_color(fps: int) -> Color:
+	match fps:
+		30:
+			return Color(0.32, 0.84, 0.56, 1.0)
+		90:
+			return Color(0.306, 0.659, 0.941, 1.0)
+		120:
+			return Color(0.96, 0.62, 0.22, 1.0)
+		0:
+			return Color(0.96, 0.36, 0.32, 1.0)
+		_:
+			return COLOR_CYAN

@@ -23,6 +23,8 @@ const BAR_SPEED_RIGHT := Color(0.376, 0.875, 0.839, 1.0)
 
 var _stage: ShowroomStage
 var defer_boot_entrance: bool = false
+var _defer_return_entrance: bool = false
+var _return_to_garage: bool = false
 var _current_car: Dictionary = {}
 var _car_load_token: int = 0
 var _car_loading_card: PanelContainer
@@ -57,6 +59,7 @@ var _settings_overlay: SettingsOverlay
 var _garage_overlay: GarageScreenScript
 var _race_select_overlay: RaceSelectScreenScript
 var _race_select_return_to_garage: bool = false
+var _is_launching_free_roam: bool = false
 var _lobby_ui_tween: Tween = null
 var _left_slide_nodes: Array[Control] = []
 var _top_right_anchor: Control
@@ -86,9 +89,20 @@ func _ready() -> void:
 	GameState.apply_graphics_settings_to_viewport(get_viewport(), true)
 
 	var start_in_garage := GameState.consume_pending_home_mode() == "garage"
+	var defer_return := GameState.consume_pending_home_entrance() and not defer_boot_entrance
+	_defer_return_entrance = defer_return
+	_return_to_garage = start_in_garage and defer_return
 
 	_stage = ShowroomStage.new()
-	if start_in_garage:
+	if start_in_garage and defer_return:
+		# Begin slightly offset from Garage closeup so revealing from LoadingOverlay glides cleanly in.
+		_stage.default_yaw_deg = GarageScreenScript.CLOSEUP_YAW_DEG + 8.0
+		_stage.default_pitch_deg = GarageScreenScript.CLOSEUP_PITCH_DEG + 1.0
+		_stage.default_distance_scale = GarageScreenScript.CLOSEUP_DIST_SCALE * 1.06
+		_stage.screen_shift_right = GarageScreenScript.CLOSEUP_SHIFT_RIGHT + 0.08
+		_stage.screen_shift_up = GarageScreenScript.CLOSEUP_SHIFT_UP
+		_stage.default_fov = GarageScreenScript.CLOSEUP_FOV_DEG + 1.5
+	elif start_in_garage:
 		_stage.default_yaw_deg = GarageScreenScript.CLOSEUP_YAW_DEG
 		_stage.default_pitch_deg = GarageScreenScript.CLOSEUP_PITCH_DEG
 		_stage.default_distance_scale = GarageScreenScript.CLOSEUP_DIST_SCALE
@@ -103,6 +117,14 @@ func _ready() -> void:
 		_stage.screen_shift_right = HOME_SHIFT_RIGHT - 0.12
 		_stage.screen_shift_up = HOME_SHIFT_UP
 		_stage.default_fov = HOME_FOV_DEG + 2.2
+	elif defer_return:
+		# Subtle arrival settle angle when returning from Race / FreeRoam / RaceSelect
+		_stage.default_yaw_deg = HOME_YAW_DEG + 8.0
+		_stage.default_pitch_deg = HOME_PITCH_DEG + 1.0
+		_stage.default_distance_scale = HOME_DIST_SCALE * 1.06
+		_stage.screen_shift_right = HOME_SHIFT_RIGHT - 0.08
+		_stage.screen_shift_up = HOME_SHIFT_UP
+		_stage.default_fov = HOME_FOV_DEG + 1.4
 	else:
 		_stage.default_yaw_deg = HOME_YAW_DEG
 		_stage.default_pitch_deg = HOME_PITCH_DEG
@@ -117,26 +139,26 @@ func _ready() -> void:
 
 	_bg_container.gui_input.connect(
 		func(ev: InputEvent) -> void:
-			if not defer_boot_entrance:
+			if not defer_boot_entrance and not _defer_return_entrance and not _is_launching_any_mode():
 				_stage.handle_input(ev)
 	)
 	_race_btn.pressed.connect(
 		func() -> void:
-			if _is_any_overlay_open():
+			if _is_any_overlay_open() or _is_launching_any_mode():
 				return
 			AudioManager.play_ui_click()
 			open_race_select()
 	)
 	_roam_btn.pressed.connect(
 		func() -> void:
-			if _is_any_overlay_open():
+			if _is_any_overlay_open() or _is_launching_any_mode():
 				return
 			AudioManager.play_ui_click()
-			GameState.go_free_roam()
+			_launch_free_roam()
 	)
 	_garage_btn.pressed.connect(
 		func() -> void:
-			if _is_any_overlay_open():
+			if _is_any_overlay_open() or _is_launching_any_mode():
 				return
 			AudioManager.play_ui_click()
 			open_garage()
@@ -156,9 +178,13 @@ func _ready() -> void:
 	_build_settings_overlay()
 	_build_race_select_overlay()
 
-	_refresh_selected_car(true, not defer_boot_entrance and not start_in_garage)
+	_refresh_selected_car(
+		true, not defer_boot_entrance and not _defer_return_entrance and not start_in_garage
+	)
 
-	if start_in_garage:
+	if _defer_return_entrance:
+		_set_lobby_hud_offscreen_immediate()
+	elif start_in_garage:
 		AudioManager.play_music_mode("frontend")
 		_set_lobby_hud_offscreen_immediate()
 		_garage_overlay.open(true)
@@ -170,7 +196,7 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
-	if defer_boot_entrance or _is_any_overlay_open():
+	if defer_boot_entrance or _defer_return_entrance or _is_any_overlay_open() or _is_launching_any_mode():
 		return
 	_fx_elapsed += delta
 	if _brand_accent_fx != null and _brand_block.modulate.a > 0.01:
@@ -212,8 +238,36 @@ func play_boot_entrance(hud_delay: float = 0.22) -> void:
 	_trigger_card_welcome_wave()
 
 
+func play_return_entrance() -> void:
+	if not _defer_return_entrance:
+		return
+	_defer_return_entrance = false
+	AudioManager.play_music_mode("frontend")
+	if _return_to_garage:
+		_return_to_garage = false
+		if _garage_overlay != null:
+			_garage_overlay.open(false)
+		return
+	if _stage != null:
+		_stage.auto_rotate = false
+		_stage.subtle_camera_drift = true
+		_stage.transition_to_preset(
+			HOME_YAW_DEG,
+			HOME_PITCH_DEG,
+			HOME_DIST_SCALE,
+			HOME_SHIFT_RIGHT,
+			HOME_SHIFT_UP,
+			HOME_FOV_DEG,
+			false,
+			4.6
+		)
+	_animate_lobby_hud(true)
+	_animate_stat_bars(true)
+	_trigger_card_welcome_wave()
+
+
 func _unhandled_input(event: InputEvent) -> void:
-	if defer_boot_entrance:
+	if defer_boot_entrance or _defer_return_entrance or _is_launching_any_mode():
 		return
 	if _race_select_overlay != null and _race_select_overlay.is_open():
 		return
@@ -236,7 +290,43 @@ func _unhandled_input(event: InputEvent) -> void:
 				AudioManager.play_ui_click()
 				open_garage()
 			elif k.keycode == KEY_F:
-				GameState.go_free_roam()
+				AudioManager.play_ui_click()
+				_launch_free_roam()
+
+
+func is_launching_free_roam() -> bool:
+	return _is_launching_free_roam
+
+
+func _is_launching_any_mode() -> bool:
+	if _is_launching_free_roam:
+		return true
+	if _garage_overlay != null and _garage_overlay.is_launching_free_roam():
+		return true
+	return false
+
+
+func _launch_free_roam() -> void:
+	if _is_launching_any_mode() or defer_boot_entrance or _defer_return_entrance or _is_any_overlay_open():
+		return
+	_is_launching_free_roam = true
+	_car_load_token += 1
+	if _car_loading_card != null:
+		_car_loading_card.visible = false
+
+	_race_btn.disabled = true
+	_roam_btn.disabled = true
+	_garage_btn.disabled = true
+	_settings_btn.disabled = true
+	var roam_fx = _card_fx_map.get(_roam_btn, null)
+	if roam_fx != null:
+		roam_fx.trigger_sheen(0.32)
+
+	_animate_lobby_hud(false)
+	if _stage != null:
+		_set_stage_active(true)
+		_stage.transition_to_free_roam_launch(0.48)
+	GameState.go_free_roam(_stage)
 
 
 func _setup_kinetic_fx() -> void:
@@ -703,6 +793,8 @@ func return_to_lobby() -> void:
 
 
 func _toggle_settings() -> void:
+	if _is_launching_any_mode():
+		return
 	if _race_select_overlay != null and _race_select_overlay.is_open():
 		return
 	if _garage_overlay != null and _garage_overlay.is_open():

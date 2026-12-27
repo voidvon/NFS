@@ -5,10 +5,13 @@ signal opened
 signal opened_settled
 signal closing
 signal closed
+signal loading_intro_settled
 
 const TITLE_FONT: Font = preload("res://resources/race_select_title_font.tres")
 const UI_FONT: Font = preload("res://resources/race_select_ui_font.tres")
 const UI_BOLD_FONT: Font = preload("res://resources/race_select_ui_bold_font.tres")
+const NUMERIC_FONT: Font = preload("res://resources/hud_numeric_font.tres")
+const BODY_FONT: Font = preload("res://resources/racing_font.tres")
 const RACE_BG_SHADER: Shader = preload("res://shaders/race_select_backdrop.gdshader")
 const UiMotionFxScript = preload("res://scripts/ui_motion_fx.gd")
 
@@ -29,6 +32,11 @@ const HERO_SLIDE_OFF_X := -760.0
 const TOP_RIGHT_SLIDE_OFF_X := 360.0
 const BOTTOM_SLIDE_OFF_Y := 260.0
 
+const HERO_ACCENT_WIDTH := 220.0
+const LOADING_BAR_WIDTH := 580.0
+const LOADING_SEGMENT_COUNT := 36
+const LOADING_INTRO_SETTLE_SEC := 0.42
+
 static var _shared_tex_cache: Dictionary = {}
 
 @export var overlay_mode: bool = false
@@ -41,6 +49,9 @@ var _card_entries: Array[Dictionary] = []
 
 var _is_open: bool = false
 var _is_animating: bool = false
+var _is_launching_race: bool = false
+var _is_revealing_race: bool = false
+var _loading_intro_settled: bool = false
 var _transition_tween: Tween = null
 var _pending_tex_paths: Array[String] = []
 var _preload_started: bool = false
@@ -51,13 +62,27 @@ var _stage_bg_shader_rect: ColorRect
 var _stage_bg_mat: ShaderMaterial
 var _active_bg_tex: Texture2D = null
 var _empty_bg_backdrop: TextureRect
+var _left_scrim: TextureRect
+var _bot_scrim: TextureRect
+var _loading_scrim: TextureRect
 var _race_fx_canvas: Control
 var _bg_fade_tween: Tween
 var _bg_blend: float = 1.0
 var _bg_switch_dir: float = 1.0
 var _bg_switch_flash: float = 0.0
+var _loading_focus: float = 0.0
 var _fx_elapsed: float = 0.0
 var _stage_age: float = 10.0
+
+# In-place Variant A loading UI nodes & state (reuses shared SegmentedLoadingModule)
+var _loading_layer: Control
+var _loading_module: UiMotionFxScript.SegmentedLoadingModule
+var _loading_tip_anchor: Control
+var _loading_tip_card: PanelContainer
+var _loading_tip_label: Label
+var _ready_seam: ColorRect
+var _loading_morph_tween: Tween = null
+var _loading_reveal_tween: Tween = null
 
 # Top-right nav nodes
 var _top_right_anchor: Control
@@ -127,7 +152,11 @@ func _ready() -> void:
 	_build_top_right_controls()
 	_build_hero_block()
 	_build_stage_selector_strip()
+	_build_loading_ui()
 	_build_settings_overlay()
+
+	if not resized.is_connected(_on_viewport_resized):
+		resized.connect(_on_viewport_resized)
 
 	_apply_stage_selection(_selected_idx, false)
 	if not GameState.progress_changed.is_connected(_on_progress_changed):
@@ -157,23 +186,34 @@ func _on_progress_changed() -> void:
 
 
 func _update_process_state() -> void:
-	set_process(not _pending_tex_paths.is_empty() or _is_open or _is_animating)
+	set_process(
+		not _pending_tex_paths.is_empty() or _is_open or _is_animating or _is_launching_race
+	)
 
 
 func _process(delta: float) -> void:
-	if _is_open or _is_animating:
+	if _is_open or _is_animating or _is_launching_race:
 		_fx_elapsed += delta
 		_stage_age += delta
+		if _is_launching_race and _loading_module != null:
+			_loading_module.tick(delta, _fx_elapsed)
 		if _stage_bg_mat != null:
+			var disp_p := _loading_module.get_displayed_progress() if _loading_module != null else 0.0
 			_stage_bg_mat.set_shader_parameter("time_sec", _fx_elapsed)
 			_stage_bg_mat.set_shader_parameter("stage_age", _stage_age)
 			_stage_bg_mat.set_shader_parameter("blend", _bg_blend)
 			_stage_bg_mat.set_shader_parameter("switch_dir", _bg_switch_dir)
 			_stage_bg_mat.set_shader_parameter("switch_flash", _bg_switch_flash)
+			_stage_bg_mat.set_shader_parameter("loading_focus", _loading_focus)
+			_stage_bg_mat.set_shader_parameter("loading_progress", disp_p)
 			_stage_bg_mat.set_shader_parameter("viewport_size", size)
 		if _hero_accent_fx != null and _hero_anchor != null and _hero_anchor.modulate.a > 0.01:
 			_hero_accent_fx.queue_redraw()
-		if _connector_canvas != null and _connector_canvas.modulate.a > 0.01:
+		if (
+			not _is_launching_race
+			and _connector_canvas != null
+			and _connector_canvas.modulate.a > 0.01
+		):
 			_connector_canvas.queue_redraw()
 
 	if _pending_tex_paths.is_empty():
@@ -326,9 +366,22 @@ func open() -> void:
 
 
 func close() -> void:
+	if _is_launching_race:
+		return
 	if not overlay_mode:
+		if not _is_open:
+			return
+		_is_open = false
+		_is_animating = true
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_enter_btn.disabled = true
+		_back_btn.disabled = true
+		_settings_btn.disabled = true
 		AudioManager.play_ui_back()
-		GameState.go_home()
+		_slide_out_ui_only()
+		await get_tree().create_timer(0.20, true).timeout
+		if is_inside_tree():
+			GameState.go_home()
 		return
 	if not _is_open:
 		return
@@ -441,11 +494,41 @@ func close() -> void:
 	)
 
 
+func _slide_out_ui_only() -> void:
+	if _transition_tween != null and _transition_tween.is_valid():
+		_transition_tween.kill()
+	if _hero_switch_tween != null and _hero_switch_tween.is_valid():
+		_hero_switch_tween.kill()
+	_transition_tween = create_tween().set_parallel(true)
+	var hero_count := _hero_slide_items.size()
+	for i in range(hero_count):
+		var item := _hero_slide_items[i]
+		var node := item["node"] as Control
+		var rest_x := float(item["rest_x"])
+		var delay := float(hero_count - 1 - i) * 0.010
+		_tw(_transition_tween, node, "position:x", rest_x + HERO_SLIDE_OFF_X, 0.18, delay, Tween.TRANS_QUAD, Tween.EASE_IN)
+		_tw(_transition_tween, node, "modulate:a", 0.0, 0.13, delay, Tween.TRANS_QUAD, Tween.EASE_IN)
+	_tw(_transition_tween, _top_right_anchor, "position:x", TOP_RIGHT_SLIDE_OFF_X, 0.16, 0.0, Tween.TRANS_QUAD, Tween.EASE_IN)
+	_tw(_transition_tween, _top_right_anchor, "modulate:a", 0.0, 0.12, 0.0, Tween.TRANS_QUAD, Tween.EASE_IN)
+	_tw(_transition_tween, _connector_canvas, "modulate:a", 0.0, 0.08, 0.0, Tween.TRANS_QUAD, Tween.EASE_IN)
+	_tw(_transition_tween, _section_label, "position:y", BOTTOM_SLIDE_OFF_Y, 0.16, 0.01, Tween.TRANS_QUAD, Tween.EASE_IN)
+	_tw(_transition_tween, _section_label, "modulate:a", 0.0, 0.12, 0.01, Tween.TRANS_QUAD, Tween.EASE_IN)
+	_tw(_transition_tween, _left_scrim, "modulate:a", 0.0, 0.16, 0.0, Tween.TRANS_QUAD, Tween.EASE_IN)
+	if _race_fx_canvas != null:
+		_tw(_transition_tween, _race_fx_canvas, "modulate:a", 0.0, 0.14, 0.0, Tween.TRANS_QUAD, Tween.EASE_IN)
+	var card_count := _card_entries.size()
+	for i in range(card_count):
+		var btn := _card_entries[i]["button"] as Control
+		var delay := float(card_count - 1 - i) * 0.008
+		_tw(_transition_tween, btn, "position:y", BOTTOM_SLIDE_OFF_Y, 0.18, delay, Tween.TRANS_QUAD, Tween.EASE_IN)
+		_tw(_transition_tween, btn, "modulate:a", 0.0, 0.12, delay, Tween.TRANS_QUAD, Tween.EASE_IN)
+
+
 func _play_standalone_intro_deferred() -> void:
 	_set_offscreen_state()
 	_bg_layer.modulate.a = 1.0
 	if LoadingOverlay.is_showing():
-		await LoadingOverlay.fade_finished
+		await LoadingOverlay.reveal_started
 		if not is_inside_tree():
 			return
 	else:
@@ -628,7 +711,17 @@ func _tw(
 		tweener.set_delay(delay)
 
 
+func _input(event: InputEvent) -> void:
+	if _is_launching_race and not _is_revealing_race:
+		if event is InputEventKey or event is InputEventMouseButton:
+			var vp := get_viewport()
+			if vp != null:
+				vp.set_input_as_handled()
+
+
 func _unhandled_input(event: InputEvent) -> void:
+	if _is_launching_race:
+		return
 	if overlay_mode and not _is_open:
 		return
 	if _settings_overlay != null and _settings_overlay.is_open():
@@ -778,14 +871,14 @@ func _build_background_layers() -> void:
 	left_tex.width = 512
 	left_tex.height = 8
 
-	var left_scrim := TextureRect.new()
-	left_scrim.name = "LeftScrim"
-	left_scrim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	left_scrim.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	left_scrim.stretch_mode = TextureRect.STRETCH_SCALE
-	left_scrim.texture = left_tex
-	left_scrim.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_bg_layer.add_child(left_scrim)
+	_left_scrim = TextureRect.new()
+	_left_scrim.name = "LeftScrim"
+	_left_scrim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_left_scrim.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_left_scrim.stretch_mode = TextureRect.STRETCH_SCALE
+	_left_scrim.texture = left_tex
+	_left_scrim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bg_layer.add_child(_left_scrim)
 
 	# 5. Bottom vignette scrim behind the 8-card carousel
 	var bot_grad := Gradient.new()
@@ -806,14 +899,43 @@ func _build_background_layers() -> void:
 	bot_tex.width = 8
 	bot_tex.height = 256
 
-	var bot_scrim := TextureRect.new()
-	bot_scrim.name = "BottomScrim"
-	bot_scrim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	bot_scrim.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	bot_scrim.stretch_mode = TextureRect.STRETCH_SCALE
-	bot_scrim.texture = bot_tex
-	bot_scrim.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_bg_layer.add_child(bot_scrim)
+	_bot_scrim = TextureRect.new()
+	_bot_scrim.name = "BottomScrim"
+	_bot_scrim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_bot_scrim.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_bot_scrim.stretch_mode = TextureRect.STRETCH_SCALE
+	_bot_scrim.texture = bot_tex
+	_bot_scrim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bg_layer.add_child(_bot_scrim)
+
+	# 5b. Centered atmospheric focus scrim (fades in during in-place Loading)
+	var load_grad := Gradient.new()
+	load_grad.offsets = PackedFloat32Array([0.0, 0.52, 1.0])
+	load_grad.colors = PackedColorArray(
+		[
+			Color(0.039, 0.059, 0.086, 0.76),
+			Color(0.039, 0.059, 0.086, 0.60),
+			Color(0.031, 0.047, 0.071, 0.86),
+		]
+	)
+	var load_tex := GradientTexture2D.new()
+	load_tex.gradient = load_grad
+	load_tex.fill = GradientTexture2D.FILL_RADIAL
+	load_tex.fill_from = Vector2(0.5, 0.48)
+	load_tex.fill_to = Vector2(1.0, 0.98)
+	load_tex.width = 256
+	load_tex.height = 144
+
+	_loading_scrim = TextureRect.new()
+	_loading_scrim.name = "LoadingFocusScrim"
+	_loading_scrim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_loading_scrim.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_loading_scrim.stretch_mode = TextureRect.STRETCH_SCALE
+	_loading_scrim.texture = load_tex
+	_loading_scrim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_loading_scrim.modulate.a = 0.0
+	_loading_scrim.visible = false
+	_bg_layer.add_child(_loading_scrim)
 
 	# 6. Sharp 0px viewport telemetry hairline & corner L-brackets
 	_race_fx_canvas = Control.new()
@@ -831,22 +953,7 @@ func _draw_race_telemetry_fx() -> void:
 
 
 func _draw_hero_accent_fx() -> void:
-	var cy := 5.0
-	var bar_w := 40.0
-	var cyan := UiMotionFxScript.COLOR_CYAN
-	_hero_accent_fx.draw_rect(Rect2(0.0, cy - 1.5, bar_w, 3.0), cyan, true)
-	var p := fmod(_fx_elapsed * 0.78, 1.9)
-	if p < 1.0:
-		var px := p * bar_w
-		var x0 := clampf(px - 7.0, 0.0, bar_w)
-		var x1 := clampf(px + 7.0, 0.0, bar_w)
-		if x1 > x0:
-			_hero_accent_fx.draw_rect(
-				Rect2(x0, cy - 1.5, x1 - x0, 3.0), Color(0.95, 1.0, 1.0, 0.94), true
-			)
-	UiMotionFxScript.draw_chevrons(
-		_hero_accent_fx, Vector2(bar_w + 11.0, cy), _fx_elapsed, cyan, 3, 0.78, 9.0, 3.6
-	)
+	UiMotionFxScript.draw_symmetrical_wings(_hero_accent_fx, _fx_elapsed, _loading_focus, true)
 
 
 func _build_top_right_controls() -> void:
@@ -1018,7 +1125,7 @@ func _build_hero_block() -> void:
 	_hero_accent_fx = Control.new()
 	_hero_accent_fx.name = "HeroAccentFx"
 	_hero_accent_fx.position = Vector2(0.0, 108.0)
-	_hero_accent_fx.size = Vector2(180.0, 12.0)
+	_hero_accent_fx.size = Vector2(HERO_ACCENT_WIDTH, 12.0)
 	_hero_accent_fx.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hero_accent_fx.draw.connect(_draw_hero_accent_fx)
 	_hero_root.add_child(_hero_accent_fx)
@@ -1312,7 +1419,7 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.pressed.connect(
 		func() -> void:
-			if overlay_mode and not _is_open:
+			if _is_launching_race or (overlay_mode and not _is_open):
 				return
 			AudioManager.play_ui_click()
 			_apply_stage_selection(idx, true)
@@ -1923,16 +2030,20 @@ func _update_hero_record_card(rec: Dictionary) -> void:
 
 
 func _on_enter_race_pressed() -> void:
+	if _is_launching_race:
+		return
 	if overlay_mode and not _is_open:
 		return
 	if not GameState.is_race_stage_unlocked(_selected_idx):
 		AudioManager.play_ui_back()
 		return
 	AudioManager.play_ui_click()
-	GameState.go_race()
+	GameState.go_race(self)
 
 
 func _toggle_settings() -> void:
+	if _is_launching_race:
+		return
 	if overlay_mode and not _is_open:
 		return
 	if _settings_overlay != null:
@@ -1957,7 +2068,7 @@ func _build_settings_overlay() -> void:
 
 
 func _animate_chrome_for_settings(show_chrome: bool) -> void:
-	if overlay_mode and not _is_open:
+	if _is_launching_race or (overlay_mode and not _is_open):
 		return
 	if _settings_dim_tween != null and _settings_dim_tween.is_valid():
 		_settings_dim_tween.kill()
@@ -1972,3 +2083,368 @@ func _animate_chrome_for_settings(show_chrome: bool) -> void:
 	_tw(_settings_dim_tween, _hero_anchor, "position:x", 0.0 if show_chrome else -180.0, dur, delay, Tween.TRANS_CUBIC, ease_t)
 	_tw(_settings_dim_tween, _bottom_anchor, "modulate:a", target_a, dur, delay, Tween.TRANS_CUBIC, ease_t)
 	_tw(_settings_dim_tween, _bottom_anchor, "position:y", 0.0 if show_chrome else 96.0, dur, delay, Tween.TRANS_CUBIC, ease_t)
+
+
+func _build_loading_ui() -> void:
+	_loading_layer = Control.new()
+	_loading_layer.name = "InPlaceLoadingLayer"
+	_loading_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_loading_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_loading_layer.visible = false
+	add_child(_loading_layer)
+
+	# Variant A: Shared 580px 36-segment RPM telemetry progress module directly below centered hero
+	_loading_module = UiMotionFxScript.SegmentedLoadingModule.new()
+	_loading_module.name = "CenteredLoadingModule"
+	_loading_module.segment_count = LOADING_SEGMENT_COUNT
+	_loading_module.setup(LOADING_BAR_WIDTH, BODY_FONT, NUMERIC_FONT)
+	_loading_module.set_milestones(
+		["01 赛场场景", "02 赛道地标", "03 参赛车阵", "04 引擎发车"],
+		PackedFloat32Array([0.0, 0.42, 0.74, 0.88])
+	)
+	_loading_module.modulate.a = 0.0
+	_loading_layer.add_child(_loading_module)
+
+	# Bottom whisper-light 0px tip strip (slides up gently in a plain full-rect anchor)
+	_loading_tip_anchor = Control.new()
+	_loading_tip_anchor.name = "LoadingTipAnchor"
+	_loading_tip_anchor.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_loading_tip_anchor.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_loading_tip_anchor.modulate.a = 0.0
+	_loading_layer.add_child(_loading_tip_anchor)
+
+	var tip_center := CenterContainer.new()
+	tip_center.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	tip_center.offset_top = -82.0
+	tip_center.offset_bottom = -38.0
+	tip_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_loading_tip_anchor.add_child(tip_center)
+
+	_loading_tip_card = PanelContainer.new()
+	_loading_tip_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var tip_sb := StyleBoxFlat.new()
+	tip_sb.bg_color = Color(0.043, 0.063, 0.094, 0.76)
+	tip_sb.border_width_left = 3
+	tip_sb.border_color = UiMotionFxScript.COLOR_CYAN
+	tip_sb.content_margin_left = 16.0
+	tip_sb.content_margin_right = 16.0
+	tip_sb.content_margin_top = 8.0
+	tip_sb.content_margin_bottom = 8.0
+	_loading_tip_card.add_theme_stylebox_override("panel", tip_sb)
+	tip_center.add_child(_loading_tip_card)
+
+	_loading_tip_label = Label.new()
+	_loading_tip_label.text = ""
+	_loading_tip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_loading_tip_label.add_theme_font_override("font", BODY_FONT)
+	_loading_tip_label.add_theme_font_size_override("font_size", 12)
+	_loading_tip_label.add_theme_color_override("font_color", Color(0.84, 0.89, 0.94, 0.90))
+	_loading_tip_card.add_child(_loading_tip_label)
+
+	# 100% READY crisp horizontal cyan ignition seam (brief flash before smooth fade-out)
+	_ready_seam = ColorRect.new()
+	_ready_seam.name = "ReadySeam"
+	_ready_seam.anchor_left = 0.0
+	_ready_seam.anchor_right = 1.0
+	_ready_seam.anchor_top = 0.5
+	_ready_seam.anchor_bottom = 0.5
+	_ready_seam.offset_top = -1.0
+	_ready_seam.offset_bottom = 1.0
+	_ready_seam.color = Color(0.86, 1.0, 0.99, 0.96)
+	_ready_seam.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ready_seam.visible = false
+	_loading_layer.add_child(_ready_seam)
+
+
+func _on_viewport_resized() -> void:
+	if _is_launching_race and _loading_intro_settled and not _is_revealing_race:
+		_snap_loading_centered_layout()
+
+
+func is_launching_race() -> bool:
+	return _is_launching_race
+
+
+func is_loading_intro_settled() -> bool:
+	return _loading_intro_settled
+
+
+func get_loading_progress() -> float:
+	return _loading_module.get_target_progress() if _loading_module != null else 0.0
+
+
+func get_loading_status_text() -> String:
+	return _loading_module.get_status_text() if _loading_module != null else ""
+
+
+func set_loading_progress(progress: float, status: String = "") -> void:
+	if _loading_module != null:
+		_loading_module.set_progress(progress, status)
+
+
+func set_loading_progress_immediate(progress: float, status: String = "") -> void:
+	if _loading_module != null:
+		_loading_module.set_progress_immediate(progress, status)
+
+
+func _compute_centered_loading_layout() -> Dictionary:
+	var vp_sz := size if (size.x > 64.0 and size.y > 64.0) else get_viewport_rect().size
+	var vp_w := maxf(vp_sz.x, 640.0)
+	var vp_h := maxf(vp_sz.y, 400.0)
+	var hero_origin_x := _hero_root.position.x
+	var bar_w := minf(LOADING_BAR_WIDTH, maxf(vp_w - 112.0, 280.0))
+
+	# Reset cached sizes so each line reports its true rendered width for the active stage
+	_kicker_label.reset_size()
+	_hero_title_label.reset_size()
+	_subtitle_en_label.reset_size()
+	_meta_row.reset_size()
+
+	var y_shift := clampf((vp_h - 360.0) * 0.5 - 12.0 - 108.0, 16.0, 160.0)
+	var hero_specs: Array[Dictionary] = [
+		{"node": _hero_accent_fx, "base_y": 108.0, "width": HERO_ACCENT_WIDTH},
+		{"node": _kicker_label, "base_y": 126.0, "width": _kicker_label.get_combined_minimum_size().x},
+		{"node": _hero_title_label, "base_y": 164.0, "width": _hero_title_label.get_combined_minimum_size().x},
+		{"node": _subtitle_en_label, "base_y": 282.0, "width": _subtitle_en_label.get_combined_minimum_size().x},
+		{"node": _meta_row, "base_y": 323.0, "width": _meta_row.get_combined_minimum_size().x},
+	]
+	for spec in hero_specs:
+		var line_w := float(spec["width"])
+		spec["target_x"] = roundf((vp_w - line_w) * 0.5 - hero_origin_x)
+		spec["target_y"] = roundf(float(spec["base_y"]) + y_shift)
+
+	var meta_h := maxf(_meta_row.get_combined_minimum_size().y, 28.0)
+	var mod_x := roundf((vp_w - bar_w) * 0.5)
+	var mod_y := roundf(minf(323.0 + y_shift + meta_h + 38.0, vp_h - 196.0))
+
+	return {
+		"vp_size": Vector2(vp_w, vp_h),
+		"bar_w": bar_w,
+		"mod_pos": Vector2(mod_x, mod_y),
+		"hero_specs": hero_specs,
+	}
+
+
+func _snap_loading_centered_layout() -> void:
+	var layout := _compute_centered_loading_layout()
+	var bar_w := float(layout["bar_w"])
+	var mod_pos := layout["mod_pos"] as Vector2
+	for spec in layout["hero_specs"]:
+		var node := spec["node"] as Control
+		node.position = Vector2(float(spec["target_x"]), float(spec["target_y"]))
+	_loading_module.custom_minimum_size = Vector2(bar_w, 0.0)
+	_loading_module.size = Vector2(bar_w, _loading_module.get_combined_minimum_size().y)
+	_loading_module.position = mod_pos
+
+
+func enter_in_place_loading(
+	tip: String,
+	initial_progress: float = 0.04,
+	status: String = "正在异步加载场景资源…"
+) -> void:
+	if _is_launching_race:
+		return
+	_is_launching_race = true
+	_is_revealing_race = false
+	_loading_intro_settled = false
+	_is_open = true
+	_is_animating = true
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	visible = true
+	modulate.a = 1.0
+
+	if GameState.progress_changed.is_connected(_on_progress_changed):
+		GameState.progress_changed.disconnect(_on_progress_changed)
+	if _settings_overlay != null and _settings_overlay.is_open():
+		_settings_overlay.visible = false
+	if _transition_tween != null and _transition_tween.is_valid():
+		_transition_tween.kill()
+	if _hero_switch_tween != null and _hero_switch_tween.is_valid():
+		_hero_switch_tween.kill()
+	if _settings_dim_tween != null and _settings_dim_tween.is_valid():
+		_settings_dim_tween.kill()
+	if _loading_morph_tween != null and _loading_morph_tween.is_valid():
+		_loading_morph_tween.kill()
+	if _loading_reveal_tween != null and _loading_reveal_tween.is_valid():
+		_loading_reveal_tween.kill()
+
+	# Normalize root anchors in case user triggered launch mid-entrance animation
+	_bg_layer.modulate.a = 1.0
+	_hero_anchor.position = Vector2.ZERO
+	_hero_anchor.modulate.a = 1.0
+	_bottom_anchor.position = Vector2.ZERO
+	_bottom_anchor.modulate.a = 1.0
+	_top_right_anchor.modulate.a = 1.0
+	_top_right_anchor.position = Vector2.ZERO
+
+	# Disable hover/clicks on outgoing interactive buttons immediately
+	_enter_btn.disabled = true
+	_back_btn.disabled = true
+	_settings_btn.disabled = true
+	for entry in _card_entries:
+		var old_tw: Tween = entry.get("hover_tw", null)
+		if old_tw != null and old_tw.is_valid():
+			old_tw.kill()
+		(entry["button"] as Button).disabled = true
+
+	if _enter_btn_fx != null:
+		_enter_btn_fx.trigger_sheen(0.32)
+
+	# Configure shared Variant A loading progress UI
+	_loading_module.reset(initial_progress, status)
+	_loading_tip_label.text = tip
+	_loading_tip_anchor.visible = not tip.is_empty()
+	_ready_seam.visible = false
+
+	var layout := _compute_centered_loading_layout()
+	var bar_w := float(layout["bar_w"])
+	var mod_pos := layout["mod_pos"] as Vector2
+	var hero_specs: Array = layout["hero_specs"]
+
+	_loading_layer.visible = true
+	_loading_module.set_bar_width(bar_w)
+	_loading_module.position = Vector2(mod_pos.x, mod_pos.y + 28.0)
+	_loading_module.modulate.a = 0.0
+
+	_loading_tip_anchor.position = Vector2(0.0, 16.0)
+	_loading_tip_anchor.modulate.a = 0.0
+
+	_loading_scrim.visible = true
+	_loading_scrim.modulate.a = 0.0
+
+	_loading_morph_tween = create_tween().set_parallel(true)
+	_loading_morph_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+
+	# 1. CTA button & stage record card slide out left (0-250ms, QUAD_IN)
+	_tw(_loading_morph_tween, _record_card, "position:x", -560.0, 0.22, 0.0, Tween.TRANS_QUAD, Tween.EASE_IN)
+	_tw(_loading_morph_tween, _record_card, "modulate:a", 0.0, 0.16, 0.0, Tween.TRANS_QUAD, Tween.EASE_IN)
+	_tw(_loading_morph_tween, _enter_btn, "position:x", -440.0, 0.23, 0.03, Tween.TRANS_QUAD, Tween.EASE_IN)
+	_tw(_loading_morph_tween, _enter_btn, "modulate:a", 0.0, 0.17, 0.03, Tween.TRANS_QUAD, Tween.EASE_IN)
+
+	# 2. Top-right navigation slides out right
+	_tw(_loading_morph_tween, _top_right_anchor, "position:x", TOP_RIGHT_SLIDE_OFF_X, 0.22, 0.0, Tween.TRANS_QUAD, Tween.EASE_IN)
+	_tw(_loading_morph_tween, _top_right_anchor, "modulate:a", 0.0, 0.16, 0.0, Tween.TRANS_QUAD, Tween.EASE_IN)
+
+	# 3. Bottom connector dots fade immediately; header & 8 stage cards stagger-slide out downward
+	_tw(_loading_morph_tween, _connector_canvas, "modulate:a", 0.0, 0.10, 0.0, Tween.TRANS_QUAD, Tween.EASE_IN)
+	_tw(_loading_morph_tween, _section_label, "position:y", BOTTOM_SLIDE_OFF_Y, 0.22, 0.02, Tween.TRANS_QUAD, Tween.EASE_IN)
+	_tw(_loading_morph_tween, _section_label, "modulate:a", 0.0, 0.16, 0.02, Tween.TRANS_QUAD, Tween.EASE_IN)
+
+	var card_count := _card_entries.size()
+	for i in range(card_count):
+		var btn := _card_entries[i]["button"] as Control
+		var delay := float(card_count - 1 - i) * 0.012
+		_tw(_loading_morph_tween, btn, "position:y", BOTTOM_SLIDE_OFF_Y, 0.22, delay, Tween.TRANS_QUAD, Tween.EASE_IN)
+		_tw(_loading_morph_tween, btn, "modulate:a", 0.0, 0.15, delay, Tween.TRANS_QUAD, Tween.EASE_IN)
+
+	# 4. Backdrop pushes subtly forward + asymmetric LeftScrim cross-morphs into centered focus veil
+	(
+		_loading_morph_tween
+		. tween_method(func(v: float) -> void: _loading_focus = v, _loading_focus, 1.0, 0.48)
+		. set_delay(0.04)
+		. set_trans(Tween.TRANS_CUBIC)
+		. set_ease(Tween.EASE_OUT)
+	)
+	_tw(_loading_morph_tween, _left_scrim, "modulate:a", 0.0, 0.42, 0.04, Tween.TRANS_CUBIC, Tween.EASE_OUT)
+	_tw(_loading_morph_tween, _bot_scrim, "modulate:a", 0.0, 0.42, 0.04, Tween.TRANS_CUBIC, Tween.EASE_OUT)
+	_tw(_loading_morph_tween, _loading_scrim, "modulate:a", 1.0, 0.46, 0.04, Tween.TRANS_CUBIC, Tween.EASE_OUT)
+
+	# 5. Five hero lines glide individually to true horizontal & optical vertical center
+	for i in range(hero_specs.size()):
+		var spec: Dictionary = hero_specs[i]
+		var node := spec["node"] as Control
+		var delay := 0.06 + float(i) * 0.026
+		_tw(_loading_morph_tween, node, "position:x", float(spec["target_x"]), 0.44, delay, Tween.TRANS_EXPO, Tween.EASE_OUT)
+		_tw(_loading_morph_tween, node, "position:y", float(spec["target_y"]), 0.44, delay, Tween.TRANS_EXPO, Tween.EASE_OUT)
+		_tw(_loading_morph_tween, node, "modulate:a", 1.0, 0.22, delay, Tween.TRANS_CUBIC, Tween.EASE_OUT)
+
+	# 6. Variant A centered segmented RPM telemetry bar slides up + fades in below metadata
+	_tw(_loading_morph_tween, _loading_module, "position:y", mod_pos.y, 0.40, 0.22, Tween.TRANS_EXPO, Tween.EASE_OUT)
+	_tw(_loading_morph_tween, _loading_module, "modulate:a", 1.0, 0.28, 0.22, Tween.TRANS_CUBIC, Tween.EASE_OUT)
+
+	if _loading_tip_anchor.visible:
+		_tw(_loading_morph_tween, _loading_tip_anchor, "position:y", 0.0, 0.36, 0.30, Tween.TRANS_EXPO, Tween.EASE_OUT)
+		_tw(_loading_morph_tween, _loading_tip_anchor, "modulate:a", 1.0, 0.28, 0.30, Tween.TRANS_CUBIC, Tween.EASE_OUT)
+
+	# Mark intro settled once buttons are gone and centering has locked in (~0.42s),
+	# so heavy change_scene_to_packed() never causes a mid-glide frame hitch.
+	var settle_tw := create_tween()
+	settle_tw.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	settle_tw.tween_interval(LOADING_INTRO_SETTLE_SEC)
+	settle_tw.tween_callback(
+		func() -> void:
+			_loading_intro_settled = true
+			loading_intro_settled.emit()
+	)
+
+	_update_process_state()
+
+
+func finish_loading_and_reveal(hold_sec: float = 0.10, on_finished: Callable = Callable()) -> void:
+	if _is_revealing_race:
+		return
+	_is_revealing_race = true
+	set_loading_progress_immediate(1.0, "赛场就绪 · 即将进入发车格")
+
+	if _loading_reveal_tween != null and _loading_reveal_tween.is_valid():
+		_loading_reveal_tween.kill()
+
+	var vp_sz := size if (size.x > 64.0 and size.y > 64.0) else get_viewport_rect().size
+	_ready_seam.pivot_offset = Vector2(vp_sz.x * 0.5, 1.0)
+	_ready_seam.scale = Vector2(0.0, 1.0)
+	_ready_seam.modulate.a = 0.95
+	_ready_seam.visible = true
+
+	_loading_reveal_tween = create_tween()
+	_loading_reveal_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	if hold_sec > 0.0:
+		_loading_reveal_tween.tween_interval(hold_sec)
+
+	# Phase 1: Brief crisp cyan center seam pulse at 100% READY
+	(
+		_loading_reveal_tween
+		. tween_property(_ready_seam, "scale:x", 1.0, 0.14)
+		. set_trans(Tween.TRANS_EXPO)
+		. set_ease(Tween.EASE_OUT)
+	)
+
+	# Phase 2: Smooth fade-out into live 3D starting grid with gentle upward release drift
+	var mod_y := _loading_module.position.y if _loading_module != null else 0.0
+	(
+		_loading_reveal_tween
+		. tween_property(_ready_seam, "modulate:a", 0.0, 0.14)
+		. set_trans(Tween.TRANS_QUAD)
+		. set_ease(Tween.EASE_OUT)
+	)
+	(
+		_loading_reveal_tween
+		. parallel()
+		. tween_property(self, "modulate:a", 0.0, 0.30)
+		. set_delay(0.02)
+		. set_trans(Tween.TRANS_CUBIC)
+		. set_ease(Tween.EASE_OUT)
+	)
+	(
+		_loading_reveal_tween
+		. parallel()
+		. tween_property(_hero_anchor, "position:y", -12.0, 0.30)
+		. set_delay(0.02)
+		. set_trans(Tween.TRANS_CUBIC)
+		. set_ease(Tween.EASE_OUT)
+	)
+	(
+		_loading_reveal_tween
+		. parallel()
+		. tween_property(_loading_module, "position:y", mod_y - 12.0, 0.30)
+		. set_delay(0.02)
+		. set_trans(Tween.TRANS_CUBIC)
+		. set_ease(Tween.EASE_OUT)
+	)
+
+	_loading_reveal_tween.tween_callback(
+		func() -> void:
+			mouse_filter = Control.MOUSE_FILTER_IGNORE
+			if on_finished.is_valid():
+				on_finished.call()
+	)

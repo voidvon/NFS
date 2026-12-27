@@ -34,11 +34,14 @@ const GRAPHICS_QUALITY_ORDER: Array[String] = [
 	GRAPHICS_QUALITY_MEDIUM,
 	GRAPHICS_QUALITY_HIGH,
 ]
+const TARGET_FPS_UNLIMITED: int = 0
+const TARGET_FPS_OPTIONS: Array[int] = [30, 60, 90, 120, TARGET_FPS_UNLIMITED]
 
 signal mobile_controls_changed
 signal audio_settings_changed
 signal time_of_day_changed(mode: String)
 signal graphics_quality_changed(quality: String)
+signal target_fps_changed(fps: int)
 signal progress_changed
 
 const SCENE_BOOT: String = "res://scenes/boot_loading.tscn"
@@ -328,6 +331,7 @@ var tilt_zero_offset_deg: float = 0.0
 var desktop_auto_accelerate: bool = false
 var camera_view_mode: int = 0
 var show_fps_overlay: bool = false
+var target_fps: int = 60
 var graphics_quality: String = GRAPHICS_QUALITY_MEDIUM
 var music_enabled: bool = true
 var master_audio_enabled: bool = true
@@ -343,6 +347,7 @@ var _scene_cache: Dictionary = {}
 var _resource_cache: Dictionary = {}
 var _transition_in_progress: bool = false
 var _pending_home_mode: String = ""
+var _pending_home_entrance: bool = false
 var _fps_layer: CanvasLayer = null
 var _fps_panel: PanelContainer = null
 var _fps_main_label: Label = null
@@ -354,15 +359,13 @@ var _fps_last_scene_name: String = ""
 
 
 func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	_reset_settings_to_defaults()
 	_reset_progress_state_to_defaults()
 	_load_user_settings()
 	_load_user_progress()
 	apply_audio_settings()
-	if is_mobile_platform():
-		# Cap at 60 FPS on mobile to avoid menu/showroom thermal throttling before racing.
-		Engine.max_fps = 60
-		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	apply_frame_rate_settings()
 	var root_vp := get_viewport()
 	if root_vp != null and not root_vp.size_changed.is_connected(_on_root_viewport_resized):
 		root_vp.size_changed.connect(_on_root_viewport_resized)
@@ -407,9 +410,10 @@ func _process(delta: float) -> void:
 	if _fps_main_label != null:
 		_fps_main_label.text = "%d FPS · %.1fms" % [fps_val, avg_ms]
 		var col := Color(0.32, 0.96, 0.56, 1.0)
-		if fps_val < 35:
+		var ref_fps := 60 if target_fps <= 0 else mini(target_fps, 60)
+		if fps_val < int(roundf(float(ref_fps) * 0.58)):
 			col = Color(1.0, 0.34, 0.26, 1.0)
-		elif fps_val < 52:
+		elif fps_val < int(roundf(float(ref_fps) * 0.87)):
 			col = Color(1.0, 0.78, 0.24, 1.0)
 		_fps_main_label.add_theme_color_override("font_color", col)
 	if _fps_sub_label != null:
@@ -439,6 +443,29 @@ func set_fps_overlay_visible(on: bool) -> void:
 		_fps_layer.visible = on
 	_save_user_settings()
 	mobile_controls_changed.emit()
+
+
+func set_fps_overlay_temporarily_hidden(hidden: bool) -> void:
+	if _fps_layer == null:
+		return
+	_fps_layer.visible = false if hidden else show_fps_overlay
+
+
+func get_car_display_name(car: Dictionary = {}) -> String:
+	var c := car if not car.is_empty() else get_selected_car()
+	var cid := str(c.get("id", selected_car_id))
+	const DISPLAY_NAMES := {
+		"FERRARI_488_CHALLENGE_EVO": "法拉利 488 Evo",
+		"AMG_GT_BLACK_SERIES": "AMG GT Black Series",
+		"BMWM3GTRE46": "宝马 M3 GTR E46",
+		"BMWM3GTR": "宝马 M3 GTR",
+		"911GT2": "保时捷 911 GT2",
+		"911TURBO": "保时捷 911 Turbo S",
+		"997S": "保时捷 911 Carrera S",
+	}
+	if DISPLAY_NAMES.has(cid):
+		return str(DISPLAY_NAMES[cid])
+	return str(c.get("short_name", c.get("name", cid)))
 
 
 func _build_fps_overlay() -> void:
@@ -646,6 +673,7 @@ func _reset_settings_to_defaults() -> void:
 	desktop_auto_accelerate = false
 	camera_view_mode = 0
 	show_fps_overlay = false
+	target_fps = _get_default_target_fps()
 	time_of_day = TIME_MODE_DYNAMIC
 	graphics_quality = _get_default_graphics_quality()
 	music_enabled = true
@@ -775,6 +803,9 @@ func _load_user_settings() -> void:
 	desktop_auto_accelerate = bool(cfg.get_value("controls", "desktop_auto_accelerate", false))
 	camera_view_mode = posmod(int(cfg.get_value("controls", "camera_view_mode", 0)), CAMERA_VIEW_COUNT)
 	show_fps_overlay = bool(cfg.get_value("display", "show_fps_overlay", false))
+	target_fps = _normalize_target_fps(
+		int(cfg.get_value("display", "target_fps", _get_default_target_fps()))
+	)
 	var loaded_tod := str(cfg.get_value("display", "time_of_day", TIME_MODE_DYNAMIC))
 	time_of_day = _normalize_time_mode(loaded_tod)
 	var loaded_q := str(
@@ -803,6 +834,7 @@ func _save_user_settings() -> void:
 	cfg.set_value("controls", "desktop_auto_accelerate", desktop_auto_accelerate)
 	cfg.set_value("controls", "camera_view_mode", camera_view_mode)
 	cfg.set_value("display", "show_fps_overlay", show_fps_overlay)
+	cfg.set_value("display", "target_fps", target_fps)
 	cfg.set_value("display", "time_of_day", time_of_day)
 	cfg.set_value("display", "graphics_quality", graphics_quality)
 	cfg.set_value("audio", "music_enabled", music_enabled)
@@ -900,12 +932,14 @@ func reload_user_data() -> void:
 		selected_car_id = str(_garage_cars[0]["id"])
 	_clamp_selected_race_stage()
 	apply_audio_settings()
+	apply_frame_rate_settings()
 	if _fps_layer != null:
 		_fps_layer.visible = show_fps_overlay
 	apply_graphics_settings_to_viewport(get_viewport(), _active_is_showroom)
 	audio_settings_changed.emit()
 	time_of_day_changed.emit(time_of_day)
 	graphics_quality_changed.emit(graphics_quality)
+	target_fps_changed.emit(target_fps)
 	mobile_controls_changed.emit()
 	progress_changed.emit()
 
@@ -1054,6 +1088,65 @@ func record_race_result(
 		"cleared_count": get_cleared_stage_count(),
 		"total_stages": RACE_STAGES.size(),
 	}
+
+
+func _get_default_target_fps() -> int:
+	if is_mobile_platform():
+		return 60
+	return TARGET_FPS_UNLIMITED
+
+
+func _normalize_target_fps(fps: int) -> int:
+	if fps in TARGET_FPS_OPTIONS:
+		return fps
+	return _get_default_target_fps()
+
+
+func get_target_fps_label(fps: int = -1) -> String:
+	var norm := target_fps if fps < 0 else _normalize_target_fps(fps)
+	if norm <= 0:
+		return "不限"
+	return "%d FPS" % norm
+
+
+func get_target_fps_summary(fps: int = -1) -> String:
+	var norm := target_fps if fps < 0 else _normalize_target_fps(fps)
+	match norm:
+		30:
+			return "省电控温 · 30 帧上限"
+		60:
+			return "标准流畅 · 60 帧上限"
+		90:
+			return "高刷顺滑 · 90 帧上限"
+		120:
+			return "极致丝滑 · 120 帧上限"
+		_:
+			return "不限帧率 · 释放全部性能"
+
+
+func apply_frame_rate_settings() -> void:
+	Engine.max_fps = maxi(target_fps, 0)
+	if is_mobile_platform() and DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+
+
+func set_target_fps(fps: int) -> void:
+	var norm := _normalize_target_fps(fps)
+	if target_fps == norm:
+		apply_frame_rate_settings()
+		return
+	target_fps = norm
+	apply_frame_rate_settings()
+	_save_user_settings()
+	target_fps_changed.emit(target_fps)
+	mobile_controls_changed.emit()
+
+
+func cycle_target_fps() -> int:
+	var idx := TARGET_FPS_OPTIONS.find(target_fps)
+	var next_fps := TARGET_FPS_OPTIONS[(idx + 1) % TARGET_FPS_OPTIONS.size()]
+	set_target_fps(next_fps)
+	return target_fps
 
 
 func _get_default_graphics_quality() -> String:
@@ -1839,17 +1932,46 @@ func consume_pending_home_mode() -> String:
 	return mode
 
 
+func consume_pending_home_entrance() -> bool:
+	var pending := _pending_home_entrance
+	_pending_home_entrance = false
+	return pending
+
+
+func is_transition_in_progress() -> bool:
+	return _transition_in_progress
+
+
 func go_home() -> void:
 	_pending_home_mode = ""
 	var cur := get_tree().current_scene
 	if cur != null and cur.has_method("return_to_lobby"):
 		cur.call("return_to_lobby")
 		return
-	_navigate_async(
+	_pending_home_entrance = true
+	var car_name := get_car_display_name()
+	var time_text := "%s %s" % [
+		XiamenTimeOfDay.format_clock(get_active_time_hours()),
+		get_time_mode_label(),
+	]
+	_navigate_cinema_scene(
 		SCENE_HOME,
-		"返回大厅",
-		"提示：在大厅可拖拽旋转查看车辆 · 按 G 进入车库",
-		false
+		{
+			"layout": "center",
+			"tag": "RETURN TO LOBBY · 返回主展厅",
+			"title": "返回鹭岛大厅",
+			"meta": ["鹭岛 3D 展厅", car_name, time_text],
+			"meta_highlight_idx": 1,
+			"milestones": ["01 离开当前画面", "02 3D 展厅场景", "03 座驾就位", "04 大厅就绪"],
+			"milestone_thresholds": PackedFloat32Array([0.0, 0.30, 0.64, 0.86]),
+			"tip": "提示：在大厅可拖拽 360° 审车 · 按 G 进入车库 · 按 F 自由巡航",
+			"initial_progress": 0.04,
+			"status": "正在准备返回主展厅…",
+			"ready_status": "展厅就绪 · 欢迎回到大厅",
+			"intro_settle_sec": 0.24,
+		},
+		false,
+		true
 	)
 
 
@@ -1859,11 +1981,26 @@ func go_garage() -> void:
 		cur.call("open_garage")
 		return
 	_pending_home_mode = "garage"
-	_navigate_async(
+	_pending_home_entrance = true
+	var car_name := get_car_display_name()
+	_navigate_cinema_scene(
 		SCENE_HOME,
-		"进入车库",
-		"提示：点击下方卡片或按左右方向键切换车辆，可拖拽 360° 审车",
-		false
+		{
+			"layout": "center",
+			"tag": "MY GARAGE · 车辆整备",
+			"title": "进入专属车库",
+			"meta": ["专属展车工位", car_name, "共 %d 辆已解锁座驾" % maxi(_garage_cars.size(), 1)],
+			"meta_highlight_idx": 1,
+			"milestones": ["01 离开赛道", "02 3D 展厅场景", "03 座驾整备", "04 车库就绪"],
+			"milestone_thresholds": PackedFloat32Array([0.0, 0.30, 0.64, 0.86]),
+			"tip": "提示：点击下方卡片或按左右方向键切换车辆 · 拖拽可 360° 自由审车",
+			"initial_progress": 0.04,
+			"status": "正在准备进入车库…",
+			"ready_status": "车库就绪 · 准备审车整备",
+			"intro_settle_sec": 0.24,
+		},
+		false,
+		true
 	)
 
 
@@ -1872,15 +2009,31 @@ func go_race_select() -> void:
 	if cur != null and cur.has_method("open_race_select"):
 		cur.call("open_race_select")
 		return
-	_navigate_async(
+	var car_name := get_car_display_name()
+	var cleared := get_cleared_stage_count()
+	var total := maxi(RACE_STAGES.size(), 1)
+	_navigate_cinema_scene(
 		SCENE_RACE_SELECT,
-		"鹭岛环岛赛事",
-		"提示：选择关卡后点击「进入比赛」出发 · 按左右方向键切换关卡",
+		{
+			"layout": "center",
+			"tag": "STAGE SELECT · 赛事选关",
+			"title": "鹭岛山海赛事",
+			"meta": ["厦门全岛 8 条实景赛道", "已通关 %d/%d 关" % [cleared, total], car_name],
+			"meta_highlight_idx": 2,
+			"milestones": ["01 结算归档", "02 赛事画廊", "03 关卡预览", "04 选关就绪"],
+			"milestone_thresholds": PackedFloat32Array([0.0, 0.32, 0.68, 0.90]),
+			"tip": "提示：按左右方向键切换关卡 · 点击「进入比赛」即刻出发",
+			"initial_progress": 0.04,
+			"status": "正在准备赛事画廊…",
+			"ready_status": "赛历就绪 · 请选择赛事关卡",
+			"intro_settle_sec": 0.24,
+		},
+		false,
 		false
 	)
 
 
-func go_race() -> void:
+func go_race(transition_host: Control = null) -> void:
 	var st := get_selected_race_stage()
 	var is_tt := is_stage_time_trial(st)
 	current_race_mode = RACE_MODE_TIME_TRIAL if is_tt else RACE_MODE_SPRINT
@@ -1892,54 +2045,305 @@ func go_race() -> void:
 	var tip := (
 		"提示：在倒计时结束前冲过终点 · 仅漂移可充氮气"
 		if is_tt
-		else "提示：仅漂移可充氮气 · 按 Shift 释放氮气 · 按 R 复位赛道"
+		else "提示：仅漂移可充氮气 · 按 Shift 释放氮气 · 按 C 切换视角"
 	)
-	_navigate_async(
+	if transition_host != null:
+		_navigate_async(
+			SCENE_RACE,
+			title,
+			tip,
+			true,
+			transition_host
+		)
+		return
+	var stage_bg: Texture2D = null
+	var bg_path := str(st.get("bg_texture", ""))
+	if not bg_path.is_empty() and ResourceLoader.exists(bg_path):
+		stage_bg = load(bg_path) as Texture2D
+	_navigate_cinema_scene(
 		SCENE_RACE,
-		title,
-		tip,
-		true
+		{
+			"layout": "center",
+			"tag": "RACE EVENT · 赛事加载",
+			"title": title,
+			"meta": [str(st.get("location", "厦门环岛赛道")), get_car_display_name()],
+			"meta_highlight_idx": 1,
+			"milestones": ["01 赛场场景", "02 赛道地标", "03 参赛车阵", "04 引擎发车"],
+			"milestone_thresholds": PackedFloat32Array([0.0, 0.42, 0.74, 0.88]),
+			"tip": tip,
+			"initial_progress": 0.04,
+			"status": "正在异步加载赛场场景…",
+			"ready_status": "赛场就绪 · 即将进入发车格",
+			"intro_settle_sec": 0.22,
+			"preset_backdrop": stage_bg,
+		},
+		true,
+		false
 	)
 
 
 func go_time_trial() -> void:
 	current_race_mode = RACE_MODE_TIME_TRIAL
-	var st := get_selected_race_stage()
-	var title := (
-		"%s · %s" % [str(st.get("index_str", "01")), str(st.get("hero_title", "厦门环岛计时赛"))]
-		if not st.is_empty()
-		else "厦门环岛计时赛"
-	)
-	_navigate_async(
-		SCENE_RACE,
-		title,
-		"提示：在倒计时结束前冲过终点 · 仅漂移可充氮气",
-		true
-	)
+	go_race(null)
 
 
-func go_free_roam() -> void:
-	_navigate_async(
+func go_free_roam(showroom_stage: Node = null) -> void:
+	var tip := "提示：按 M 打开全岛地图并分段传送 · 按 N 切换时段 · 按 C 切换视角"
+	if showroom_stage != null and is_instance_valid(showroom_stage):
+		_navigate_free_roam_from_showroom(showroom_stage, tip)
+		return
+	_navigate_cinema_scene(
 		SCENE_FREE_ROAM,
-		"厦门岛自由模式",
-		"提示：按 M 打开全岛地图并分段传送 · 按 T 开关自动油门",
-		true
+		{
+			"layout": "center",
+			"tag": "FREE ROAM · 自由探索",
+			"title": "厦门岛自由模式",
+			"meta": ["演武大桥起点", get_car_display_name(), get_time_mode_label()],
+			"meta_highlight_idx": 1,
+			"milestones": ["01 场景准备", "02 环岛赛道", "03 厦门岛地标", "04 座驾音效"],
+			"milestone_thresholds": PackedFloat32Array([0.0, 0.42, 0.62, 0.85]),
+			"tip": tip,
+			"initial_progress": 0.04,
+			"status": "正在异步加载场景资源…",
+			"ready_status": "演武大桥就绪 · 即将自由出发",
+			"intro_settle_sec": 0.22,
+		},
+		true,
+		false
 	)
+
+
+func _capture_viewport_snapshot() -> Texture2D:
+	var captured_tex: Texture2D = null
+	set_fps_overlay_temporarily_hidden(true)
+	await get_tree().process_frame
+	# Race frame_post_draw against a short process_frame cap so occluded/backgrounded
+	# windows (macOS Metal / Web tab switch) can never deadlock scene navigation.
+	var drew := [false]
+	var on_draw := func() -> void: drew[0] = true
+	RenderingServer.frame_post_draw.connect(on_draw, CONNECT_ONE_SHOT)
+	for _i in range(4):
+		if drew[0]:
+			break
+		await get_tree().process_frame
+	if RenderingServer.frame_post_draw.is_connected(on_draw):
+		RenderingServer.frame_post_draw.disconnect(on_draw)
+	var root_vp := get_tree().root
+	if root_vp != null and root_vp.get_texture() != null:
+		var img := root_vp.get_texture().get_image()
+		if img != null and not img.is_empty():
+			captured_tex = ImageTexture.create_from_image(img)
+	set_fps_overlay_temporarily_hidden(false)
+	return captured_tex
+
+
+func _navigate_cinema_scene(
+	scene_path: String,
+	config: Dictionary,
+	keep_overlay_open: bool,
+	warmup_home_arrival: bool = false
+) -> void:
+	if _transition_in_progress:
+		return
+	_transition_in_progress = true
+
+	# Capture a crisp static snapshot of the outgoing scene BEFORE unpausing or starting loads.
+	var captured_tex: Texture2D = null
+	var instant_backdrop := true
+	var preset_bg: Variant = config.get("preset_backdrop", null)
+	if preset_bg is Texture2D:
+		captured_tex = preset_bg as Texture2D
+		instant_backdrop = false
+	else:
+		var cur_scene := get_tree().current_scene
+		if cur_scene != null and is_instance_valid(cur_scene) and cur_scene.has_method("get_transition_backdrop_texture"):
+			var scene_tex: Variant = cur_scene.call("get_transition_backdrop_texture")
+			if scene_tex is Texture2D:
+				captured_tex = scene_tex as Texture2D
+		if captured_tex == null:
+			captured_tex = await _capture_viewport_snapshot()
+
+	LoadingOverlay.begin_scene_transition(config)
+	LoadingOverlay.commit_scene_backdrop(captured_tex, instant_backdrop and captured_tex != null)
+
+	# Finish lightweight 2D header & 36-seg bar glide-in at full uncontested FPS before loading begins.
+	while not LoadingOverlay.is_scene_intro_settled():
+		await get_tree().process_frame
+
+	get_tree().paused = false
+
+	var load_end := 0.38 if keep_overlay_open else (0.62 if warmup_home_arrival else 0.86)
+	LoadingOverlay.set_progress(0.08, "正在异步加载场景资源…")
+	var packed := await _load_scene_threaded(scene_path, 0.08, load_end)
+	if packed == null:
+		push_error("GameState: failed to load scene %s" % scene_path)
+		_pending_home_entrance = false
+		LoadingOverlay.hide_immediately()
+		_transition_in_progress = false
+		return
+
+	if warmup_home_arrival:
+		var car_id := selected_car_id
+		var short_name := get_car_display_name()
+		LoadingOverlay.set_progress(0.66, "正在校验座驾资源 · %s…" % short_name)
+		await preload_car_async(
+			car_id,
+			func(p: float) -> void:
+				LoadingOverlay.set_progress(lerpf(0.66, 0.82, p), "正在校验座驾资源 · %s…" % short_name)
+		)
+		LoadingOverlay.set_progress(0.86, "正在装配 3D 展厅并预热画面…")
+		await get_tree().process_frame
+	elif keep_overlay_open:
+		LoadingOverlay.set_progress(0.40, "场景就绪，正在初始化赛道与资源…")
+		await get_tree().process_frame
+	else:
+		LoadingOverlay.set_progress(0.90, "正在装配界面并预热首帧…")
+		await get_tree().process_frame
+
+	var err := get_tree().change_scene_to_packed(packed)
+	if err != OK:
+		push_error("GameState: change_scene_to_packed failed (%d) for %s" % [err, scene_path])
+		_pending_home_entrance = false
+		LoadingOverlay.hide_immediately()
+		_transition_in_progress = false
+		return
+
+	await get_tree().process_frame
+	if warmup_home_arrival:
+		var home_scene := get_tree().current_scene
+		var wait_frames := 0
+		while (
+			home_scene != null
+			and is_instance_valid(home_scene)
+			and home_scene.has_method("is_hero_car_ready")
+			and not bool(home_scene.call("is_hero_car_ready"))
+			and wait_frames < 120
+		):
+			await get_tree().process_frame
+			wait_frames += 1
+
+		# Render 3 GPU warmup frames behind the opaque overlay so showroom reflections & paint compile cleanly
+		for f in range(3):
+			LoadingOverlay.set_progress(0.90 + float(f + 1) * 0.03, "正在预热 3D 光影与材质…")
+			await get_tree().process_frame
+
+		if home_scene != null and is_instance_valid(home_scene) and home_scene.has_method("play_return_entrance"):
+			LoadingOverlay.reveal_started.connect(
+				func() -> void:
+					if is_instance_valid(home_scene) and home_scene.has_method("play_return_entrance"):
+						home_scene.call("play_return_entrance"),
+				CONNECT_ONE_SHOT
+			)
+		_transition_in_progress = false
+		LoadingOverlay.finish_and_hide(0.06)
+		return
+
+	if not keep_overlay_open:
+		LoadingOverlay.set_progress(0.96, "正在进入画面…")
+		await get_tree().process_frame
+		await get_tree().process_frame
+		_transition_in_progress = false
+		LoadingOverlay.finish_and_hide(0.06)
+		return
+
+	_transition_in_progress = false
+
+
+func _navigate_free_roam_from_showroom(showroom_stage: Node, tip: String) -> void:
+	if _transition_in_progress:
+		return
+	_transition_in_progress = true
+	get_tree().paused = false
+
+	var car_name := get_car_display_name()
+	var time_text := "%s %s" % [
+		XiamenTimeOfDay.format_clock(get_active_time_hours()),
+		get_time_mode_label(),
+	]
+	LoadingOverlay.begin_free_roam_launch(
+		car_name, time_text, tip, 0.0, "准备出发…"
+	)
+
+	# Stage 1 (Zero background loading!): Dedicate 100% CPU/GPU to the smooth 3D camera sweep
+	# to Rear-3/4 Launch + HUD slide-out so the angle switch runs at full uncontested FPS.
+	var wait_elapsed := 0.0
+	var prev_us := Time.get_ticks_usec()
+	while wait_elapsed < 0.85:
+		if (
+			not is_instance_valid(showroom_stage)
+			or not showroom_stage.has_method("is_free_roam_launch_settled")
+			or (wait_elapsed >= 0.24 and bool(showroom_stage.call("is_free_roam_launch_settled")))
+		):
+			break
+		await get_tree().process_frame
+		var now_us := Time.get_ticks_usec()
+		wait_elapsed += clampf(float(now_us - prev_us) / 1000000.0, 0.0, 0.05)
+		prev_us = now_us
+
+	# Stage 2: Lock the 3D showroom still at the Rear-3/4 pose, capture a clean 1-frame snapshot
+	# (FPS overlay hidden for 1 frame), and let the static backdrop + top header + shared 36-seg bar
+	# glide cleanly into place BEFORE any heavy scene or world loading starts.
+	if is_instance_valid(showroom_stage):
+		if showroom_stage.has_method("freeze_camera"):
+			showroom_stage.call("freeze_camera")
+		showroom_stage.set_process(false)
+
+	var captured_tex := await _capture_viewport_snapshot()
+	LoadingOverlay.commit_free_roam_backdrop(captured_tex)
+
+	# Finish the lightweight 2D header & 36-seg bar glide-in at full FPS before loading begins.
+	while not LoadingOverlay.is_free_roam_intro_settled():
+		await get_tree().process_frame
+
+	# Stage 3: Camera & backdrop are now 100% static — begin loading FreeRoam scene & Xiamen world.
+	LoadingOverlay.set_progress(0.04, "正在异步加载场景资源…")
+	var packed := await _load_scene_threaded(SCENE_FREE_ROAM, 0.06, 0.38)
+	if packed == null:
+		push_error("GameState: failed to load scene %s" % SCENE_FREE_ROAM)
+		LoadingOverlay.hide_immediately()
+		_transition_in_progress = false
+		return
+
+	LoadingOverlay.set_progress(0.40, "场景就绪，正在初始化赛道与资源…")
+	await get_tree().process_frame
+
+	var err := get_tree().change_scene_to_packed(packed)
+	if err != OK:
+		push_error("GameState: change_scene_to_packed failed (%d) for %s" % [err, SCENE_FREE_ROAM])
+		LoadingOverlay.hide_immediately()
+		_transition_in_progress = false
+		return
+
+	await get_tree().process_frame
+	_transition_in_progress = false
 
 
 func _navigate_async(
 	scene_path: String,
 	title: String,
 	tip: String,
-	keep_overlay_open: bool
+	keep_overlay_open: bool,
+	transition_host: Control = null
 ) -> void:
 	if _transition_in_progress:
 		return
 	_transition_in_progress = true
 	get_tree().paused = false
 
-	LoadingOverlay.show_loading(title, "正在异步加载场景资源…", 0.06, tip)
-	# Paint the loading UI first before starting scene loading work.
+	var host_was_current_scene := (
+		transition_host != null
+		and is_instance_valid(transition_host)
+		and get_tree().current_scene == transition_host
+	)
+	var use_adopted_host := (
+		transition_host != null
+		and LoadingOverlay.adopt_race_select(
+			transition_host, tip, 0.04, "正在异步加载场景资源…"
+		)
+	)
+	if not use_adopted_host:
+		LoadingOverlay.show_loading(title, "正在异步加载场景资源…", 0.06, tip)
+	# Paint the first frame of the transition/loading UI before starting scene loading work.
 	await get_tree().process_frame
 
 	var target_max := 0.38 if keep_overlay_open else 0.90
@@ -1950,18 +2354,41 @@ func _navigate_async(
 		_transition_in_progress = false
 		return
 
+	# Let the smooth 0.42s in-place centering & slide-out animation finish before
+	# triggering the synchronous scene swap so the glide never hitches on fast SSDs.
+	if use_adopted_host:
+		while (
+			is_instance_valid(transition_host)
+			and transition_host.has_method("is_loading_intro_settled")
+			and not bool(transition_host.call("is_loading_intro_settled"))
+		):
+			await get_tree().process_frame
+
 	if keep_overlay_open:
 		LoadingOverlay.set_progress(0.40, "场景就绪，正在初始化赛道与资源…")
 	else:
 		LoadingOverlay.set_progress(0.95, "正在进入画面…")
 	await get_tree().process_frame
 
-	var err := get_tree().change_scene_to_packed(packed)
-	if err != OK:
-		push_error("GameState: change_scene_to_packed failed (%d) for %s" % [err, scene_path])
-		LoadingOverlay.hide_immediately()
-		_transition_in_progress = false
-		return
+	var cur_scene := get_tree().current_scene
+	if use_adopted_host and (host_was_current_scene or cur_scene == null or cur_scene == transition_host):
+		# Standalone RaceSelect was reparented into LoadingOverlay; mount new scene directly
+		# without letting change_scene_to_packed() free our live transition host.
+		var new_scene := packed.instantiate()
+		if new_scene == null:
+			push_error("GameState: failed to instantiate scene %s" % scene_path)
+			LoadingOverlay.hide_immediately()
+			_transition_in_progress = false
+			return
+		get_tree().root.add_child(new_scene)
+		get_tree().current_scene = new_scene
+	else:
+		var err := get_tree().change_scene_to_packed(packed)
+		if err != OK:
+			push_error("GameState: change_scene_to_packed failed (%d) for %s" % [err, scene_path])
+			LoadingOverlay.hide_immediately()
+			_transition_in_progress = false
+			return
 
 	await get_tree().process_frame
 	_transition_in_progress = false

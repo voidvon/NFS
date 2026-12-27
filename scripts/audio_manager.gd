@@ -162,6 +162,10 @@ var _smooth_skid_lin: float = 0.0
 var _last_impact_ms: int = 0
 var _is_driving_scene: bool = false
 var _scratch_weights: PackedFloat32Array = PackedFloat32Array()
+var _music_lpf: AudioEffectLowPassFilter = null
+var _music_lpf_idx: int = -1
+var _countdown_ducking: bool = false
+var _smooth_duck_t: float = 0.0
 
 
 func _ready() -> void:
@@ -238,6 +242,20 @@ func _setup_buses() -> void:
 		lim.ceiling_db = -1.0
 		lim.threshold_db = -6.0
 		AudioServer.add_bus_effect(eng_idx, lim)
+	var music_idx := AudioServer.get_bus_index(BUS_MUSIC)
+	if music_idx >= 0:
+		if AudioServer.get_bus_effect_count(music_idx) == 0:
+			_music_lpf = AudioEffectLowPassFilter.new()
+			_music_lpf.cutoff_hz = 20500.0
+			_music_lpf.resonance = 0.5
+			AudioServer.add_bus_effect(music_idx, _music_lpf)
+			_music_lpf_idx = 0
+			AudioServer.set_bus_effect_enabled(music_idx, _music_lpf_idx, false)
+		else:
+			var existing := AudioServer.get_bus_effect(music_idx, 0)
+			if existing is AudioEffectLowPassFilter:
+				_music_lpf = existing as AudioEffectLowPassFilter
+				_music_lpf_idx = 0
 
 
 func _setup_players() -> void:
@@ -292,7 +310,7 @@ func _setup_players() -> void:
 		add_child(sp)
 		_sfx_pool.append(sp)
 
-	for _i in range(4):
+	for _i in range(8):
 		var up := AudioStreamPlayer.new()
 		up.bus = BUS_UI
 		add_child(up)
@@ -376,6 +394,12 @@ func preload_drive_audio_async(car_id: String, on_progress: Callable = Callable(
 		"sfx/nitro_loop.wav",
 		"sfx/nitro_on.wav",
 		"sfx/nitro_off.wav",
+		"sfx/cutscene_out.wav",
+		"ui/ui_btn_generic_01.wav",
+		"ui/ui_generic_continue.wav",
+		"ui/ui_event_select.wav",
+		"ui/ui_checkpoint.wav",
+		"ui/ui_event_award.wav",
 	]
 	var cfg: Dictionary = CAR_ENGINE_BANKS.get(car_id, CAR_ENGINE_BANKS["FERRARI_488_CHALLENGE_EVO"])
 	var eng_def: Dictionary = ENGINE_BANK_DEFS[str(cfg["bank"])]
@@ -478,6 +502,7 @@ func _mute_layer_entries(entries: Array[Dictionary]) -> void:
 func play_music_mode(mode: String) -> void:
 	if mode == "frontend":
 		_is_driving_scene = false
+		set_countdown_ducking(false)
 		detach_player_car()
 		if _ambience_player.playing:
 			_ambience_player.stop()
@@ -573,6 +598,7 @@ func attach_player_car(car: Node3D, car_id: String) -> void:
 
 
 func detach_player_car() -> void:
+	set_countdown_ducking(false)
 	if _car != null and is_instance_valid(_car):
 		if _car.has_signal("impact_occurred") and _car.is_connected("impact_occurred", _on_car_impact):
 			_car.disconnect("impact_occurred", _on_car_impact)
@@ -641,8 +667,23 @@ func _apply_bank(entries: Array[Dictionary], fev_p: float, master_gain: float, d
 
 func _process(delta: float) -> void:
 	var paused := get_tree().paused
-	var target_music_db := -9.0 if paused else (-3.0 if _is_driving_scene else 0.0)
-	_music_player.volume_db = lerpf(_music_player.volume_db, target_music_db, minf(delta * 8.0, 1.0))
+	var duck_target := 1.0 if (_countdown_ducking and _is_driving_scene and not paused) else 0.0
+	var duck_rate := 7.0 if duck_target > _smooth_duck_t else 11.0
+	_smooth_duck_t = lerpf(_smooth_duck_t, duck_target, 1.0 - exp(-duck_rate * delta))
+	if absf(_smooth_duck_t - duck_target) < 0.004:
+		_smooth_duck_t = duck_target
+	var music_idx := AudioServer.get_bus_index(BUS_MUSIC)
+	if music_idx >= 0 and _music_lpf != null and _music_lpf_idx >= 0:
+		var want_lpf := _smooth_duck_t > 0.008
+		if AudioServer.is_bus_effect_enabled(music_idx, _music_lpf_idx) != want_lpf:
+			AudioServer.set_bus_effect_enabled(music_idx, _music_lpf_idx, want_lpf)
+		if want_lpf:
+			# Exponential cutoff sweep matching NFS17 LowPassIntro (1250 Hz during grid countdown -> 20.5 kHz on GO!)
+			_music_lpf.cutoff_hz = exp(lerpf(log(20500.0), log(1250.0), _smooth_duck_t))
+
+	var base_music_db := -9.0 if paused else (-3.0 if _is_driving_scene else 0.0)
+	var target_music_db := base_music_db - 5.5 * _smooth_duck_t
+	_music_player.volume_db = lerpf(_music_player.volume_db, target_music_db, minf(delta * 10.0, 1.0))
 
 	if not _is_driving_scene or _car == null or not is_instance_valid(_car):
 		return
@@ -803,11 +844,38 @@ func play_boot_ready() -> void:
 	_play_ui("ui/ui_event_menu_in.wav", -2.0, 1.04)
 
 
-func play_countdown_tick(is_go: bool) -> void:
-	if is_go:
-		_play_ui("ui/ui_event_positive.wav", -1.5, 1.18)
+## Enables/disables NFS17-style pre-start music ducking & low-pass intro filter.
+## Releasing on GO! swells the BGM cleanly back to full brightness and drive energy.
+func set_countdown_ducking(active: bool) -> void:
+	_countdown_ducking = active
+	if active:
+		var music_idx := AudioServer.get_bus_index(BUS_MUSIC)
+		if music_idx >= 0 and _music_lpf != null and _music_lpf_idx >= 0:
+			AudioServer.set_bus_effect_enabled(music_idx, _music_lpf_idx, true)
+
+
+## Layered NFS17 race start countdown cues:
+##   3 / 2 / 1: crisp motorsport digital light tone + escalating Fairhaven industrial lock pulse
+##   0 (GO!):   musical fifth-up green-light ping + checkpoint shimmer + award impact slam + cutscene_out sub-drop
+func play_countdown_step(step: int) -> void:
+	if step <= 0:
+		_play_ui("ui/ui_btn_generic_01.wav", -1.2, 1.498)
+		_play_ui("ui/ui_checkpoint.wav", -0.5, 1.04)
+		_play_ui("ui/ui_event_award.wav", -1.8, 1.06)
+		_play_sfx("sfx/cutscene_out.wav", -3.0, 1.00)
+	elif step == 1:
+		_play_ui("ui/ui_btn_generic_01.wav", -0.4, 1.00)
+		_play_ui("ui/ui_event_select.wav", -5.5, 1.02)
+	elif step == 2:
+		_play_ui("ui/ui_btn_generic_01.wav", -0.8, 1.00)
+		_play_ui("ui/ui_generic_continue.wav", -5.0, 1.00)
 	else:
-		_play_ui("ui/ui_popup.wav", -2.5, 0.92)
+		_play_ui("ui/ui_btn_generic_01.wav", -1.2, 1.00)
+		_play_ui("ui/ui_generic_continue.wav", -6.0, 0.96)
+
+
+func play_countdown_tick(is_go: bool) -> void:
+	play_countdown_step(0 if is_go else 2)
 
 
 func play_finish(won: bool) -> void:

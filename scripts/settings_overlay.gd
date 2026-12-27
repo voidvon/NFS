@@ -55,6 +55,11 @@ var _quality_sub_label: Label
 var _quality_badge_panel: PanelContainer
 var _quality_badge_label: Label
 
+var _fps_limit_card: Button
+var _fps_limit_sub_label: Label
+var _fps_limit_badge_panel: PanelContainer
+var _fps_limit_badge_label: Label
+
 var _tod_card: Button
 var _tod_badge_panel: PanelContainer
 var _tod_badge_label: Label
@@ -308,6 +313,17 @@ func refresh() -> void:
 	if _quality_sub_label != null:
 		_quality_sub_label.text = "GRAPHICS · %s" % GameState.get_graphics_quality_summary()
 
+	if _fps_limit_badge_label != null:
+		_fps_limit_badge_label.text = GameState.get_target_fps_label()
+		_apply_badge_style(
+			_fps_limit_badge_panel,
+			_fps_limit_badge_label,
+			true,
+			SlideMenuKit.get_target_fps_accent_color(GameState.target_fps)
+		)
+	if _fps_limit_sub_label != null:
+		_fps_limit_sub_label.text = "FRAME RATE · %s" % GameState.get_target_fps_summary()
+
 	_tod_badge_label.text = GameState.get_time_mode_label()
 	_apply_badge_style(_tod_badge_panel, _tod_badge_label, true, _get_tod_accent_color())
 
@@ -327,7 +343,17 @@ func _get_visible_slide_nodes() -> Array[Control]:
 	var nodes: Array[Control] = [_header_card, _mode_card]
 	if _sens_slot != null and _sens_slot.visible:
 		nodes.append(_sens_card)
-	nodes.append_array([_quality_card, _tod_card, _fps_card, _music_card, _audio_card, _return_card])
+	nodes.append_array(
+		[
+			_quality_card,
+			_fps_limit_card,
+			_tod_card,
+			_fps_card,
+			_music_card,
+			_audio_card,
+			_return_card,
+		]
+	)
 	return nodes
 
 
@@ -428,8 +454,8 @@ func _build_left_stack() -> void:
 	left_root.anchor_bottom = 1.0
 	left_root.offset_left = 71.0
 	left_root.offset_right = 71.0 + PANEL_WIDTH
-	left_root.offset_top = 36.0
-	left_root.offset_bottom = -36.0
+	left_root.offset_top = 24.0
+	left_root.offset_bottom = -24.0
 	left_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(left_root)
 
@@ -441,7 +467,7 @@ func _build_left_stack() -> void:
 	left_root.add_child(left_vbox)
 
 	# Header block inside plain slot so VBoxContainer never resets position.x
-	var header_slot := _make_slot(96.0)
+	var header_slot := _make_slot(88.0)
 	left_vbox.add_child(header_slot)
 
 	_header_card = Control.new()
@@ -471,14 +497,14 @@ func _build_left_stack() -> void:
 	header_vb.add_child(sub)
 
 	var sp_head := Control.new()
-	sp_head.custom_minimum_size = Vector2(0.0, 14.0)
+	sp_head.custom_minimum_size = Vector2(0.0, 10.0)
 	sp_head.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	left_vbox.add_child(sp_head)
 
 	# Vertical list of setting buttons
 	var items_vbox := VBoxContainer.new()
 	items_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	items_vbox.add_theme_constant_override("separation", 8)
+	items_vbox.add_theme_constant_override("separation", 6)
 	left_vbox.add_child(items_vbox)
 
 	var mode_item := _add_toggle_row(
@@ -507,6 +533,19 @@ func _build_left_stack() -> void:
 	_quality_sub_label = quality_item["sub_label"] as Label
 	_quality_badge_panel = quality_item["badge_panel"] as PanelContainer
 	_quality_badge_label = quality_item["badge_label"] as Label
+
+	var fps_limit_item := _add_toggle_row(
+		items_vbox,
+		"帧率上限",
+		"FRAME RATE · 点击切换目标帧率",
+		func() -> void:
+			AudioManager.play_ui_click()
+			GameState.cycle_target_fps()
+	)
+	_fps_limit_card = fps_limit_item["button"] as Button
+	_fps_limit_sub_label = fps_limit_item["sub_label"] as Label
+	_fps_limit_badge_panel = fps_limit_item["badge_panel"] as PanelContainer
+	_fps_limit_badge_label = fps_limit_item["badge_label"] as Label
 
 	var tod_item := _add_toggle_row(
 		items_vbox,
@@ -558,7 +597,7 @@ func _build_left_stack() -> void:
 	_audio_badge_label = audio_item["badge_label"] as Label
 
 	var sp_foot := Control.new()
-	sp_foot.custom_minimum_size = Vector2(0.0, 12.0)
+	sp_foot.custom_minimum_size = Vector2(0.0, 10.0)
 	sp_foot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	left_vbox.add_child(sp_foot)
 
@@ -576,7 +615,7 @@ func _make_slot(height: float) -> Control:
 func _add_toggle_row(
 	parent: VBoxContainer, title_text: String, sub_text: String, on_press: Callable
 ) -> Dictionary:
-	var slot := _make_slot(56.0)
+	var slot := _make_slot(50.0)
 	parent.add_child(slot)
 
 	var btn := Button.new()
@@ -596,8 +635,8 @@ func _add_toggle_row(
 	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_theme_constant_override("margin_left", 20)
 	margin.add_theme_constant_override("margin_right", 18)
-	margin.add_theme_constant_override("margin_top", 7)
-	margin.add_theme_constant_override("margin_bottom", 7)
+	margin.add_theme_constant_override("margin_top", 5)
+	margin.add_theme_constant_override("margin_bottom", 5)
 	btn.add_child(margin)
 
 	var row := HBoxContainer.new()
@@ -636,7 +675,7 @@ func _add_toggle_row(
 
 
 func _build_sensitivity_row(parent: VBoxContainer) -> void:
-	_sens_slot = _make_slot(68.0)
+	_sens_slot = _make_slot(64.0)
 	parent.add_child(_sens_slot)
 
 	_sens_card = PanelContainer.new()
@@ -769,7 +808,7 @@ func _update_sens_from_x(local_x: float) -> void:
 
 
 func _build_return_row(parent: VBoxContainer) -> void:
-	var slot := _make_slot(48.0)
+	var slot := _make_slot(44.0)
 	parent.add_child(slot)
 
 	_return_card = Button.new()

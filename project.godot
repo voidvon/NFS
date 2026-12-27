@@ -13,6 +13,7 @@ config_version=5
 config/name="鹭岛飞车 · 3D 街道竞速"
 run/main_scene="res://scenes/boot_loading.tscn"
 config/features=PackedStringArray("4.8", "Mobile")
+config/icon="res://assets/ui/app_icon.png"
 
 [autoload]
 

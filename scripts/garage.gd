@@ -32,6 +32,8 @@ var _stage: ShowroomStage
 var _shared_stage: ShowroomStage = null
 var _is_open: bool = false
 var _sub_overlay_active: bool = false
+var _is_launching_free_roam: bool = false
+var _is_exiting_to_home: bool = false
 var _styles: Dictionary = {}
 var _cards: Array[Dictionary] = []
 var _cars: Array[Dictionary] = []
@@ -128,6 +130,10 @@ func is_open() -> bool:
 	return _is_open
 
 
+func is_launching_free_roam() -> bool:
+	return _is_launching_free_roam
+
+
 func _ready() -> void:
 	if overlay_mode:
 		name = "GarageOverlay"
@@ -147,7 +153,11 @@ func _ready() -> void:
 		_stage.auto_rotate = false
 		_stage.subtle_camera_drift = true
 		add_child(_stage)
-		_bg_container.gui_input.connect(_stage.handle_input)
+		_bg_container.gui_input.connect(
+			func(ev: InputEvent) -> void:
+				if not _is_launching_free_roam:
+					_stage.handle_input(ev)
+		)
 
 	_init_styles()
 	_setup_back_button()
@@ -164,7 +174,7 @@ func _ready() -> void:
 			if overlay_mode:
 				close()
 			else:
-				GameState.go_home()
+				_exit_standalone_to_home()
 	)
 	_race_btn.pressed.connect(
 		func() -> void:
@@ -178,10 +188,10 @@ func _ready() -> void:
 	)
 	_roam_btn.pressed.connect(
 		func() -> void:
-			if _is_blocked_by_sub_overlay():
+			if _is_blocked_by_sub_overlay() or _is_launching_free_roam:
 				return
 			AudioManager.play_ui_click()
-			GameState.go_free_roam()
+			_launch_free_roam()
 	)
 
 	_build_car_loading_indicator()
@@ -230,11 +240,56 @@ func _process(delta: float) -> void:
 
 
 func _is_blocked_by_sub_overlay() -> bool:
+	if _is_launching_free_roam or _is_exiting_to_home:
+		return true
 	if _sub_overlay_active:
 		return true
 	if _race_select_overlay != null and _race_select_overlay.is_open():
 		return true
 	return false
+
+
+func _exit_standalone_to_home() -> void:
+	if _is_exiting_to_home or _is_launching_free_roam:
+		return
+	_is_exiting_to_home = true
+	_car_load_token += 1
+	if _car_loading_card != null:
+		_car_loading_card.visible = false
+	_back_btn.disabled = true
+	_race_btn.disabled = true
+	_roam_btn.disabled = true
+	for entry in _cards:
+		var b := entry["btn"] as Button
+		if b != null:
+			b.disabled = true
+	_animate_garage_hud(false, false)
+	await get_tree().create_timer(0.22, true).timeout
+	if is_inside_tree():
+		GameState.go_home()
+
+
+func _launch_free_roam() -> void:
+	if _is_launching_free_roam or _is_blocked_by_sub_overlay():
+		return
+	_is_launching_free_roam = true
+	_car_load_token += 1
+	if _car_loading_card != null:
+		_car_loading_card.visible = false
+
+	_back_btn.disabled = true
+	_race_btn.disabled = true
+	_roam_btn.disabled = true
+	for entry in _cards:
+		var b := entry["btn"] as Button
+		if b != null:
+			b.disabled = true
+
+	_animate_garage_hud(false, false)
+	if _stage != null:
+		_set_stage_active(true)
+		_stage.transition_to_free_roam_launch(0.56)
+	GameState.go_free_roam(_stage)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -248,7 +303,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if overlay_mode:
 			close()
 		else:
-			GameState.go_home()
+			_exit_standalone_to_home()
 	elif event.is_action_pressed("drive_reset"):
 		if _stage != null:
 			_stage.reset_view()
@@ -269,10 +324,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			if overlay_mode:
 				close()
 			else:
-				GameState.go_home()
+				_exit_standalone_to_home()
 
 
 func open(immediate_camera: bool = false) -> void:
+	if _is_launching_free_roam:
+		return
 	if _is_open and overlay_mode:
 		return
 	var starting_fresh := not visible
@@ -306,7 +363,7 @@ func open(immediate_camera: bool = false) -> void:
 
 
 func close() -> void:
-	if not _is_open:
+	if not _is_open or _is_launching_free_roam:
 		return
 	_is_open = false
 	_sub_overlay_active = false

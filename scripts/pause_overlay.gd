@@ -37,6 +37,7 @@ var _settings_header: Control
 var _mode_card: Button
 var _mode_sub_label: Label
 var _quality_sub_label: Label
+var _fps_limit_sub_label: Label
 var _sens_slot: Control
 var _sens_card: PanelContainer
 var _sens_val_label: Label
@@ -47,6 +48,7 @@ var _badges: Dictionary = {}
 
 var _is_open: bool = false
 var _is_animating: bool = false
+var _exiting_scene: bool = false
 var _current_page: Page = Page.MAIN
 var _anim_tween: Tween = null
 var _hud_tween: Tween = null
@@ -96,6 +98,8 @@ func _exit_tree() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _exiting_scene or LoadingOverlay.is_showing():
+		return
 	var map_key: bool = event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_M
 	if _map_active:
 		if map_key or event.is_action_pressed("game_pause"):
@@ -180,7 +184,7 @@ func toggle() -> void:
 
 
 func open() -> void:
-	if is_open():
+	if is_open() or _exiting_scene or LoadingOverlay.is_showing():
 		return
 	var fresh := not _root.visible
 	_is_open = true
@@ -220,7 +224,7 @@ func open() -> void:
 
 
 func close() -> void:
-	if not _is_open:
+	if not _is_open or _exiting_scene:
 		return
 	_is_open = false
 	_is_animating = true
@@ -290,15 +294,52 @@ func _enter_page(target: Page) -> void:
 	_anim_tween.chain().tween_callback(func() -> void: _is_animating = false)
 
 
+func close_instant_for_restart() -> void:
+	_close_instant()
+	for n in _bound_hud_nodes:
+		if is_instance_valid(n):
+			n.modulate.a = 1.0
+	resumed.emit()
+
+
 func _close_instant() -> void:
 	_kill_anim_tweens()
 	if _hud_tween != null and _hud_tween.is_valid():
 		_hud_tween.kill()
 	_is_open = false
 	_is_animating = false
+	_exiting_scene = false
 	_sens_dragging = false
 	_root.visible = false
 	get_tree().paused = false
+
+
+func _exit_to_scene(action: Callable) -> void:
+	if _exiting_scene or LoadingOverlay.is_showing() or GameState.is_transition_in_progress():
+		return
+	_exiting_scene = true
+	_is_open = false
+	_is_animating = true
+	_sens_dragging = false
+	_kill_anim_tweens()
+
+	# Slide out Pause cards & gradient while keeping 3D track paused & HUD hidden so the
+	# transition captures a crisp HUD-free frozen 3D frame with zero abrupt snap.
+	var nodes := _get_page_slide_nodes(_current_page)
+	_anim_tween = _new_tween().set_parallel(true)
+	_slide_out(_anim_tween, nodes, 0.16, 0.12, 0.008)
+	_t(_anim_tween, _close_anchor, "position:x", 24.0, 0.14, 0.0, Tween.EASE_IN)
+	_t(_anim_tween, _close_anchor, "modulate:a", 0.0, 0.12, 0.0, Tween.EASE_IN)
+	_t(_anim_tween, _shortcuts_anchor, "position:y", 18.0, 0.14, 0.0, Tween.EASE_IN)
+	_t(_anim_tween, _shortcuts_anchor, "modulate:a", 0.0, 0.12, 0.0, Tween.EASE_IN)
+	_t(_anim_tween, _backdrop, "modulate:a", 0.0, 0.16, 0.0, Tween.EASE_IN_OUT)
+	_anim_tween.chain().tween_callback(
+		func() -> void:
+			_root.visible = false
+			_is_animating = false
+			if action.is_valid():
+				action.call()
+	)
 
 
 func _new_tween() -> Tween:
@@ -377,14 +418,19 @@ func _refresh_ui() -> void:
 	var is_tilt := GameState.mobile_control_mode == GameState.CONTROL_MODE_TILT
 	var mode_text := "重力感应" if is_tilt else "屏幕按键"
 	var quality_text := GameState.get_graphics_quality_label()
+	var fps_limit_text := GameState.get_target_fps_label()
 	var tod_text := GameState.get_time_mode_label()
 
 	if _settings_entry_sub != null:
-		_settings_entry_sub.text = "SETTINGS · %s画质 · %s · %s" % [quality_text, mode_text, tod_text]
+		_settings_entry_sub.text = (
+			"SETTINGS · %s画质 · %s · %s" % [quality_text, fps_limit_text, mode_text]
+		)
 	if _mode_sub_label != null:
 		_mode_sub_label.text = ("自动油门 · 倾斜转向 · 左刹右漂 · 上滑氮气" if is_tilt else "自动油门 · 左下转向 · 右下刹漂氮 · 上滑氮气")
 	if _quality_sub_label != null:
 		_quality_sub_label.text = "GRAPHICS · %s" % GameState.get_graphics_quality_summary()
+	if _fps_limit_sub_label != null:
+		_fps_limit_sub_label.text = "FRAME RATE · %s" % GameState.get_target_fps_summary()
 
 	SlideMenuKit.apply_badge(_badges["mode"], mode_text, true, SlideMenuKit.COLOR_CYAN)
 	var tilt_changed := is_tilt != _last_tilt_visible
@@ -408,6 +454,12 @@ func _refresh_ui() -> void:
 		quality_text,
 		true,
 		SlideMenuKit.get_graphics_quality_accent_color(GameState.graphics_quality)
+	)
+	SlideMenuKit.apply_badge(
+		_badges["fps_limit"],
+		fps_limit_text,
+		true,
+		SlideMenuKit.get_target_fps_accent_color(GameState.target_fps)
 	)
 	SlideMenuKit.apply_badge(
 		_badges["tod"], tod_text, true, SlideMenuKit.get_tod_accent_color(GameState.time_of_day)
@@ -453,6 +505,8 @@ func _animate_sens_reveal() -> void:
 
 
 func _on_backdrop_clicked() -> void:
+	if _exiting_scene or LoadingOverlay.is_showing():
+		return
 	if _current_page == Page.SETTINGS:
 		show_main_page()
 	else:
@@ -460,8 +514,13 @@ func _on_backdrop_clicked() -> void:
 
 
 func _on_restart_pressed() -> void:
+	if not _is_open or _exiting_scene or LoadingOverlay.is_showing():
+		return
 	AudioManager.play_ui_click()
 	restart_requested.emit()
+	if LoadingOverlay.is_quick_wiping():
+		# Listener will call close_instant_for_restart() cleanly at the opaque wipe midpoint.
+		return
 	if LoadingOverlay.is_showing():
 		_close_instant()
 	else:
@@ -469,15 +528,17 @@ func _on_restart_pressed() -> void:
 
 
 func _on_garage_pressed() -> void:
+	if not _is_open or _exiting_scene or LoadingOverlay.is_showing():
+		return
 	AudioManager.play_ui_click()
-	_close_instant()
-	GameState.go_garage()
+	_exit_to_scene(Callable(GameState, "go_garage"))
 
 
 func _on_home_pressed() -> void:
+	if not _is_open or _exiting_scene or LoadingOverlay.is_showing():
+		return
 	AudioManager.play_ui_back()
-	_close_instant()
-	GameState.go_home()
+	_exit_to_scene(Callable(GameState, "go_home"))
 
 
 func _on_calibrate_pressed() -> void:
@@ -521,8 +582,8 @@ func _build_left_column() -> void:
 	left_root.anchor_bottom = 1.0
 	left_root.offset_left = 71.0
 	left_root.offset_right = 71.0 + SlideMenuKit.PANEL_WIDTH
-	left_root.offset_top = 36.0
-	left_root.offset_bottom = -36.0
+	left_root.offset_top = 24.0
+	left_root.offset_bottom = -24.0
 	left_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(left_root)
 
@@ -598,13 +659,13 @@ func _build_settings_page(parent: Control) -> void:
 	parent.add_child(_settings_page)
 
 	_settings_header = SlideMenuKit.build_header(
-		_settings_page, "游戏设置", "IN-GAME SETTINGS · 操控与音画配置", 96.0
+		_settings_page, "游戏设置", "IN-GAME SETTINGS · 操控与音画配置", 88.0
 	)
-	_settings_page.add_child(SlideMenuKit.make_spacer(12.0))
+	_settings_page.add_child(SlideMenuKit.make_spacer(10.0))
 
 	var items := VBoxContainer.new()
 	items.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	items.add_theme_constant_override("separation", 8)
+	items.add_theme_constant_override("separation", 6)
 	_settings_page.add_child(items)
 
 	var mode_res := _add_toggle_row(
@@ -631,6 +692,17 @@ func _build_settings_page(parent: Control) -> void:
 			GameState.cycle_graphics_quality()
 	)
 	_quality_sub_label = quality_res["sub"] as Label
+
+	var fps_limit_res := _add_toggle_row(
+		items,
+		"fps_limit",
+		"帧率上限",
+		"FRAME RATE · 点击切换目标帧率",
+		func() -> void:
+			AudioManager.play_ui_click()
+			GameState.cycle_target_fps()
+	)
+	_fps_limit_sub_label = fps_limit_res["sub"] as Label
 
 	var tod_res := _add_toggle_row(
 		items,
@@ -670,12 +742,13 @@ func _build_settings_page(parent: Control) -> void:
 				AudioManager.play_ui_click()
 	)
 
-	_settings_page.add_child(SlideMenuKit.make_spacer(12.0))
+	_settings_page.add_child(SlideMenuKit.make_spacer(10.0))
 	var back_btn := SlideMenuKit.build_footer_row(
-		_settings_page, "返回暂停菜单", "ESC", 46.0, _styles, show_main_page, _wire_row_hover
+		_settings_page, "返回暂停菜单", "ESC", 44.0, _styles, show_main_page, _wire_row_hover
 	)
 	_settings_tail_nodes = [
 		quality_res["btn"] as Control,
+		fps_limit_res["btn"] as Control,
 		tod_res["btn"] as Control,
 		fps_res["btn"] as Control,
 		music_res["btn"] as Control,
@@ -752,7 +825,7 @@ func _add_action_row(
 func _add_toggle_row(
 	parent: VBoxContainer, key: String, row_title: String, row_sub: String, on_press: Callable
 ) -> Dictionary:
-	var slot := SlideMenuKit.make_slot(54.0)
+	var slot := SlideMenuKit.make_slot(50.0)
 	parent.add_child(slot)
 
 	var btn := Button.new()
@@ -767,7 +840,7 @@ func _add_toggle_row(
 	_wire_row_hover(btn)
 	slot.add_child(btn)
 
-	var m := SlideMenuKit.make_margin(20, 18, 6, 6)
+	var m := SlideMenuKit.make_margin(20, 18, 5, 5)
 	btn.add_child(m)
 	var row := HBoxContainer.new()
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -803,7 +876,7 @@ func _add_toggle_row(
 
 
 func _build_sensitivity_row(parent: VBoxContainer) -> void:
-	_sens_slot = SlideMenuKit.make_slot(70.0)
+	_sens_slot = SlideMenuKit.make_slot(66.0)
 	parent.add_child(_sens_slot)
 
 	_sens_card = PanelContainer.new()

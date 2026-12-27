@@ -67,12 +67,16 @@ FSB_EXTRACTIONS: List[Tuple[str, str, Set[str] | None, float, float, str, float 
         "impact_car_medium_1", "impact_car_medium_2",
         "impact_car_heavy_1", "scrape_1", "scrape_2", "bottom_out_1",
     }, -1.5, 2.0, "oneshot", None),
+    ("effects/hud.fsb", "sfx", {"cutscene_out"}, -1.5, 2.0, "oneshot", None),
     ("effects/environments.fsb", "ambience", {"ambience_chicago_1"}, -4.0, 80.0, "loop", None),
+    ("ui/ui.fsb", "ui", {
+        "ui_btn_generic_01",
+    }, 0.0, 1.0, "oneshot", -11.0),
     ("ui/ui.fsb", "ui", {
         "ui_generic_button", "ui_generic_press", "ui_generic_back",
         "ui_generic_cancel", "ui_generic_continue", "ui_btn_car",
         "ui_swipe_change", "ui_popup", "ui_checkpoint",
-        "ui_event_positive", "ui_event_failed", "ui_event_select",
+        "ui_event_positive", "ui_event_award", "ui_event_failed", "ui_event_select",
         "ui_event_menu_in", "ui_event_menu_out",
     }, -2.0, 1.0, "oneshot", None),
 ]
@@ -196,11 +200,18 @@ def process_pcm(
     mode: str,
     target_rms_db: float | None,
     level_slow: bool = False,
+    trim_lead: bool = False,
 ) -> bytes:
     arr = np.frombuffer(raw_pcm, dtype=np.int16).astype(np.float32) / 32768.0
     if ch > 1:
         usable = (len(arr) // ch) * ch
         arr = arr[:usable].reshape((-1, ch))
+    if trim_lead:
+        amp = np.max(np.abs(arr), axis=1) if arr.ndim == 2 else np.abs(arr)
+        pk = float(np.max(amp)) + 1e-8
+        nz = np.where(amp > pk * 0.015)[0]
+        if len(nz) > 0 and int(nz[0]) > 48:
+            arr = arr[max(0, int(nz[0]) - 24) :]
     if level_slow:
         arr = _level_slow_envelope(arr, freq)
     if target_rms_db is not None:
@@ -263,7 +274,11 @@ def main() -> int:
             if allowed is not None and nm not in allowed:
                 continue
             slow_lvl = nm in {"tw_onlow_3", "tw_onlow_4"}
-            proc = process_pcm(pcm, freq, ch, gain_db, fade_ms, mode, target_rms_db, level_slow=slow_lvl)
+            trim_lead = nm in {"ui_btn_generic_01", "ui_event_award", "cutscene_out"}
+            proc = process_pcm(
+                pcm, freq, ch, gain_db, fade_ms, mode, target_rms_db,
+                level_slow=slow_lvl, trim_lead=trim_lead
+            )
             dst = OUT_ROOT / out_sub / f"{nm}.wav"
             write_wav(dst, freq, ch, proc)
             copied_bytes += dst.stat().st_size

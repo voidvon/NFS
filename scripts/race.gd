@@ -3,6 +3,8 @@ extends Node3D
 const MIN_TOTAL_RACERS: int = 5
 const NUM_AI: int = 5
 const COUNTDOWN_SECONDS: float = 3.0
+const COUNTDOWN_PREROLL: float = 0.28
+const COUNTDOWN_GO_HOLD: float = 1.05
 const TIME_TRIAL_LIMIT_SECONDS: float = 180.0
 
 var _world: XiamenWorldManager = null
@@ -18,6 +20,7 @@ var _racers: Array[Dictionary] = []
 
 var _stage: Dictionary = {}
 var _stage_id: String = "stage_01"
+var _stage_banner: String = "01 · 鹭岛山海赛"
 var _stage_dynamic_time: bool = false
 var _user_overrode_time: bool = false
 var _is_time_trial: bool = false
@@ -62,10 +65,11 @@ func _ready() -> void:
 		or GameState.is_stage_time_trial(_stage)
 	)
 	_time_trial_remaining = GameState.get_stage_time_limit(_stage, TIME_TRIAL_LIMIT_SECONDS)
-	var stage_banner := "%s · %s" % [
+	_stage_banner = "%s · %s" % [
 		str(_stage.get("index_str", "01")),
 		str(_stage.get("hero_title", "鹭岛山海赛")),
 	]
+	var stage_banner := _stage_banner
 
 	if not LoadingOverlay.is_showing():
 		LoadingOverlay.show_loading(
@@ -115,11 +119,12 @@ func _ready() -> void:
 	)
 	if not is_inside_tree():
 		return
-	LoadingOverlay.set_progress(0.64, "正在构建厦门岛实景地图与首屏区块…")
-	await get_tree().process_frame
+	await _world.build_world_async(
+		func(p: float, msg: String) -> void:
+			LoadingOverlay.set_progress(lerpf(0.62, 0.74, p), msg)
+	)
 	if not is_inside_tree():
 		return
-	_world.build_world()
 
 	var player_id := GameState.selected_car_id
 	_stage_difficulty = clampi(int(_stage.get("difficulty", 3)), 1, 5)
@@ -131,7 +136,7 @@ func _ready() -> void:
 		all_ids.append(id)
 	all_ids.append(player_id)
 
-	LoadingOverlay.set_progress(0.66, "正在异步加载赛车模型…")
+	LoadingOverlay.set_progress(0.75, "正在异步加载赛车模型…")
 	await GameState.preload_cars_async(
 		all_ids,
 		func(p: float, idx: int, total: int, short_name: String) -> void:
@@ -140,7 +145,7 @@ func _ready() -> void:
 				if not short_name.is_empty()
 				else "赛车模型加载完成"
 			)
-			LoadingOverlay.set_progress(lerpf(0.66, 0.86, p), label)
+			LoadingOverlay.set_progress(lerpf(0.75, 0.88, p), label)
 	)
 	if not is_inside_tree():
 		return
@@ -239,8 +244,10 @@ func _ready() -> void:
 	AudioManager.play_music_mode("drive")
 	if _player_car != null:
 		AudioManager.attach_player_car(_player_car, GameState.selected_car_id)
+	AudioManager.set_countdown_ducking(true)
 	_update_hud(0.0)
-	_countdown_timer = COUNTDOWN_SECONDS
+	_countdown_timer = COUNTDOWN_SECONDS + COUNTDOWN_PREROLL
+	_last_countdown_digit = -1
 	_scene_ready = true
 
 	await get_tree().process_frame
@@ -249,10 +256,84 @@ func _ready() -> void:
 
 
 func _restart_current_mode() -> void:
+	if LoadingOverlay.is_showing() or GameState.is_transition_in_progress():
+		return
+	if _scene_ready and _huandao != null and not _racers.is_empty():
+		LoadingOverlay.play_quick_wipe(
+			"RESTART RACE · 重新发车",
+			_stage_banner,
+			"发车格重置 · 全员就位",
+			_perform_in_place_restart
+		)
+		return
 	if _is_time_trial:
 		GameState.go_time_trial()
 	else:
 		GameState.go_race()
+
+
+func _perform_in_place_restart() -> void:
+	if _pause_overlay != null:
+		_pause_overlay.close_instant_for_restart()
+	if _finish_overlay != null:
+		_finish_overlay.close_instant()
+	get_tree().paused = false
+
+	_race_started = false
+	_race_finished = false
+	_race_elapsed = 0.0
+	_finish_counter = 0
+	_time_trial_remaining = GameState.get_stage_time_limit(_stage, TIME_TRIAL_LIMIT_SECONDS)
+	_countdown_timer = COUNTDOWN_SECONDS + COUNTDOWN_PREROLL
+	_last_countdown_digit = -1
+	_hud_area_accum = 1.0
+	if _wrong_way_label != null:
+		_wrong_way_label.visible = false
+
+	if not _user_overrode_time:
+		_time_hours = float(_stage.get("time_hours", GameState.get_active_time_hours()))
+		_tod_update_accum = 0.0
+		_apply_time_hours(_time_hours)
+
+	for i in range(_racers.size()):
+		var r: Dictionary = _racers[i]
+		var car := r["car"] as ArcadeCar
+		var xf := r["spawn_xf"] as Transform3D
+		var is_p := bool(r["is_player"])
+		if car != null:
+			car.reset_to_transform(xf)
+			car.nitro_amount = 0.0
+			car.controls_locked = true
+			car.on_start_grid = is_p
+			car.set_ai_pace_scales(1.0, 1.0)
+			car.set_controls(0.0, 0.0, 0.0, false, false)
+		var wp := _huandao.get_closest_sample_index(xf.origin, _start_idx, 24)
+		var s_m := _huandao.get_sample_distance(wp)
+		r["wp"] = wp
+		r["s_m"] = s_m
+		r["score"] = s_m - float(i) * 0.01
+		r["finished"] = false
+		r["finish_order"] = 0
+		r["dyn_lane"] = float(r.get("lane", 0.0))
+		r["nitro_burst_t"] = 0.0
+		r["nitro_cd"] = 0.0
+		r["stuck_t"] = 0.0
+
+	if _player_car != null and _world != null:
+		_world.update_streaming(_player_car.global_position)
+	if _camera != null:
+		_camera.snap_immediately()
+	if _hud != null:
+		_hud.configure_mode(true, _is_time_trial, not _is_time_trial)
+		if _is_time_trial:
+			_hud.update_countdown(_time_trial_remaining)
+		else:
+			_hud.update_progress(0.0, false)
+		_hud.update_start_lights(_countdown_timer)
+	_sync_touch_controls()
+	AudioManager.play_music_mode("drive")
+	AudioManager.set_countdown_ducking(true)
+	_update_hud(1.0)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -302,23 +383,27 @@ func _process(delta: float) -> void:
 	if not _race_started:
 		if LoadingOverlay.is_showing():
 			return
-		_countdown_timer -= delta
+		var cd_dt := minf(delta, 0.05)
+		_countdown_timer -= cd_dt
 		_hud.update_start_lights(_countdown_timer)
-		if _countdown_timer > 0.0:
-			var digit := int(ceil(_countdown_timer))
+		if _countdown_timer > COUNTDOWN_SECONDS:
+			pass
+		elif _countdown_timer > 0.0:
+			var digit := clampi(int(ceil(_countdown_timer)), 1, 3)
 			if digit != _last_countdown_digit:
 				_last_countdown_digit = digit
-				AudioManager.play_countdown_tick(false)
+				AudioManager.play_countdown_step(digit)
 		else:
 			_race_started = true
-			AudioManager.play_countdown_tick(true)
+			AudioManager.set_countdown_ducking(false)
+			AudioManager.play_countdown_step(0)
 			for r in _racers:
 				var car := r["car"] as ArcadeCar
 				car.on_start_grid = false
 				car.controls_locked = false
 	elif not _race_finished:
-		if _countdown_timer > -0.8:
-			_countdown_timer -= delta
+		if _countdown_timer > -COUNTDOWN_GO_HOLD:
+			_countdown_timer -= minf(delta, 0.05)
 			_hud.update_start_lights(_countdown_timer)
 		_race_elapsed += delta
 		if _is_time_trial:
@@ -692,6 +777,7 @@ func _spawn_racers() -> void:
 				{
 					"car": car,
 					"is_player": is_p,
+					"spawn_xf": xf,
 					"wp": wp,
 					"s_m": s_m,
 					"score": s_m - float(i) * 0.01,
@@ -752,6 +838,8 @@ func _compute_player_rank() -> int:
 
 
 func _exit_tree() -> void:
+	if AudioManager != null:
+		AudioManager.set_countdown_ducking(false)
 	if get_tree() != null:
 		get_tree().physics_interpolation = false
 	if GameState.mobile_controls_changed.is_connected(_sync_touch_controls):

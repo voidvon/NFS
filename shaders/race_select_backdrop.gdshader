@@ -17,6 +17,9 @@ uniform float switch_dir = 1.0;
 uniform float switch_flash : hint_range(0.0, 1.0) = 0.0;
 uniform float time_sec = 0.0;
 uniform float stage_age = 0.0;
+uniform float loading_focus : hint_range(0.0, 1.0) = 0.0;
+uniform float loading_progress : hint_range(0.0, 1.0) = 0.0;
+uniform float freeze_handoff : hint_range(0.0, 1.0) = 0.0;
 
 float hash11(float p) {
 	p = fract(p * 0.1031);
@@ -35,7 +38,7 @@ vec2 cover_uv(vec2 uv, vec2 vp, vec2 tx, float zoom, vec2 pan) {
 		centered.x *= vp_aspect / tx_aspect;
 	}
 	centered = centered / max(zoom, 0.5) + vec2(0.5) + pan;
-	return clamp(centered, vec2(0.002), vec2(0.998));
+	return clamp(centered, vec2(0.001), vec2(0.999));
 }
 
 void fragment() {
@@ -48,13 +51,17 @@ void fragment() {
 		smoothstep(0.10, 0.90, uv.x) * (1.0 - uv.y * 0.4)
 	);
 
-	// Gentle continuous Ken Burns camera breathe (kept subtle so photo stays razor crisp)
+	// Gentle continuous Ken Burns camera breathe for Race Select.
+	// When freeze_handoff = 1.0 (Free Roam), keep the captured 3D showroom completely static
+	// (1.000x zoom, zero pan/wisps) so heavy world-build frames never show backdrop jitter.
 	float settle = 1.0 - exp(-stage_age * 3.4);
-	float kb_zoom = 1.028 + 0.016 * sin(time_sec * 0.24) + (1.0 - settle) * 0.032;
-	vec2 kb_pan = vec2(
-		0.010 * sin(time_sec * 0.17) + (1.0 - blend) * switch_dir * 0.024,
-		0.006 * cos(time_sec * 0.21)
+	float race_zoom = 1.028 + 0.016 * sin(time_sec * 0.24) + (1.0 - settle) * 0.032 + loading_focus * 0.054;
+	vec2 race_pan = vec2(
+		0.010 * sin(time_sec * 0.17) * (1.0 - loading_focus * 0.45) + (1.0 - blend) * switch_dir * 0.024,
+		0.006 * cos(time_sec * 0.21) * (1.0 - loading_focus * 0.45)
 	);
+	float kb_zoom = mix(race_zoom, 1.0, freeze_handoff);
+	vec2 kb_pan = mix(race_pan, vec2(0.0), freeze_handoff);
 
 	if (has_curr > 0.5) {
 		vec2 curr_uv = cover_uv(uv, viewport_size, curr_tex_size, kb_zoom, kb_pan);
@@ -72,25 +79,41 @@ void fragment() {
 		}
 	}
 
-	// 1. Subtle sweeping atmospheric sunbeam / studio glare drifting across the right horizon
-	float diag = (uv.x * 0.80 + uv.y * 0.52) - (0.78 + sin(time_sec * 0.34) * 0.24);
-	float beam = exp(-diag * diag * 26.0) * smoothstep(0.30, 0.78, uv.x) * (1.0 - smoothstep(0.68, 0.96, uv.y));
-	col += vec3(0.42, 0.88, 0.88) * beam * 0.055;
-
-	// 2. Ultra-delicate sparse high-speed light wisps drifting across the right side
-	float wisp_accum = 0.0;
-	for (int i = 0; i < 3; i++) {
-		float fi = float(i);
-		float y_lane = 0.16 + hash11(fi * 19.7 + 4.3) * 0.50;
-		float spd = 0.24 + hash11(fi * 11.3 + 7.1) * 0.30;
-		float phase = fract(1.0 - time_sec * spd + hash11(fi * 29.1));
-		float dx = uv.x - (phase * 1.45 - 0.18);
-		float tail = smoothstep(0.24, 0.0, dx) * smoothstep(-0.015, 0.005, dx);
-		float dy = abs(uv.y - y_lane) * viewport_size.y;
-		float line_h = exp(-dy * 1.15);
-		wisp_accum += tail * line_h * smoothstep(0.34, 0.72, uv.x);
+	// Cinematic contrast grading when focused on centered loading typography
+	// Keep hero car paint vivid during showroom freeze_handoff (top/bottom scrim handles UI contrast)
+	if (loading_focus > 0.001) {
+		float luma = dot(col, vec3(0.299, 0.587, 0.114));
+		vec3 focus_col = mix(vec3(luma), col, 0.90) * vec3(0.84, 0.87, 0.93);
+		float grade_amt = loading_focus * mix(0.92, 0.10, freeze_handoff);
+		col = mix(col, focus_col, grade_amt);
 	}
-	col += vec3(0.56, 0.94, 0.92) * wisp_accum * 0.24;
+
+	// 1. Subtle sweeping atmospheric sunbeam / studio glare (disabled during static freeze_handoff)
+	if (freeze_handoff < 0.5) {
+		float diag = (uv.x * 0.80 + uv.y * 0.52) - (0.78 + sin(time_sec * 0.34) * 0.24);
+		float beam = exp(-diag * diag * 26.0) * smoothstep(0.30, 0.78, uv.x) * (1.0 - smoothstep(0.68, 0.96, uv.y));
+		col += vec3(0.42, 0.88, 0.88) * beam * mix(0.055, 0.035, loading_focus);
+
+		// 2. Ultra-delicate sparse high-speed light wisps (accelerate gently with loading progress)
+		float wisp_accum = 0.0;
+		for (int i = 0; i < 3; i++) {
+			float fi = float(i);
+			float y_lane = 0.16 + hash11(fi * 19.7 + 4.3) * 0.50;
+			float spd = (0.24 + hash11(fi * 11.3 + 7.1) * 0.30) * (1.0 + loading_focus * (0.40 + loading_progress * 0.85));
+			float phase = fract(1.0 - time_sec * spd + hash11(fi * 29.1));
+			float dx = uv.x - (phase * 1.45 - 0.18);
+			float tail = smoothstep(0.24, 0.0, dx) * smoothstep(-0.015, 0.005, dx);
+			float dy = abs(uv.y - y_lane) * viewport_size.y;
+			float line_h = exp(-dy * 1.15);
+			float lane_mask = mix(
+				smoothstep(0.34, 0.72, uv.x),
+				smoothstep(0.06, 0.24, uv.x) * smoothstep(0.94, 0.76, uv.x),
+				loading_focus
+			);
+			wisp_accum += tail * line_h * lane_mask;
+		}
+		col += vec3(0.56, 0.94, 0.92) * wisp_accum * mix(0.24, 0.28, loading_focus);
+	}
 
 	// 3. Crisp directional cyan optical sweep when switching between stages
 	if (switch_flash > 0.002) {

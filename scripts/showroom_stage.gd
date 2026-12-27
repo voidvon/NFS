@@ -8,6 +8,14 @@ const INERTIA_DAMPING: float = 5.2
 const PODIUM_BASE_DISTANCE: float = 6.50
 const PODIUM_TARGET_CENTER: Vector3 = Vector3(0.0, 0.57, 0.0)
 
+# Rear-3/4 departure preset for Free Roam Match-Cut transition (matches ChaseCamera framing)
+const FREE_ROAM_LAUNCH_YAW_DEG: float = -28.0
+const FREE_ROAM_LAUNCH_PITCH_DEG: float = 10.2
+const FREE_ROAM_LAUNCH_DIST_SCALE: float = 0.88
+const FREE_ROAM_LAUNCH_SHIFT_RIGHT: float = 0.0
+const FREE_ROAM_LAUNCH_SHIFT_UP: float = -0.14
+const FREE_ROAM_LAUNCH_FOV_DEG: float = 36.0
+
 const GARAGE_GLB_PATH: String = "res://assets/models/env/a8_garage_2021.glb"
 const LM_MAIN_PATH: String = "res://assets/textures/env/a8_garage_2021_lm.png"
 const LM_DETAILS_PATH: String = "res://assets/textures/env/a8_garage_2021_details_lm.png"
@@ -49,6 +57,8 @@ var _goal_screen_shift_right: float = -0.88
 var _goal_screen_shift_up: float = 0.0
 var _transition_rate: float = 6.0
 var _has_transition: bool = false
+var _launch_cam_tween: Tween = null
+var _launch_cam_settled: bool = true
 var _drift_time: float = 0.0
 var _drift_blend: float = 1.0
 var _current_car_id: String = ""
@@ -304,6 +314,89 @@ func transition_to_preset(
 	else:
 		_transition_rate = rate
 		_has_transition = true
+
+
+func freeze_camera() -> void:
+	if _launch_cam_tween != null and _launch_cam_tween.is_valid():
+		_launch_cam_tween.kill()
+		_launch_cam_tween = null
+	_launch_cam_settled = true
+	_dragging = false
+	auto_rotate = false
+	subtle_camera_drift = false
+	_has_transition = false
+	_yaw_vel = 0.0
+	_pitch_vel = 0.0
+	_bake_drift_into_angles()
+	_apply_camera_transform()
+
+
+func is_free_roam_launch_settled() -> bool:
+	return _launch_cam_settled
+
+
+func transition_to_free_roam_launch(duration: float = 0.48) -> void:
+	if _launch_cam_tween != null and _launch_cam_tween.is_valid():
+		_launch_cam_tween.kill()
+	_dragging = false
+	auto_rotate = false
+	subtle_camera_drift = false
+	_has_transition = false
+	_yaw_vel = 0.0
+	_pitch_vel = 0.0
+	_bake_drift_into_angles()
+	_launch_cam_settled = false
+
+	var start_yaw := _yaw_deg
+	var delta_yaw := wrapf(FREE_ROAM_LAUNCH_YAW_DEG - start_yaw, -180.0, 180.0)
+	var start_pitch := _pitch_deg
+	var start_dist := _distance
+	var goal_dist := clampf(_base_distance * FREE_ROAM_LAUNCH_DIST_SCALE, _min_distance, _max_distance)
+	var start_shift_r := _screen_shift_right
+	var start_shift_u := _screen_shift_up
+	var start_fov := _fov_deg
+
+	default_yaw_deg = FREE_ROAM_LAUNCH_YAW_DEG
+	default_pitch_deg = FREE_ROAM_LAUNCH_PITCH_DEG
+	default_distance_scale = FREE_ROAM_LAUNCH_DIST_SCALE
+	default_distance = goal_dist
+	screen_shift_right = FREE_ROAM_LAUNCH_SHIFT_RIGHT
+	screen_shift_up = FREE_ROAM_LAUNCH_SHIFT_UP
+	default_fov = FREE_ROAM_LAUNCH_FOV_DEG
+
+	var dur := maxf(duration, 0.05)
+	_launch_cam_tween = create_tween()
+	_launch_cam_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	(
+		_launch_cam_tween
+		. tween_method(
+			func(t: float) -> void:
+				_yaw_deg = start_yaw + delta_yaw * t
+				_pitch_deg = lerpf(start_pitch, FREE_ROAM_LAUNCH_PITCH_DEG, t)
+				_distance = lerpf(start_dist, goal_dist, t)
+				_screen_shift_right = lerpf(start_shift_r, FREE_ROAM_LAUNCH_SHIFT_RIGHT, t)
+				_screen_shift_up = lerpf(start_shift_u, FREE_ROAM_LAUNCH_SHIFT_UP, t)
+				_fov_deg = lerpf(start_fov, FREE_ROAM_LAUNCH_FOV_DEG, t)
+				_apply_camera_transform(),
+			0.0,
+			1.0,
+			dur
+		)
+		. set_trans(Tween.TRANS_CUBIC)
+		. set_ease(Tween.EASE_OUT)
+	)
+	_launch_cam_tween.tween_callback(
+		func() -> void:
+			_yaw_deg = FREE_ROAM_LAUNCH_YAW_DEG
+			_pitch_deg = FREE_ROAM_LAUNCH_PITCH_DEG
+			_distance = goal_dist
+			_screen_shift_right = FREE_ROAM_LAUNCH_SHIFT_RIGHT
+			_screen_shift_up = FREE_ROAM_LAUNCH_SHIFT_UP
+			_fov_deg = FREE_ROAM_LAUNCH_FOV_DEG
+			_apply_camera_transform()
+			_launch_cam_settled = true
+			_launch_cam_tween = null
+	)
 
 
 func reset_view() -> void:

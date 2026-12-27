@@ -184,8 +184,43 @@ func show_result(info: Dictionary) -> void:
 	_anim_tween.chain().tween_callback(func() -> void: _is_animating = false)
 
 
+func close_instant() -> void:
+	if _anim_tween != null and _anim_tween.is_valid():
+		_anim_tween.kill()
+	if _hud_tween != null and _hud_tween.is_valid():
+		_hud_tween.kill()
+	_is_open = false
+	_is_animating = false
+	_root.visible = false
+	for n in _bound_hud_nodes:
+		if is_instance_valid(n):
+			n.modulate.a = 1.0
+
+
+func _exit_to_scene(on_ready: Callable) -> void:
+	if _anim_tween != null and _anim_tween.is_valid():
+		_anim_tween.kill()
+	_is_animating = true
+	_anim_tween = _new_tween().set_parallel(true)
+	var count := _slide_nodes.size()
+	for i in range(count):
+		var d := float(count - 1 - i) * 0.010
+		_t(_anim_tween, _slide_nodes[i], "position:x", SlideMenuKit.SLIDE_OFF_X, 0.16, d, Tween.EASE_IN, Tween.TRANS_QUAD)
+		_t(_anim_tween, _slide_nodes[i], "modulate:a", 0.0, 0.12, d, Tween.EASE_IN, Tween.TRANS_QUAD)
+	_t(_anim_tween, _shortcuts_anchor, "position:y", 18.0, 0.14, 0.0, Tween.EASE_IN)
+	_t(_anim_tween, _shortcuts_anchor, "modulate:a", 0.0, 0.12, 0.0, Tween.EASE_IN)
+	_t(_anim_tween, _backdrop, "modulate:a", 0.0, 0.16, 0.0, Tween.EASE_IN_OUT)
+	_anim_tween.chain().tween_callback(
+		func() -> void:
+			_root.visible = false
+			_is_animating = false
+			if on_ready.is_valid():
+				on_ready.call()
+	)
+
+
 func _on_retry() -> void:
-	if not _is_open:
+	if not _is_open or LoadingOverlay.is_showing() or GameState.is_transition_in_progress():
 		return
 	_is_open = false
 	AudioManager.play_ui_click()
@@ -193,19 +228,19 @@ func _on_retry() -> void:
 
 
 func _on_stages() -> void:
-	if not _is_open:
+	if not _is_open or LoadingOverlay.is_showing() or GameState.is_transition_in_progress():
 		return
 	_is_open = false
 	AudioManager.play_ui_click()
-	stages_requested.emit()
+	_exit_to_scene(func() -> void: stages_requested.emit())
 
 
 func _on_home() -> void:
-	if not _is_open:
+	if not _is_open or LoadingOverlay.is_showing() or GameState.is_transition_in_progress():
 		return
 	_is_open = false
 	AudioManager.play_ui_back()
-	home_requested.emit()
+	_exit_to_scene(func() -> void: home_requested.emit())
 
 
 func _new_tween() -> Tween:

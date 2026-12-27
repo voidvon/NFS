@@ -49,7 +49,7 @@ func _ready() -> void:
 		return
 	_huandao.build_track()
 
-	LoadingOverlay.set_progress(0.64, "正在加载厦门岛地形、地标与首屏区块…")
+	LoadingOverlay.set_progress(0.54, "正在异步加载植被、山石与滨海道具…")
 	await get_tree().process_frame
 	if not is_inside_tree():
 		return
@@ -58,40 +58,44 @@ func _ready() -> void:
 	_world.excluded_way_ids = _huandao.excluded_way_ids
 	_world.set_track_builder(_huandao)
 	add_child(_world)
-	LoadingOverlay.set_progress(0.56, "正在异步加载植被、山石与滨海道具…")
 	await _world.preload_scatter_assets_async(
 		func(p: float) -> void:
-			LoadingOverlay.set_progress(lerpf(0.56, 0.65, p), "正在异步加载植被、山石与滨海道具…")
+			LoadingOverlay.set_progress(lerpf(0.54, 0.62, p), "正在异步加载植被、山石与滨海道具…")
 	)
 	if not is_inside_tree():
 		return
-	LoadingOverlay.set_progress(0.67, "正在加载厦门岛地形、地标与首屏区块…")
-	await get_tree().process_frame
+
+	await _world.build_world_async(
+		func(p: float, msg: String) -> void:
+			LoadingOverlay.set_progress(lerpf(0.62, 0.84, p), msg)
+	)
 	if not is_inside_tree():
 		return
-	_world.build_world()
 
 	var car_id := GameState.selected_car_id
 	var meta := GameState.get_car_by_id(car_id)
 	var short_name := str(meta.get("short_name", car_id))
-	LoadingOverlay.set_progress(0.76, "正在异步加载车模 · %s…" % short_name)
+	LoadingOverlay.set_progress(0.85, "正在校验座驾资源 · %s…" % short_name)
 	await GameState.preload_car_async(
 		car_id,
 		func(p: float) -> void:
-			LoadingOverlay.set_progress(lerpf(0.76, 0.87, p), "正在异步加载车模 · %s…" % short_name)
+			LoadingOverlay.set_progress(lerpf(0.85, 0.89, p), "正在校验座驾资源 · %s…" % short_name)
 	)
 	if not is_inside_tree():
 		return
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
 
-	LoadingOverlay.set_progress(0.88, "正在准备引擎音效与环境声…")
+	LoadingOverlay.set_progress(0.90, "正在准备引擎音效与环境声…")
 	await AudioManager.preload_drive_audio_async(
 		car_id,
-		func(p: float) -> void: LoadingOverlay.set_progress(lerpf(0.88, 0.95, p), "正在准备引擎音效与环境声…")
+		func(p: float) -> void: LoadingOverlay.set_progress(lerpf(0.90, 0.96, p), "正在准备引擎音效与环境声…")
 	)
 	if not is_inside_tree():
 		return
 
-	LoadingOverlay.set_progress(0.96, "正在生成车辆与小地图…")
+	LoadingOverlay.set_progress(0.97, "正在生成车辆与小地图…")
 	await get_tree().process_frame
 	if not is_inside_tree():
 		return
@@ -149,7 +153,7 @@ func _ready() -> void:
 			]
 		)
 	)
-	_pause_overlay.restart_requested.connect(_teleport_home)
+	_pause_overlay.restart_requested.connect(_teleport_home_from_pause)
 	_pause_overlay.opened.connect(_sync_touch_controls)
 	_pause_overlay.resumed.connect(_sync_touch_controls)
 	add_child(_pause_overlay)
@@ -299,6 +303,23 @@ func _process(delta: float) -> void:
 		if _player_car.global_position.y < -14.0:
 			_teleport_home()
 	_update_hud(delta)
+
+
+func _teleport_home_from_pause() -> void:
+	if LoadingOverlay.is_showing() or GameState.is_transition_in_progress():
+		return
+	LoadingOverlay.play_quick_wipe(
+		"TELEPORT START · 传送回起点",
+		"演武大桥起点",
+		"双子塔下演武大桥 · 车辆归位",
+		func() -> void:
+			if _pause_overlay != null:
+				_pause_overlay.close_instant_for_restart()
+			_teleport_home(),
+		0.14,
+		0.06,
+		0.24
+	)
 
 
 func _teleport_home() -> void:
