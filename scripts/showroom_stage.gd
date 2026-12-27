@@ -237,6 +237,7 @@ func show_car(car_id: String, accent: Color) -> void:
 
 	var visual := GameState.instantiate_car_visual(car_id)
 	CarPaintEnhancer.set_studio_mode(visual, true)
+	CarLightController.setup_showroom_lights(visual, car_id)
 	# Put hero car on both Layer 1 (casts shadow on podium) & Layer 2 (receives crisp studio lighting)
 	_set_layers_recursive(visual, LAYER_GARAGE | LAYER_CAR_STUDIO)
 	_car_mount.add_child(visual)

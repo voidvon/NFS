@@ -412,6 +412,8 @@ func preload_drive_audio_async(car_id: String, on_progress: Callable = Callable(
 		"ui/ui_event_select.wav",
 		"ui/ui_checkpoint.wav",
 		"ui/ui_event_award.wav",
+		"ui/ui_event_failed.wav",
+		"ui/ui_event_menu_in.wav",
 	]
 	var cfg: Dictionary = CAR_ENGINE_BANKS.get(car_id, CAR_ENGINE_BANKS["FERRARI_488_CHALLENGE_EVO"])
 	var eng_def: Dictionary = ENGINE_BANK_DEFS[str(cfg["bank"])]
@@ -955,5 +957,12 @@ func play_countdown_tick(is_go: bool) -> void:
 func play_finish(won: bool) -> void:
 	if won:
 		_play_ui("ui/ui_checkpoint.wav", -1.0, 1.05)
+		_play_sfx("sfx/cutscene_out.wav", -5.5, 0.98)
 	else:
 		_play_ui("ui/ui_event_failed.wav", -2.0, 1.0)
+
+
+func play_finish_overlay_in(won: bool) -> void:
+	_play_ui("ui/ui_event_menu_in.wav", -2.5, 1.02)
+	if won:
+		_play_ui("ui/ui_event_award.wav", -5.0, 1.02)

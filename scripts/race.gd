@@ -2,6 +2,7 @@ extends Node3D
 
 const RainFxScript := preload("res://scripts/rain_fx_controller.gd")
 const WebDriveWarmup := preload("res://scripts/web_drive_warmup.gd")
+const CarCollisionSolverScript := preload("res://scripts/car_collision_solver.gd")
 
 const MIN_TOTAL_RACERS: int = 5
 const NUM_AI: int = 5
@@ -9,11 +10,16 @@ const COUNTDOWN_SECONDS: float = 3.0
 const COUNTDOWN_PREROLL: float = 0.28
 const COUNTDOWN_GO_HOLD: float = 1.05
 const TIME_TRIAL_LIMIT_SECONDS: float = 180.0
+const FINISH_MIN_CLOSEUP_SEC: float = 2.65
+const FINISH_STOP_HOLD_SEC: float = 0.85
+const FINISH_MAX_SEQUENCE_SEC: float = 4.20
+const FINISH_SAFE_END_MARGIN_M: float = 5.5
 
 var _world: XiamenWorldManager = null
 var _huandao: HuandaoTrackBuilder
 var _env_bundle: Dictionary = {}
 var _player_car: ArcadeCar
+var _car_collision_solver: Node = null
 var _camera: ChaseCamera
 var _rain_fx: Node3D = null
 var _pause_overlay: PauseOverlay
@@ -33,6 +39,11 @@ var _countdown_timer: float = COUNTDOWN_SECONDS
 var _last_countdown_digit: int = -1
 var _race_started: bool = false
 var _race_finished: bool = false
+var _finish_seq_active: bool = false
+var _finish_seq_elapsed: float = 0.0
+var _finish_seq_stopped_t: float = 0.0
+var _finish_timed_out: bool = false
+var _finish_pending_info: Dictionary = {}
 var _race_elapsed: float = 0.0
 var _start_idx: int = 0
 var _finish_idx: int = 0
@@ -223,7 +234,7 @@ func _ready() -> void:
 	_pause_overlay.full_map.setup_map(_hud.minimap, _huandao)
 	_pause_overlay.bind_hud_nodes([_hud, _wrong_way_label])
 
-	_hud.pause_pressed.connect(_pause_overlay.open)
+	_hud.pause_pressed.connect(_on_pause_pressed)
 
 	_finish_overlay = FinishOverlay.new()
 	_finish_overlay.retry_requested.connect(_restart_current_mode)
@@ -302,6 +313,11 @@ func _perform_in_place_restart() -> void:
 
 	_race_started = false
 	_race_finished = false
+	_finish_seq_active = false
+	_finish_seq_elapsed = 0.0
+	_finish_seq_stopped_t = 0.0
+	_finish_timed_out = false
+	_finish_pending_info.clear()
 	_race_elapsed = 0.0
 	_finish_counter = 0
 	_time_trial_remaining = GameState.get_stage_time_limit(_stage, TIME_TRIAL_LIMIT_SECONDS)
@@ -325,6 +341,8 @@ func _perform_in_place_restart() -> void:
 		var is_p := bool(r["is_player"])
 		if car != null:
 			car.reset_to_transform(xf)
+			car.set_finish_auto_brake(false)
+			car.use_external_input = not is_p
 			car.nitro_amount = 0.0
 			car.controls_locked = true
 			car.configure_start_grid(true, i)
@@ -347,8 +365,10 @@ func _perform_in_place_restart() -> void:
 	if _player_car != null and _world != null:
 		_world.update_streaming(_player_car.global_position)
 	if _camera != null:
+		_camera.exit_finish_closeup()
 		_camera.snap_immediately()
 	if _hud != null:
+		_hud.set_pause_button_enabled(true)
 		_hud.configure_mode(true, _is_time_trial, not _is_time_trial)
 		if _is_time_trial:
 			_hud.update_countdown(_time_trial_remaining)
@@ -403,9 +423,10 @@ func _process(delta: float) -> void:
 	if _player_car != null:
 		if _world != null:
 			_world.update_streaming(_player_car.global_position, _player_car.velocity)
-		var p_track_y := _get_racer_track_y(true)
-		if _player_car.global_position.y < p_track_y - 14.0:
-			_reset_player_to_track()
+		if not _race_finished:
+			var p_track_y := _get_racer_track_y(true)
+			if _player_car.global_position.y < p_track_y - 14.0:
+				_reset_player_to_track()
 
 	if not _race_started:
 		if LoadingOverlay.is_showing():
@@ -454,6 +475,19 @@ func _process(delta: float) -> void:
 			_time_trial_remaining = maxf(_time_trial_remaining - delta, 0.0)
 			if _time_trial_remaining <= 0.0:
 				_finish_race(true)
+	elif _finish_seq_active:
+		var fin_dt := minf(delta, 0.05)
+		_finish_seq_elapsed += fin_dt
+		if _player_car == null or _player_car.is_finish_stopped():
+			_finish_seq_stopped_t += fin_dt
+		else:
+			_finish_seq_stopped_t = 0.0
+		var ready_by_stop := (
+			_finish_seq_elapsed >= FINISH_MIN_CLOSEUP_SEC
+			and _finish_seq_stopped_t >= FINISH_STOP_HOLD_SEC
+		)
+		if ready_by_stop or _finish_seq_elapsed >= FINISH_MAX_SEQUENCE_SEC:
+			_reveal_finish_overlay()
 
 	_update_hud(delta)
 
@@ -503,7 +537,9 @@ func _physics_process(delta: float) -> void:
 				if bool(r["is_player"]) and not _race_finished:
 					_finish_race(false)
 
-		if not bool(r["is_player"]) and _race_started:
+		if bool(r["is_player"]) and _race_finished:
+			_drive_finish_autopilot(r, true)
+		elif not bool(r["is_player"]) and _race_started:
 			var l_delay := float(r.get("launch_delay", 0.0))
 			if l_delay > 0.0:
 				l_delay = maxf(0.0, l_delay - _physics_delta)
@@ -514,10 +550,9 @@ func _physics_process(delta: float) -> void:
 					car.start_countdown_sec = 0.0
 					continue
 			if bool(r["finished"]):
-				if car.current_speed_mps > 0.25:
-					car.set_controls(0.0, 0.55, 0.0, false, false)
-				else:
-					car.set_controls(0.0, 0.0, 0.0, false, false)
+				_drive_finish_autopilot(r, false)
+			elif _race_finished and _is_ai_close_behind_player(car, cur_wp):
+				_drive_finish_autopilot(r, false)
 			else:
 				_drive_ai(r, player_progress)
 
@@ -803,6 +838,7 @@ func _spawn_racers() -> void:
 	]
 	var target_gaps: Array[float] = [-16.0, 6.0, 26.0, 48.0, 72.0]
 
+	var solver_cars: Array[ArcadeCar] = []
 	for i in range(all_ids.size()):
 		var cid := all_ids[i]
 		var is_p := i == all_ids.size() - 1
@@ -818,6 +854,7 @@ func _spawn_racers() -> void:
 		car.controls_locked = true
 		car.reset_to_transform(xf)
 		car.configure_start_grid(true, i)
+		solver_cars.append(car)
 
 		var wp := _huandao.get_closest_sample_index(xf.origin, _start_idx, 24)
 		var s_m := _huandao.get_sample_distance(wp)
@@ -853,6 +890,12 @@ func _spawn_racers() -> void:
 			if _world != null:
 				_world.update_streaming(xf.origin)
 			_camera.set_target(car)
+
+	if _car_collision_solver == null:
+		_car_collision_solver = CarCollisionSolverScript.new()
+		_car_collision_solver.name = "CarCollisionSolver"
+		add_child(_car_collision_solver)
+	_car_collision_solver.call("set_cars", solver_cars)
 
 
 func _get_racer_track_y(for_player: bool) -> float:
@@ -995,13 +1038,140 @@ func _sync_touch_controls() -> void:
 		_touch_controls.set_touch_visible(show_touch)
 
 
+func _on_pause_pressed() -> void:
+	if not _scene_ready or _race_finished or _pause_overlay == null:
+		return
+	_pause_overlay.open()
+
+
+func _is_ai_close_behind_player(ai_car: ArcadeCar, ai_wp: int) -> bool:
+	if _player_car == null or ai_car == null:
+		return false
+	var to_player := _player_car.global_position - ai_car.global_position
+	var dist_sq := to_player.length_squared()
+	if dist_sq > 900.0:
+		return false
+	var road_fwd := _huandao.get_sample_fwd(ai_wp)
+	var fwd_gap := to_player.dot(road_fwd)
+	return fwd_gap > -2.0 and fwd_gap < 28.0
+
+
+func _choose_finish_camera_side() -> float:
+	if _player_car == null or _huandao == null or _huandao.samples.is_empty():
+		return 1.0
+	var p_wp := _finish_idx
+	for r in _racers:
+		if bool(r["is_player"]):
+			p_wp = int(r["wp"])
+			break
+	var sample_pos := _huandao.get_sample_pos(p_wp)
+	var road_right := _huandao.get_sample_right(p_wp)
+	var lat_off := (_player_car.global_position - sample_pos).dot(road_right)
+	# Orbit toward the wider open interior of the road so walls/guardrails stay clear of the close-up lens.
+	return -1.0 if lat_off > 0.6 else 1.0
+
+
+func _drive_finish_autopilot(r: Dictionary, is_player_racer: bool) -> void:
+	var car: ArcadeCar = r["car"] as ArcadeCar
+	if car == null:
+		return
+	var n := _huandao.samples.size()
+	if n < 2:
+		car.set_finish_auto_brake(true, 1.0)
+		car.set_controls(0.0, 1.0, 0.0, false, false)
+		return
+
+	if car.is_finish_stopped():
+		car.set_finish_auto_brake(true, 1.0)
+		car.set_controls(0.0, 0.35, 0.0, false, false)
+		return
+
+	var wp := clampi(int(r["wp"]), 0, n - 1)
+	var sample_pos := _huandao.get_sample_pos(wp)
+	var road_fwd := _huandao.get_sample_fwd(wp)
+	var road_right := _huandao.get_sample_right(wp)
+	var car_pos := car.global_position
+	var car_fwd := car.get_forward_dir()
+	var local_hw := _huandao.get_sample_half_width(wp)
+	var safe_hw := maxf(local_hw - 2.2, 1.8)
+	var cur_lat := (car_pos - sample_pos).dot(road_right)
+
+	var steer := 0.0
+	if car_fwd.dot(road_fwd) > 0.25 and absf(cur_lat) < local_hw + 5.0:
+		var target_lane := clampf(cur_lat * 0.85, -safe_hw, safe_hw)
+		if not is_player_racer and _player_car != null:
+			var p_lat := (_player_car.global_position - sample_pos).dot(road_right)
+			var pref := float(r.get("lane", 0.0))
+			if absf(pref - p_lat) < 3.8:
+				pref = -safe_hw * 0.72 if p_lat >= 0.0 else safe_hw * 0.72
+			target_lane = clampf(pref, -safe_hw, safe_hw)
+
+		var look_m := clampf(car.current_speed_mps * 0.42, 10.0, 22.0)
+		var look_steps := clampi(int(roundf(look_m / 5.0)), 2, 5)
+		var look_idx := wp + look_steps
+		var target_pos: Vector3
+		if look_idx < n:
+			target_pos = _huandao.get_sample_pos(look_idx) + _huandao.get_sample_right(look_idx) * target_lane
+		else:
+			var extra_m := float(look_idx - (n - 1)) * 5.0
+			var end_p := _huandao.get_sample_pos(n - 1)
+			var end_f := _huandao.get_sample_fwd(n - 1)
+			var end_r := _huandao.get_sample_right(n - 1)
+			target_pos = end_p + end_f * extra_m + end_r * target_lane
+
+		var to_target := target_pos - car_pos
+		to_target.y = 0.0
+		if to_target.length_squared() > 0.5:
+			var dir := to_target.normalized()
+			var cross_y := car_fwd.cross(dir).y
+			var slip_deg := car.get_slip_angle_deg()
+			var yaw_rate := car.get_yaw_rate()
+			steer = clampf(cross_y * 2.1 - deg_to_rad(slip_deg) * 0.50 - yaw_rate * 0.14, -0.85, 0.85)
+
+	# Adaptive runoff braking: guarantees a smooth, grounded stop well before the end of the road/bridge deck.
+	var along := (car_pos - sample_pos).dot(road_fwd)
+	var exact_s := _huandao.get_sample_distance(wp) + clampf(along, -5.0, 5.0)
+	var track_end_s := _huandao.get_sample_distance(n - 1)
+	var safe_stop_s := maxf(track_end_s - FINISH_SAFE_END_MARGIN_M, _finish_s + 4.0)
+	var rem_m := maxf(safe_stop_s - exact_s, 0.8)
+
+	var v_world := maxf(car.current_speed_mps, 0.0)
+	var a_req_si := (v_world * v_world * ArcadeCar.WORLD_SPEED_DIVISOR) / (2.0 * rem_m)
+	var brake_scale := 1.0
+	var brake_cmd := 1.0
+
+	if rem_m > 48.0 or a_req_si < 22.0:
+		brake_scale = 1.0
+		brake_cmd = clampf(0.68 + v_world * 0.008, 0.65, 1.0)
+		if is_player_racer and not _finish_timed_out and _finish_seq_elapsed < 0.22 and car.displayed_kmh < 165.0:
+			brake_cmd = lerpf(0.35, brake_cmd, clampf(_finish_seq_elapsed / 0.22, 0.0, 1.0))
+	else:
+		brake_scale = clampf((a_req_si * 1.15) / 28.0, 1.0, 3.6)
+		brake_cmd = 1.0
+
+	car.set_finish_auto_brake(true, brake_scale)
+	car.set_controls(0.0, brake_cmd, steer, false, false)
+
+
 func _finish_race(timed_out: bool = false) -> void:
+	if _race_finished:
+		return
+	if _pause_overlay != null and _pause_overlay.is_open():
+		_pause_overlay.close_instant_for_restart()
+		get_tree().paused = false
 	_race_finished = true
+	_finish_seq_active = true
+	_finish_seq_elapsed = 0.0
+	_finish_seq_stopped_t = 0.0
+	_finish_timed_out = timed_out
 	if _hud != null:
+		_hud.set_pause_button_enabled(false)
 		if _is_time_trial:
 			_hud.update_countdown(_time_trial_remaining)
 		elif not timed_out:
 			_hud.update_progress(1.0, true)
+	if _wrong_way_label != null:
+		_wrong_way_label.visible = false
 	_sync_touch_controls()
 	var rank := _compute_player_rank()
 	var target_rank := int(_stage.get("target_rank", 3))
@@ -1016,31 +1186,47 @@ func _finish_race(timed_out: bool = false) -> void:
 		GameState.selected_car_id
 	)
 	AudioManager.play_finish(passed)
-	_player_car.controls_locked = true
+	if _player_car != null:
+		_player_car.use_external_input = true
+		_player_car.controls_locked = false
+		_player_car.set_finish_auto_brake(true, 1.0)
+	if _camera != null:
+		_camera.enter_finish_closeup(_choose_finish_camera_side())
 	var st_title := "%s · %s" % [
 		str(_stage.get("index_str", "01")),
 		str(_stage.get("card_title", "鹭岛赛事")),
 	]
 	var car_meta := GameState.get_selected_car()
-	_finish_overlay.show_result(
-		{
-			"timed_out": timed_out,
-			"passed": passed,
-			"rank": rank,
-			"total_racers": _racers.size(),
-			"target_rank": target_rank,
-			"elapsed_str": _format_time(_race_elapsed),
-			"stage_title": st_title,
-			"distance_km": _race_length_m / 1000.0,
-			"car_name": str(car_meta.get("short_name", GameState.selected_car_id)),
-			"is_time_trial": _is_time_trial,
-			"first_clear": bool(progress_res.get("first_clear", false)),
-			"is_new_best_time": bool(progress_res.get("is_new_best_time", false)),
-			"is_new_best_rank": bool(progress_res.get("is_new_best_rank", false)),
-			"best_time_sec": float(progress_res.get("best_time_sec", 0.0)),
-			"best_rank": int(progress_res.get("best_rank", 0)),
-		}
-	)
+	_finish_pending_info = {
+		"timed_out": timed_out,
+		"passed": passed,
+		"rank": rank,
+		"total_racers": _racers.size(),
+		"target_rank": target_rank,
+		"elapsed_str": _format_time(_race_elapsed),
+		"stage_title": st_title,
+		"distance_km": _race_length_m / 1000.0,
+		"car_name": str(car_meta.get("short_name", GameState.selected_car_id)),
+		"is_time_trial": _is_time_trial,
+		"first_clear": bool(progress_res.get("first_clear", false)),
+		"is_new_best_time": bool(progress_res.get("is_new_best_time", false)),
+		"is_new_best_rank": bool(progress_res.get("is_new_best_rank", false)),
+		"best_time_sec": float(progress_res.get("best_time_sec", 0.0)),
+		"best_rank": int(progress_res.get("best_rank", 0)),
+	}
+	if _finish_overlay != null:
+		_finish_overlay.begin_finish_sequence(_finish_pending_info)
+
+
+func _reveal_finish_overlay() -> void:
+	if not _finish_seq_active:
+		return
+	_finish_seq_active = false
+	if _camera != null:
+		_camera.set_finish_panel_open(true)
+	AudioManager.play_finish_overlay_in(bool(_finish_pending_info.get("passed", false)))
+	if _finish_overlay != null:
+		_finish_overlay.show_result(_finish_pending_info)
 
 
 func _update_hud(delta: float) -> void:

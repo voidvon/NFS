@@ -59,6 +59,8 @@ var use_external_input: bool = false
 var controls_locked: bool = false
 var auto_accelerate: bool = false
 var analog_steer_direct: bool = false
+var finish_auto_braking: bool = false
+var finish_brake_scale: float = 1.0
 
 var current_speed_mps: float = 0.0  # World Godot m/s
 var displayed_kmh: float = 0.0  # True SI speed * 3.6
@@ -245,6 +247,10 @@ var _surf_grip_mult: float = 1.0
 var _surf_nitro_mult: float = 1.0
 var _surf_query_tick: int = 0
 var _wall_scraping_prev: bool = false
+var _wall_contact_timer: float = 0.0
+var _wall_impact_cooldown: float = 0.0
+var _wall_last_n: Vector3 = Vector3.ZERO
+var _wall_last_tan: Vector3 = Vector3.ZERO
 
 var _ext_throttle: float = 0.0
 var _ext_brake: float = 0.0
@@ -256,11 +262,13 @@ var _visual_pivot: Node3D
 var _car_visual: Node3D
 var _car_half_len: float = 2.25
 var _car_half_width: float = 0.98
-static var _brakelight_em_cache: Dictionary = {}
+var _car_obb_half_len: float = 2.25
+var _car_obb_half_width: float = 0.98
 
-var _brake_lights: Array[Dictionary] = []
+var _light_controller: CarLightController = null
 var _brake_active_state: bool = false
-var _brake_state_initialized: bool = false
+var _reverse_active_state: bool = false
+var _lights_state_initialized: bool = false
 var _wheel_rigs: Array[Dictionary] = []
 # Tail view measurements in VisualPivot space. Use the midpoint of each
 # exhaust pair, or the lower diffuser edge on the side-exit E46.
@@ -282,7 +290,11 @@ var _headlights: Array[SpotLight3D] = []
 var _night_fx_root: Node3D
 var _night_front_flare_mat: ShaderMaterial
 var _is_night_mode: bool = false
+var _ambient_lights_factor: float = 0.0
+var _tunnel_light_factor: float = 0.0
+var _in_tunnel: bool = false
 var _lights_factor: float = 0.0
+var _last_synced_lf: float = -1.0
 var _rain_wetness: float = 0.0
 var _spray_allowed: bool = true
 var _spray_trail: TireSprayTrail = null
@@ -297,12 +309,21 @@ var _accent_color: Color = Color(0.96, 0.45, 0.14, 1.0)
 
 func _ready() -> void:
 	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
+	# Layer 2 = vehicles; Mask 1 = static road/curb/guardrail/terrain only.
+	# Car-to-car contacts are resolved synchronously in CarCollisionSolver (priority 5)
+	# so vehicle execution order and CharacterBody3D platform-carry can never cause jitter.
+	collision_layer = 2
+	collision_mask = 1
+	platform_floor_layers = 1
+	platform_wall_layers = 0
+	max_slides = 6
 	floor_max_angle = deg_to_rad(45.0)
 	floor_snap_length = 0.65
 	floor_stop_on_slope = true
 	wall_min_slide_angle = 0.0
-	safe_margin = 0.002
+	safe_margin = 0.012
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_ON
+	_wheel_ray.collision_mask = 1
 	_wheel_ray.exclude = [get_rid()]
 	_setup_car()
 
@@ -425,6 +446,24 @@ func set_controls(throttle: float, brake: float, steer: float, drift: bool, nitr
 	_ext_nitro = nitro
 
 
+func set_finish_auto_brake(enabled: bool, brake_scale: float = 1.0) -> void:
+	finish_auto_braking = enabled
+	finish_brake_scale = clampf(brake_scale, 0.5, 4.0) if enabled else 1.0
+	if enabled:
+		is_boosting = false
+		_is_reversing = false
+		_reverse_timer = 0.0
+		_brake_stop_lock = false
+		_forward_stop_lock = false
+		_forward_hold_timer = 0.0
+		if _drift_active:
+			_begin_drift_fade_out(true)
+
+
+func is_finish_stopped() -> bool:
+	return sqrt(_v_long * _v_long + _v_lat * _v_lat) <= 0.25
+
+
 func set_ai_pace_scales(accel_scale: float, speed_scale: float) -> void:
 	if is_player:
 		return
@@ -530,6 +569,8 @@ func reset_to_transform(xf: Transform3D) -> void:
 	_drift_fade_dur = 0.0
 	_drift_fade_start = 0.0
 	_drift_collision_cancel = false
+	finish_auto_braking = false
+	finish_brake_scale = 1.0
 	_shift_timer = 0.0
 	_reverse_timer = 0.0
 	_is_reversing = false
@@ -554,6 +595,10 @@ func reset_to_transform(xf: Transform3D) -> void:
 	_surf_grip_mult = 1.0
 	_surf_nitro_mult = 1.0
 	_wall_scraping_prev = false
+	_wall_contact_timer = 0.0
+	_wall_impact_cooldown = 0.0
+	_wall_last_n = Vector3.ZERO
+	_wall_last_tan = Vector3.ZERO
 	velocity = Vector3.ZERO
 	_body_pose = Vector3.ZERO
 	_body_rate = Vector3.ZERO
@@ -602,7 +647,10 @@ func reset_to_transform(xf: Transform3D) -> void:
 		_spray_trail.clear_spray()
 	if _smoke_trail != null:
 		_smoke_trail.clear_smoke()
-	_in_tunnel_spray_dry = false
+	_in_tunnel = _track_builder != null and _track_builder.is_position_in_tunnel(global_position, _track_hint_idx)
+	_tunnel_light_factor = 1.0 if _in_tunnel else 0.0
+	_in_tunnel_spray_dry = _in_tunnel and _rain_wetness > 0.05
+	_sync_car_lights(maxf(_ambient_lights_factor, _tunnel_light_factor), false, false, true)
 	reset_physics_interpolation()
 
 
@@ -617,8 +665,10 @@ func get_right_dir() -> Vector3:
 func _setup_car() -> void:
 	for child in get_children():
 		child.queue_free()
-	_brake_lights.clear()
-	_brake_state_initialized = false
+	_light_controller = null
+	_brake_active_state = false
+	_reverse_active_state = false
+	_lights_state_initialized = false
 	_wheel_rigs.clear()
 	_nitro_flames.clear()
 	_headlights.clear()
@@ -628,9 +678,13 @@ func _setup_car() -> void:
 	_spray_material = null
 	_smoke_trail = null
 	_smoke_material = null
+	_in_tunnel = false
+	_tunnel_light_factor = 0.0
 	_in_tunnel_spray_dry = false
 	_is_night_mode = GameState.is_night_mode()
-	_lights_factor = 1.0 if _is_night_mode else 0.0
+	_ambient_lights_factor = 1.0 if _is_night_mode else 0.0
+	_lights_factor = _ambient_lights_factor
+	_last_synced_lf = -1.0
 
 	var meta := GameState.get_car_by_id(car_id)
 	_accent_color = meta.get("accent", Color(0.96, 0.45, 0.14, 1.0)) as Color
@@ -647,23 +701,25 @@ func _setup_car() -> void:
 	var bsize: Vector3 = _car_visual.get_meta("bounds_size", Vector3(2.0, 1.3, 4.5))
 	_car_half_width = maxf(bsize.x * 0.46, 0.82)
 	_car_half_len = maxf(bsize.z * 0.46, 1.95)
+	# Visual-matched horizontal OBB extents for synchronous car-to-car contact (eliminates
+	# side/bumper interpenetration & Z-fighting while letting mirrors graze cleanly).
+	_car_obb_half_width = maxf(bsize.x * 0.475, 0.86)
+	_car_obb_half_len = maxf(bsize.z * 0.485, 2.02)
 
 	# Compound anti-jitter hull for GodotPhysics3D:
 	# - Single central SphereShape3D rides the road cleanly right under CG (eliminates
-	#   unpitched front/rear overhang elevation bias on slopes and sphere-on-sphere vertical
-	#   pop when rubbing opponents side-by-side).
-	# - Raised upper BoxShape3D (y = 0.44..1.16m) clears all Xiamen grades up to 11.7 deg
-	#   while giving pure horizontal normals against guardrails and opponent cars.
-	var col_w := _car_half_width * 1.92
-	var col_l := _car_half_len * 1.88
+	#   unpitched front/rear overhang elevation bias on slopes).
+	# - Raised beveled octagonal ConvexPolygonShape3D (y = 0.46..1.18m) clears all Xiamen
+	#   grades up to 11.7 deg while chamfered front/rear corners glide across 5m segmented
+	#   trimesh guardrail seams without snagging.
+	var col_hw := _car_obb_half_width * 0.98
+	var col_hl := _car_obb_half_len * 0.98
 	var ground_r := 0.36
-	var box_bottom := 0.44
+	var box_bottom := 0.46
 	var upper_h := 0.72
 	var upper_col := CollisionShape3D.new()
 	upper_col.name = "BodyBoxCollider"
-	var upper_box := BoxShape3D.new()
-	upper_box.size = Vector3(col_w, upper_h, col_l)
-	upper_col.shape = upper_box
+	upper_col.shape = _build_beveled_body_shape(col_hw, col_hl, upper_h)
 	upper_col.position = Vector3(0.0, box_bottom + upper_h * 0.5, 0.0)
 	add_child(upper_col)
 
@@ -680,6 +736,31 @@ func _setup_car() -> void:
 	_skid_marks.name = "SkidMarks"
 	add_child(_skid_marks)
 	_heading_rad = rotation.y
+
+
+static func _build_beveled_body_shape(half_w: float, half_l: float, height: float) -> ConvexPolygonShape3D:
+	var cx := minf(half_w * 0.28, 0.28)
+	var cz := minf(half_l * 0.16, 0.36)
+	var hy := height * 0.5
+	var ring: Array[Vector2] = [
+		Vector2(-half_w + cx, -half_l),
+		Vector2(half_w - cx, -half_l),
+		Vector2(half_w, -half_l + cz),
+		Vector2(half_w, half_l - cz),
+		Vector2(half_w - cx, half_l),
+		Vector2(-half_w + cx, half_l),
+		Vector2(-half_w, half_l - cz),
+		Vector2(-half_w, -half_l + cz),
+	]
+	var pts := PackedVector3Array()
+	pts.resize(16)
+	for i in range(8):
+		var p := ring[i]
+		pts[i] = Vector3(p.x, -hy, p.y)
+		pts[i + 8] = Vector3(p.x, hy, p.y)
+	var shape := ConvexPolygonShape3D.new()
+	shape.points = pts
+	return shape
 
 
 static func _parse_curve_vec2(raw: Variant, fallback: Array[Vector2]) -> Array[Vector2]:
@@ -810,19 +891,23 @@ func _add_lights_and_fx(bsize: Vector3) -> void:
 	var rear_z := bsize.z * 0.475
 
 	if is_player and not (OS.has_feature("android") or OS.has_feature("ios")):
+		var head_col: Color = CarLightController.get_profile(car_id).get(
+			"headlight_color", Color(0.92, 0.96, 1.0, 1.0)
+		) as Color
 		for sx in [-1.0, 1.0]:
 			var spot := SpotLight3D.new()
 			spot.position = Vector3(sx * half_w, 0.68, front_z)
 			spot.rotation_degrees = Vector3(-5.0, -sx * 3.0, 0.0)
-			spot.light_color = Color(0.92, 0.96, 1.0, 1.0)
+			spot.light_color = head_col
 			_set_headlight(spot, _lights_factor)
 			_visual_pivot.add_child(spot)
 			_headlights.append(spot)
 
 	_build_night_light_fx(bsize, half_w, front_z)
 
-	_collect_brake_lights(_car_visual)
-	_apply_brake_lights(false)
+	_light_controller = CarLightController.new()
+	_light_controller.setup(_car_visual, car_id)
+	_sync_car_lights(_lights_factor, false, false, true)
 
 	_jet_material = ShaderMaterial.new()
 	_jet_material.shader = preload("res://shaders/nitro_jet.gdshader")
@@ -882,9 +967,11 @@ func set_rain_spray_enabled(enabled: bool) -> void:
 
 
 func _set_headlight(spot: SpotLight3D, lf: float) -> void:
-	# The two existing spots still light opponents, walls and signs.
-	spot.light_energy = lerpf(1.8, 2.65, lf)
-	spot.spot_range = lerpf(28.0, 55.0, lf)
+	# Keep spotlights visible so WebGL warmup always compiles the headlight variant;
+	# a 0.01 floor in clear daylight is invisible while smoothly ramping up at dusk,
+	# night, rain, and inside tunnels to illuminate opponents, walls, and signs.
+	spot.light_energy = lerpf(0.01, 2.70, smoothstep(0.02, 0.85, lf))
+	spot.spot_range = lerpf(28.0, 56.0, lf)
 	spot.spot_angle = lerpf(28.0, 34.0, lf)
 	spot.spot_attenuation = lerpf(0.85, 0.72, lf)
 
@@ -946,10 +1033,9 @@ func apply_time_of_day(state: Dictionary) -> void:
 	var lf := clampf(float(state.get("lights_factor", 0.0)), 0.0, 1.0)
 	var wet := clampf(float(state.get("road_wetness", 0.0)), 0.0, 1.0)
 	var nf := clampf(float(state.get("night_factor", 0.0)), 0.0, 1.0)
-	_lights_factor = lf
+	_ambient_lights_factor = lf
 	_rain_wetness = wet
-	_is_night_mode = lf >= 0.35
-	var show_fx := lf > 0.03
+	_in_tunnel_spray_dry = _in_tunnel and _rain_wetness > 0.05
 
 	_spray_color = Color(0.74, 0.79, 0.84).lerp(Color(0.24, 0.30, 0.40), nf)
 	if _spray_trail != null:
@@ -980,15 +1066,8 @@ func apply_time_of_day(state: Dictionary) -> void:
 	if _car_visual != null and is_instance_valid(_car_visual):
 		CarPaintEnhancer.set_rain_wetness(_car_visual, wet)
 
-	if _night_fx_root != null and is_instance_valid(_night_fx_root):
-		_night_fx_root.visible = show_fx
-	if _night_front_flare_mat != null:
-		_night_front_flare_mat.set_shader_parameter("intensity", lf)
-	for spot in _headlights:
-		if is_instance_valid(spot):
-			_set_headlight(spot, lf)
-	_brake_state_initialized = false
-	_apply_brake_lights(_brake_active_state)
+	var eff_lf := maxf(_ambient_lights_factor, _tunnel_light_factor)
+	_sync_car_lights(eff_lf, _brake_active_state, _reverse_active_state, true)
 
 
 ## Precomputes smooth continuous (speed_kph -> accel_kph_s) knots from _accel_curve_t_kph
@@ -1134,7 +1213,13 @@ func _physics_process(delta: float) -> void:
 	var raw_drift_btn := false
 	var raw_nitro := false
 
-	if not controls_locked:
+	if finish_auto_braking:
+		raw_throttle = 0.0
+		raw_brake = _ext_brake
+		raw_steer = _ext_steer
+		raw_drift_btn = false
+		raw_nitro = false
+	elif not controls_locked:
 		if use_external_input:
 			raw_throttle = _ext_throttle
 			raw_brake = _ext_brake
@@ -1155,8 +1240,8 @@ func _physics_process(delta: float) -> void:
 	# 1. NFS17 Steering Input (`0xf5726` direct for Tilt; `PointerControlScheme` speed-mapped for digital buttons/keys)
 	var pre_speed_si := sqrt(_v_long * _v_long + _v_lat * _v_lat)
 	var pre_kmh := pre_speed_si * 3.6
-	if use_external_input:
-		# AI external controller: crisp follow with high-speed stability cap
+	if use_external_input or finish_auto_braking:
+		# AI / finish-autopilot controller: crisp follow with high-speed stability cap
 		var ai_cap := lerpf(1.0, 0.70, clampf((pre_kmh - 90.0) / 170.0, 0.0, 1.0))
 		_steer_input = move_toward(_steer_input, clampf(raw_steer, -ai_cap, ai_cap), 11.5 * delta)
 	elif analog_steer_direct:
@@ -1220,7 +1305,20 @@ func _physics_process(delta: float) -> void:
 	var eff_brake := 0.0
 	var holding_stop := false
 
-	if auto_accelerate:
+	if finish_auto_braking:
+		# Post-finish auto-brake: decelerate smoothly to a locked standstill (never shifts into Reverse).
+		_is_reversing = false
+		_reverse_timer = 0.0
+		_brake_stop_lock = false
+		_forward_stop_lock = false
+		_forward_hold_timer = 0.0
+		eff_throttle = 0.0
+		if absf(_v_long) <= 0.14 and absf(_v_lat) <= 0.28:
+			eff_brake = maxf(raw_brake, 0.25)
+			holding_stop = true
+		else:
+			eff_brake = clampf(raw_brake, 0.0, 1.0)
+	elif auto_accelerate:
 		_brake_stop_lock = false
 		_forward_stop_lock = false
 		_forward_hold_timer = 0.0
@@ -1346,7 +1444,7 @@ func _physics_process(delta: float) -> void:
 	if is_boosting:
 		eff_throttle = 1.0
 		nitro_amount = maxf(0.0, nitro_amount - delta / _tw_nitro_capacity_sec)
-	elif not controls_locked and is_on_floor():
+	elif not controls_locked and not finish_auto_braking and is_on_floor():
 		# Strict drift-only nitro recharge (AGENTS.md: zero passive straight-line regen, starts at 0.0)
 		if (
 			_v_long > DRIFT_NITRO_MIN_LONG_SI
@@ -1360,6 +1458,8 @@ func _physics_process(delta: float) -> void:
 
 	# 3. NFS17 DriftController (`0xf65b0`)
 	_update_drift_controller(delta, raw_drift_btn, slip_abs_pre, 0.0 if analog_steer_direct else raw_steer)
+	if finish_auto_braking and drift_factor > 0.0:
+		drift_factor = move_toward(drift_factor, 0.0, delta * 3.2)
 
 	# 4. NFS17 AngularVelocityDamping (`0x111ab0`): Bullet setDamping(0, lerp(carDamp, 0.95, driftFactor))
 	var ang_damp := lerpf(_ang_vel_damping, _tw_drift_ang_damping, drift_factor)
@@ -1507,7 +1607,10 @@ func _physics_process(delta: float) -> void:
 	else:
 		_drift_dir = move_toward(_drift_dir, 0.0, delta * 5.0)
 
-	# 10. Move character body in Godot world space with continuous slope tracking
+	# 10. Move character body in Godot world space with continuous slope tracking.
+	# Apply heading BEFORE move_and_slide() so the beveled hull sweeps with this tick's
+	# orientation instead of rotating corners into guardrails after collision resolution.
+	rotation.y = _heading_rad
 	var fwd := get_forward_dir()
 	var right := get_right_dir()
 	var pre_vel_si := fwd * _v_long + right * _v_lat
@@ -1527,7 +1630,7 @@ func _physics_process(delta: float) -> void:
 	if not grounded and is_on_floor() and _air_time > 0.10:
 		_body_rate.y -= minf(fall_speed * 0.20, 1.6)
 
-	# 11. Forgiving NFS17 wall scrape solver (`WallCollisionAngularFactor = 0.0`, zero spinout on brush!)
+	# 11. Smooth continuous guardrail glide solver (zero bounce-rehit chatter, rate-capped alignment)
 	_resolve_contacts(delta, fwd, pre_vel_si)
 
 	rotation.y = _heading_rad
@@ -1537,7 +1640,10 @@ func _physics_process(delta: float) -> void:
 
 	# Rear-tire skid marks during active drift, hard braking, or launch wheelspin
 	if _skid_marks != null:
-		var hard_brake_skid := eff_brake > 0.6 and speed_si_end > 8.0
+		var hard_brake_skid := (
+			(eff_brake > 0.6 and speed_si_end > 8.0)
+			or (finish_auto_braking and eff_brake > 0.48 and speed_si_end > 6.5)
+		)
 		var launch_skid := (not grid_staging) and launch_wheelspin > 0.22 and _v_long > 0.30
 		if is_on_floor() and (is_drifting or hard_brake_skid or launch_skid):
 			var rear_center := global_position - fwd * (_car_half_len * 0.62)
@@ -1848,9 +1954,14 @@ func _step_nfs17_substep(
 
 	# 4. Exact NFS17 Braking (`0x112b50` + `0x110e70`): clamped stopping impulse opposing longitudinal speed
 	if grounded and eff_brake > 0.005:
-		var brake_decel := (_brake_decel_kph_s / 3.6) * minf(norm_scaled_load, 1.0) * eff_brake
+		var b_scale := finish_brake_scale if finish_auto_braking else 1.0
+		var brake_decel := (_brake_decel_kph_s / 3.6) * minf(norm_scaled_load, 1.0) * eff_brake * b_scale
 		if absf(_v_long) > 0.0:
 			_v_long = move_toward(_v_long, 0.0, brake_decel * dt)
+		if finish_auto_braking:
+			_v_lat = move_toward(_v_lat, 0.0, brake_decel * 0.65 * dt)
+			if absf(_v_long) < 6.0:
+				_yaw_rate = move_toward(_yaw_rate, 0.0, 9.0 * dt)
 		if absf(_v_long) <= STOP_SPEED_EPS and sqrt(_v_long * _v_long + _v_lat * _v_lat) < 0.8:
 			_v_long = 0.0
 			_v_lat = move_toward(_v_lat, 0.0, brake_decel * dt)
@@ -1913,29 +2024,97 @@ func _apply_nfs17_drift_assist(delta: float) -> void:
 	_v_lat += dv_w.dot(right)
 
 
-func _apply_car_impulse(dv: Vector3, closing: float) -> void:
-	var longitudinal := dv.dot(get_forward_dir())
-	var lateral := dv.dot(get_right_dir())
+func get_obb_half_extents() -> Vector2:
+	return Vector2(_car_obb_half_width, _car_obb_half_len)
+
+
+func get_mass_kg() -> float:
+	return _mass_kg
+
+
+func get_world_velocity_si() -> Vector3:
+	return get_forward_dir() * _v_long + get_right_dir() * _v_lat
+
+
+## Translates the car horizontally along the current road plane while stopping cleanly at
+## Layer 1 guardrails. Queries motion 4cm above road level so CenterRoadSkid never triggers
+## vertical recovery pops against the floor. Returns the actual XZ displacement applied.
+func apply_horizontal_separation(delta_xz: Vector3) -> Vector3:
+	var horiz := Vector3(delta_xz.x, 0.0, delta_xz.z)
+	if horiz.length_squared() < 1e-10:
+		return Vector3.ZERO
+	var on_ground := is_on_floor()
+	var fn := get_floor_normal() if on_ground else Vector3.UP
+	var motion := horiz
+	if on_ground:
+		motion.y = -(motion.x * fn.x + motion.z * fn.z) / maxf(fn.y, 0.45)
+
+	var query_xf := global_transform
+	query_xf.origin.y += 0.04
+	var params := PhysicsTestMotionParameters3D.new()
+	params.from = query_xf
+	params.motion = motion
+	params.margin = 0.008
+	params.recovery_as_collision = false
+	var res := PhysicsTestMotionResult3D.new()
+	var hit := PhysicsServer3D.body_test_motion(get_rid(), params, res)
+
+	var travel := res.get_travel() if hit else motion
+	var total_xz := Vector3(travel.x, 0.0, travel.z)
+
+	if hit:
+		var cn := res.get_collision_normal()
+		var rem := res.get_remainder()
+		var rem_xz := Vector3(rem.x, 0.0, rem.z)
+		if absf(cn.y) < 0.45:
+			# Guardrail contact: slide only the tangent remainder parallel to the wall.
+			var wn := Vector3(cn.x, 0.0, cn.z)
+			if wn.length_squared() > 1e-6:
+				wn = wn.normalized()
+				rem_xz -= wn * minf(rem_xz.dot(wn), 0.0)
+		if rem_xz.length_squared() > 1e-8:
+			var slide_m := rem_xz
+			if on_ground:
+				slide_m.y = -(slide_m.x * fn.x + slide_m.z * fn.z) / maxf(fn.y, 0.45)
+			params.from = query_xf
+			params.from.origin += travel
+			params.motion = slide_m
+			var res2 := PhysicsTestMotionResult3D.new()
+			var hit2 := PhysicsServer3D.body_test_motion(get_rid(), params, res2)
+			var travel2 := res2.get_travel() if hit2 else slide_m
+			total_xz += Vector3(travel2.x, 0.0, travel2.z)
+
+	var final_dy := -(total_xz.x * fn.x + total_xz.z * fn.z) / maxf(fn.y, 0.45) if on_ground else 0.0
+	global_position += Vector3(total_xz.x, final_dy, total_xz.z)
+	return total_xz
+
+
+func apply_car_collision_impulse(dv: Vector3, closing: float, emit_feedback: bool = true) -> void:
+	var fwd := get_forward_dir()
+	var right := get_right_dir()
+	var longitudinal := dv.dot(fwd)
+	var lateral := dv.dot(right)
 	_v_long += longitudinal
 	_v_lat += lateral
-	var world_v := (get_forward_dir() * _v_long + get_right_dir() * _v_lat) / WORLD_SPEED_DIVISOR
-	velocity.x = world_v.x
-	velocity.z = world_v.z
-	if closing > 2.0 and _impact_cooldown <= 0.0:
+	var world_si := fwd * _v_long + right * _v_lat
+	velocity.x = world_si.x / WORLD_SPEED_DIVISOR
+	velocity.z = world_si.z / WORLD_SPEED_DIVISOR
+	var speed_si := sqrt(_v_long * _v_long + _v_lat * _v_lat)
+	current_speed_mps = speed_si / WORLD_SPEED_DIVISOR
+	displayed_kmh = speed_si * 3.6
+	if emit_feedback and closing > 2.2 and _impact_cooldown <= 0.0:
 		_impact_cooldown = 0.16
-		impact_pulse = clampf(closing / 22.0, 0.12, 1.0)
-		_body_rate.x += clampf(longitudinal * 0.075, -0.65, 0.65)
-		_body_rate.z += clampf(lateral * 0.09, -0.7, 0.7)
+		impact_pulse = clampf(closing / 24.0, 0.10, 0.95)
+		_body_rate.x += clampf(longitudinal * 0.065, -0.55, 0.55)
+		_body_rate.z += clampf(lateral * 0.08, -0.60, 0.60)
 		impact_occurred.emit(impact_pulse)
 		if closing > _tw_drift_cancel_col:
 			_drift_collision_cancel = true
 
 
 func _resolve_contacts(delta: float, fwd: Vector3, pre_vel_si: Vector3) -> void:
+	_wall_impact_cooldown = maxf(0.0, _wall_impact_cooldown - delta)
 	var n_cols := get_slide_collision_count()
-	if n_cols <= 0:
-		_wall_scraping_prev = false
-		return
 	var avg_n := Vector3.ZERO
 	var best_n := Vector3.ZERO
 	var best_approach := 0.0
@@ -1947,18 +2126,10 @@ func _resolve_contacts(delta: float, fwd: Vector3, pre_vel_si: Vector3) -> void:
 			if absf(cn.y) >= 0.35:
 				continue
 			cn.y = 0.0
+			if cn.length_squared() < 1e-6:
+				continue
 			cn = cn.normalized()
-			var other := c.get_collider(hit) as ArcadeCar
-			if other != null:
-				# Exchange only closing velocity. A separating pair produces no
-				# second impulse when the other car takes its physics turn.
-				var other_v := other.get_forward_dir() * other._v_long + other.get_right_dir() * other._v_lat
-				var closing := (other_v - pre_vel_si).dot(cn)
-				if closing > 0.01:
-					var impulse := cn * (1.08 * closing / (1.0 / _mass_kg + 1.0 / other._mass_kg))
-					_apply_car_impulse(impulse / _mass_kg, closing)
-					other._apply_car_impulse(-impulse / other._mass_kg, closing)
-					pre_vel_si += impulse / _mass_kg
+			if c.get_collider(hit) is ArcadeCar:
 				continue
 			var approach := -pre_vel_si.dot(cn)
 			if approach > 0.01:
@@ -1967,54 +2138,103 @@ func _resolve_contacts(delta: float, fwd: Vector3, pre_vel_si: Vector3) -> void:
 				if approach > best_approach:
 					best_approach = approach
 					best_n = cn
+
 	var pre_speed_si := pre_vel_si.length()
 	if wall_hits <= 0 or pre_speed_si <= 0.2:
 		_wall_scraping_prev = false
+		if _wall_contact_timer > 0.0:
+			var grace_w := clampf(_wall_contact_timer / 0.14, 0.0, 1.0)
+			_wall_contact_timer = maxf(0.0, _wall_contact_timer - delta)
+			# Smoothly tapered follow-through alignment right after a rail brush so heading never
+			# freezes abruptly on micro-gaps between 5m curved wall segments. Skip if steering away.
+			var right_now := get_right_dir()
+			var steering_away := (-right_now * _steer_input).dot(_wall_last_n) > 0.12
+			if not steering_away and _v_long > 4.0 and _wall_last_tan.length_squared() > 0.5:
+				if fwd.dot(_wall_last_n) < -0.02 and fwd.dot(_wall_last_tan) > 0.25:
+					var tan_yaw_g := atan2(-_wall_last_tan.x, -_wall_last_tan.z)
+					var yaw_err_g := wrapf(tan_yaw_g - _heading_rad, -PI, PI)
+					var cap_g := 1.9 * grace_w
+					var omega_g := clampf(yaw_err_g * 6.5 * grace_w, -cap_g, cap_g)
+					var extra_g := omega_g - (_yaw_rate if (_yaw_rate * yaw_err_g > 0.0) else 0.0)
+					if extra_g * yaw_err_g > 0.0:
+						_heading_rad = wrapf(_heading_rad + extra_g * delta, -PI, PI)
+					_yaw_rate = lerpf(_yaw_rate, omega_g * 0.65, 1.0 - exp(-12.0 * delta))
 		return
 
-	var wall_n := avg_n.normalized() if avg_n.length_squared() > 1e-6 else best_n
-	var approach_si := maxf(-pre_vel_si.dot(wall_n), 0.0)
+	var raw_wall_n := avg_n.normalized() if avg_n.length_squared() > 1e-6 else best_n
+	var approach_si := maxf(-pre_vel_si.dot(raw_wall_n), 0.0)
 	if approach_si <= 0.01:
 		return
+
+	# Exponentially smooth wall normal for heading alignment across 5m segmented curve seams
+	# while using raw_wall_n for velocity projection so velocity never points back into the wall.
+	var continuing_rail := _wall_contact_timer > 0.0 and _wall_last_n.dot(raw_wall_n) > 0.70
+	if continuing_rail:
+		_wall_last_n = _wall_last_n.lerp(raw_wall_n, 1.0 - exp(-22.0 * delta)).normalized()
+	else:
+		_wall_last_n = raw_wall_n
+
 	var sin_theta := clampf(approach_si / pre_speed_si, 0.0, 1.0)
-	var wall_tan := Vector3(-wall_n.z, 0.0, wall_n.x)
+	var wall_tan := Vector3(-raw_wall_n.z, 0.0, raw_wall_n.x)
 	var v_tan := pre_vel_si.dot(wall_tan)
 	if v_tan < 0.0:
 		wall_tan = -wall_tan
 		v_tan = -v_tan
 
-	if approach_si > 3.2 and (not _wall_scraping_prev or approach_si > 10.0):
-		impact_occurred.emit(clampf(approach_si / 26.0, 0.14, 1.0))
+	var align_tan := Vector3(-_wall_last_n.z, 0.0, _wall_last_n.x)
+	if align_tan.dot(wall_tan) < 0.0:
+		align_tan = -align_tan
+	_wall_last_tan = align_tan
+
+	# Trigger impact audio/camera feedback only on fresh hits or sharp high-energy slams,
+	# never repeatedly during continuous smooth rail gliding.
+	var fresh_hit := not continuing_rail
+	if _wall_impact_cooldown <= 0.0 and approach_si > 3.6 and (fresh_hit or approach_si > 11.0):
+		var wall_intensity := clampf(approach_si / 26.0, 0.14, 1.0)
+		impact_occurred.emit(wall_intensity)
+		if approach_si > 7.0:
+			impact_pulse = maxf(impact_pulse, clampf((approach_si - 4.0) / 24.0, 0.12, 0.80))
+		_wall_impact_cooldown = 0.22
 	if approach_si > _tw_drift_cancel_col:
 		_drift_collision_cancel = true
 	_wall_scraping_prev = true
+	_wall_contact_timer = 0.14
 
-	var scrape_drag_si := lerpf(1.6, 3.6, clampf(sin_theta / 0.6, 0.0, 1.0))
+	var scrape_drag_si := lerpf(1.2, 3.4, clampf(sin_theta / 0.6, 0.0, 1.0))
 	var crush_mult := lerpf(1.0, 0.35, smoothstep(0.78, 0.97, sin_theta))
 	var keep_speed := maxf(v_tan * crush_mult - scrape_drag_si * delta, 0.0)
 
-	var bounce_si := clampf(approach_si * lerpf(0.14, 0.12, sin_theta), 0.0, 2.4)
-	if sin_theta < 0.35 and pre_speed_si > 8.0:
-		bounce_si = maxf(bounce_si, 0.35)
+	# Zero artificial rebound on shallow/medium scrapes (sin_theta <= 0.42, ~25 deg):
+	# eliminates the 8-15 Hz bounce -> detach -> re-hit sawtooth loop completely.
+	# Steep impacts retain a smooth, bounded elastic rebound.
+	var bounce_t := smoothstep(0.42, 0.85, sin_theta)
+	var bounce_si := clampf(approach_si * 0.14 * bounce_t, 0.0, 2.0)
 
-	# NFS17 WallCollisionAngularFactor=0.0: smooth tangent alignment with zero spin-out kick.
-	if _v_long > 4.0 and sin_theta < 0.80 and fwd.dot(wall_n) < -0.05 and fwd.dot(wall_tan) > 0.25:
-		var tan_yaw := atan2(-wall_tan.x, -wall_tan.z)
-		var align_rate := lerpf(16.0, 10.0, clampf(sin_theta / 0.7, 0.0, 1.0))
-		_heading_rad = lerp_angle(_heading_rad, tan_yaw, 1.0 - exp(-align_rate * delta))
+	# Smooth rate-limited heading alignment toward the smoothed wall tangent (no single-frame
+	# +5..7.5 deg snaps, zero spin-out kick). Accounts for yaw already integrated by substeps.
+	if _v_long > 3.5 and sin_theta < 0.82 and fwd.dot(_wall_last_n) < -0.015 and fwd.dot(align_tan) > 0.20:
+		var tan_yaw := atan2(-align_tan.x, -align_tan.z)
+		var yaw_err := wrapf(tan_yaw - _heading_rad, -PI, PI)
+		var max_align_rad_s := lerpf(1.9, 2.9, clampf(sin_theta / 0.65, 0.0, 1.0))
+		var align_omega := clampf(yaw_err * 7.2, -max_align_rad_s, max_align_rad_s)
+		var already_omega := _yaw_rate if (_yaw_rate * yaw_err > 0.0) else 0.0
+		var extra_omega := align_omega - already_omega
+		if extra_omega * yaw_err > 0.0:
+			_heading_rad = wrapf(_heading_rad + extra_omega * delta, -PI, PI)
+		# Keep angular velocity continuous with alignment while damping rotation into the wall.
+		if _yaw_rate * yaw_err < 0.0:
+			_yaw_rate *= 0.25
+		_yaw_rate = lerpf(_yaw_rate, align_omega * 0.72, 1.0 - exp(-18.0 * delta))
+	else:
+		_yaw_rate *= exp(-12.0 * delta)
 
-	var out_vel_si := wall_tan * keep_speed + wall_n * bounce_si
+	var out_vel_si := wall_tan * keep_speed + raw_wall_n * bounce_si
 	var post_fwd := get_forward_dir()
 	var post_right := get_right_dir()
 	_v_long = out_vel_si.dot(post_fwd)
 	_v_lat = out_vel_si.dot(post_right)
-	_yaw_rate *= 0.15
 	velocity.x = out_vel_si.x / WORLD_SPEED_DIVISOR
 	velocity.z = out_vel_si.z / WORLD_SPEED_DIVISOR
-
-	var moved_flat := Vector3(get_real_velocity().x, 0.0, get_real_velocity().z).length() * WORLD_SPEED_DIVISOR
-	if sin_theta < 0.55 and moved_flat < keep_speed * 0.65:
-		move_and_collide((wall_tan * (keep_speed - moved_flat) / WORLD_SPEED_DIVISOR) * delta)
 
 
 # Heights are relative to the chassis origin. The player gets one probe per
@@ -2120,8 +2340,13 @@ func _update_visuals(delta: float, steer: float, braking: bool, slip_deg: float)
 	_visual_pivot.position.z = _grid_lunge_z
 	_visual_pivot.rotation = Vector3(_body_pose.x, 0.0, _body_pose.z + grid_vibe_roll)
 
+	var target_tunnel_lf := 1.0 if _in_tunnel else 0.0
+	if absf(_tunnel_light_factor - target_tunnel_lf) > 0.001:
+		_tunnel_light_factor = move_toward(_tunnel_light_factor, target_tunnel_lf, delta * 3.8)
+	var eff_lf := maxf(_ambient_lights_factor, _tunnel_light_factor)
+	var reversing_now := (not grid_staging) and (current_gear < 0 or _is_reversing)
 	if is_inside_tree():
-		_apply_brake_lights(braking)
+		_sync_car_lights(eff_lf, braking, reversing_now)
 
 	# NFS17 RaycastWheel visual update (`0x11b490`): blends front wheel steering with drift counter-steer
 	# + NFS17 launch wheelspin (extra rear angular velocity during standing-start bite & final pre-GO strain).
@@ -2267,10 +2492,11 @@ func _process(delta: float) -> void:
 func _update_ground_surface(delta: float) -> void:
 	var query_interval := 3 if is_player else 10
 	_surf_query_tick = (_surf_query_tick + 1) % query_interval
-	if _surf_query_tick == 0 and _track_builder != null and _rain_wetness > 0.05:
-		_in_tunnel_spray_dry = _track_builder.is_position_in_tunnel(global_position, _track_hint_idx)
-	elif _rain_wetness <= 0.05:
-		_in_tunnel_spray_dry = false
+	if _surf_query_tick == 0 and _track_builder != null:
+		_in_tunnel = _track_builder.is_position_in_tunnel(global_position, _track_hint_idx)
+	elif _track_builder == null:
+		_in_tunnel = false
+	_in_tunnel_spray_dry = _in_tunnel and _rain_wetness > 0.05
 	if is_on_floor() and _surf_query_tick == 0 and get_world_3d() != null:
 		var detected := ""
 		var space := get_world_3d().direct_space_state
@@ -2278,6 +2504,7 @@ func _update_ground_surface(delta: float) -> void:
 			global_position + Vector3(0.0, 0.75, 0.0),
 			global_position + Vector3(0.0, -1.45, 0.0)
 		)
+		q.collision_mask = 1
 		q.exclude = [get_rid()]
 		var hit := space.intersect_ray(q)
 		if not hit.is_empty():
@@ -2408,135 +2635,35 @@ func _rig_car_wheels(visual_root: Node3D) -> void:
 		})
 
 
-func _collect_brake_lights(root: Node) -> void:
-	if root == null:
+func _sync_car_lights(
+	eff_lf: float, braking: bool, reversing: bool, force: bool = false
+) -> void:
+	var lf := clampf(eff_lf, 0.0, 1.0)
+	var lf_changed := absf(_last_synced_lf - lf) >= 0.015
+	if (
+		not force
+		and _lights_state_initialized
+		and not lf_changed
+		and _brake_active_state == braking
+		and _reverse_active_state == reversing
+	):
 		return
-	var stack: Array[Node] = [root]
-	while not stack.is_empty():
-		var cur: Node = stack.pop_back()
-		if cur is MeshInstance3D:
-			var mi := cur as MeshInstance3D
-			if mi.mesh != null:
-				var nlow := mi.name.to_lower()
-				if nlow.contains("lights_brakes"):
-					var mat := _clone_surface_material(mi, 0)
-					if mat != null:
-						_brake_lights.append({"kind": "overlay_brake", "mesh": mi, "mat": mat})
-				elif nlow.contains("lights_position_back"):
-					var mat := _clone_surface_material(mi, 0)
-					if mat != null:
-						_brake_lights.append({"kind": "position_back", "mesh": mi, "mat": mat})
-				elif nlow.contains("lights_position_front_and_back"):
-					var mat := _clone_surface_material(mi, 0)
-					if mat != null:
-						mat.albedo_color = Color(0.88, 0.88, 0.88, 0.68)
-						mat.emission_enabled = true
-						mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
-						mat.emission = Color(1.0, 1.0, 1.0, 1.0)
-						mat.emission_energy_multiplier = 0.45
-				else:
-					for s in range(mi.mesh.get_surface_count()):
-						var src := mi.get_active_material(s)
-						if not (src is BaseMaterial3D):
-							continue
-						var mlow := (src as BaseMaterial3D).resource_name.to_lower()
-						var is_tail_lens := (
-							mlow.contains("__brakelight")
-							or mlow == "brakelight"
-							or mlow.contains("taillight")
-						)
-						if not is_tail_lens:
-							continue
-						var mat := _clone_surface_material(mi, s)
-						if mat != null:
-							var em_tex := _get_red_emission_mask(mat.albedo_texture)
-							if em_tex != null:
-								mat.emission_texture = em_tex
-							_brake_lights.append({"kind": "lens_emissive", "mesh": mi, "mat": mat})
-		for child in cur.get_children():
-			stack.push_back(child)
-
-
-func _clone_surface_material(mi: MeshInstance3D, surf_idx: int) -> BaseMaterial3D:
-	var src := mi.get_active_material(surf_idx)
-	if not (src is BaseMaterial3D):
-		return null
-	var cloned := (src as BaseMaterial3D).duplicate() as BaseMaterial3D
-	mi.set_surface_override_material(surf_idx, cloned)
-	return cloned
-
-
-func _get_red_emission_mask(src_tex: Texture2D) -> Texture2D:
-	if src_tex == null:
-		return null
-	var key := src_tex.resource_path if not src_tex.resource_path.is_empty() else str(src_tex.get_rid().get_id())
-	if _brakelight_em_cache.has(key):
-		return _brakelight_em_cache[key] as Texture2D
-	var img := src_tex.get_image()
-	if img == null or img.is_empty():
-		return src_tex
-	if img.is_compressed():
-		img.decompress()
-	img.convert(Image.FORMAT_RGBA8)
-	var w := img.get_width()
-	var h := img.get_height()
-	var out_img := Image.create(w, h, false, Image.FORMAT_RGBA8)
-	for y in range(h):
-		for x in range(w):
-			var c := img.get_pixel(x, y)
-			var redness := clampf((c.r - maxf(c.g, c.b) - 0.12) / 0.35, 0.0, 1.0)
-			if redness > 0.01:
-				out_img.set_pixel(x, y, Color(c.r * redness, c.g * redness * 0.45, c.b * redness * 0.25, 1.0))
-			else:
-				out_img.set_pixel(x, y, Color(0.0, 0.0, 0.0, 1.0))
-	var out_tex := ImageTexture.create_from_image(out_img)
-	_brakelight_em_cache[key] = out_tex
-	return out_tex
-
-
-func _apply_brake_lights(braking: bool) -> void:
-	if _brake_state_initialized and _brake_active_state == braking:
-		return
-	_brake_state_initialized = true
+	_lights_state_initialized = true
 	_brake_active_state = braking
-	for entry in _brake_lights:
-		var kind: String = str(entry["kind"])
-		var mi := entry["mesh"] as MeshInstance3D
-		var mat := entry["mat"] as BaseMaterial3D
-		if mi == null or mat == null:
-			continue
-		if kind == "overlay_brake":
-			mi.visible = braking
-			if braking:
-				mat.albedo_color = Color(1.0, 0.88, 0.86, 1.0)
-				mat.emission_enabled = true
-				mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
-				mat.emission = Color(1.0, 0.22, 0.14, 1.0)
-				mat.emission_energy_multiplier = 4.2
-		elif kind == "position_back":
-			mi.visible = true
-			mat.emission_enabled = true
-			mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
-			if braking:
-				mat.albedo_color = Color(1.0, 0.88, 0.86, 1.0)
-				mat.emission = Color(1.0, 0.22, 0.14, 1.0)
-				mat.emission_energy_multiplier = 4.2 if _is_night_mode else 3.0
-			else:
-				mat.albedo_color = Color(0.75, 0.22, 0.18, 0.72) if _is_night_mode else Color(0.62, 0.20, 0.18, 0.55)
-				mat.emission = Color(0.95, 0.14, 0.08, 1.0)
-				mat.emission_energy_multiplier = 1.35 if _is_night_mode else 0.50
-		elif kind == "lens_emissive":
-			mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
-			if braking:
-				mat.emission_enabled = true
-				mat.emission = Color(1.0, 0.16, 0.06, 1.0)
-				mat.emission_energy_multiplier = 4.8 if _is_night_mode else 4.0
-			elif _is_night_mode:
-				mat.emission_enabled = true
-				mat.emission = Color(0.95, 0.12, 0.06, 1.0)
-				mat.emission_energy_multiplier = 0.95
-			else:
-				# On Web, keep the same shader when a car first brakes in daylight.
-				# Zero energy turns the lens off without relinking the program.
-				mat.emission_enabled = OS.has_feature("web")
-				mat.emission_energy_multiplier = 0.0
+	_reverse_active_state = reversing
+	_lights_factor = lf
+	_is_night_mode = lf >= 0.35
+
+	if force or lf_changed:
+		_last_synced_lf = lf
+		var show_fx := lf > 0.03
+		if _night_fx_root != null and is_instance_valid(_night_fx_root):
+			_night_fx_root.visible = show_fx
+		if _night_front_flare_mat != null:
+			_night_front_flare_mat.set_shader_parameter("intensity", lf)
+		for spot in _headlights:
+			if is_instance_valid(spot):
+				_set_headlight(spot, lf)
+
+	if _light_controller != null:
+		_light_controller.update(lf, braking, reversing, force)

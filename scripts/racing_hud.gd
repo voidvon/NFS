@@ -6,6 +6,9 @@ signal pause_pressed
 const REF_W: float = 1344.0
 const REF_H: float = 756.0
 const NITRO_SEGMENTS: int = 4
+const PAUSE_BTN_SIZE: float = 48.0
+const PAUSE_RIGHT_MARGIN: float = 72.0
+const PAUSE_TOP_MARGIN: float = 12.0
 
 const HUD_FONT_PATH: String = "res://resources/hud_numeric_font.tres"
 const START_PREROLL_SEC: float = 0.28
@@ -126,8 +129,8 @@ func _layout_children() -> void:
 		minimap.position = Vector2(45.0 * s, _minimap_top_y(s))
 		minimap.size = Vector2(map_sz, map_sz)
 	if _pause_btn != null:
-		var hit := 48.0 * s
-		_pause_btn.position = Vector2(size.x - 62.0 * s, 12.0 * s)
+		var hit := PAUSE_BTN_SIZE * s
+		_pause_btn.position = Vector2(size.x - (PAUSE_RIGHT_MARGIN + PAUSE_BTN_SIZE) * s, PAUSE_TOP_MARGIN * s)
 		_pause_btn.size = Vector2(hit, hit)
 
 
@@ -146,6 +149,16 @@ func configure_mode(
 func set_time_label(p_time_label: String) -> void:
 	if p_time_label != time_label:
 		time_label = p_time_label
+		queue_redraw()
+
+
+func set_pause_button_enabled(enabled: bool) -> void:
+	if _pause_btn != null:
+		_pause_btn.disabled = not enabled
+		_pause_btn.visible = enabled
+		if not enabled:
+			_pause_hovered = false
+			_pause_down = false
 		queue_redraw()
 
 
@@ -1307,8 +1320,13 @@ func _draw_pause_icon(w: float, s: float) -> void:
 	var bar_w := 5.6 * s
 	var bar_h := 20.0 * s
 	var gap := 5.6 * s
-	var x0 := w - 45.0 * s
-	var y0 := 25.5 * s
+	var icon_w := bar_w * 2.0 + gap
+	var center := Vector2(
+		w - (PAUSE_RIGHT_MARGIN + PAUSE_BTN_SIZE * 0.5) * s,
+		(PAUSE_TOP_MARGIN + PAUSE_BTN_SIZE * 0.5) * s
+	)
+	var x0 := center.x - icon_w * 0.5
+	var y0 := center.y - bar_h * 0.5
 	var alpha := 1.0 if (_pause_hovered or _pause_down) else 0.90
 	var scale_boost := 0.94 if _pause_down else (1.06 if _pause_hovered else 1.0)
 	var bw := bar_w * scale_boost

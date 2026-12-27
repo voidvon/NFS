@@ -44,11 +44,28 @@ var _shake_to: Vector2 = Vector2.ZERO
 var _shake_rng := RandomNumberGenerator.new()
 var _initialized: bool = false
 
+# Post-race hero close-up orbit state
+var _finish_mode: bool = false
+var _finish_time: float = 0.0
+var _finish_side: float = 1.0
+var _finish_from_hood: bool = false
+var _finish_entry_pos_rel: Vector3 = Vector3.ZERO
+var _finish_entry_look_rel: Vector3 = Vector3.ZERO
+var _finish_entry_fov: float = 56.0
+var _finish_panel_open: bool = false
+var _finish_panel_blend: float = 0.0
+var _finish_smooth_yaw: float = 0.0
+var _finish_smooth_pos: Vector3 = Vector3.ZERO
+var _finish_smooth_look: Vector3 = Vector3.ZERO
+var _finish_orbit_phase: float = 0.0
+
 
 func _ready() -> void:
-	# Run strictly AFTER ArcadeCar._physics_process so camera never trails by 1 extra tick.
+	# Run strictly AFTER ArcadeCar._physics_process (0) and CarCollisionSolver (5)
+	# so camera never trails by 1 extra tick.
 	process_physics_priority = 10
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_ON
+	_probe_ray.collision_mask = 1
 	_shake_rng.seed = 0x17A5F017
 	_build_presets()
 	view_mode = clampi(GameState.camera_view_mode, 0, maxi(_presets.size() - 1, 0))
@@ -148,6 +165,8 @@ func set_target(car: ArcadeCar) -> void:
 
 
 func cycle_view() -> int:
+	if _finish_mode:
+		return view_mode
 	view_mode = (view_mode + 1) % _presets.size()
 	GameState.set_camera_view_mode(view_mode)
 	if _initialized and target != null and is_instance_valid(target):
@@ -194,6 +213,58 @@ func snap_immediately() -> void:
 	look_at_from_position(pose["pos"], pose["look"], Vector3.UP)
 	reset_physics_interpolation()
 	_initialized = true
+
+
+func enter_finish_closeup(preferred_side: float = 1.0) -> void:
+	if target == null or not is_instance_valid(target):
+		return
+	if _presets.is_empty():
+		_build_presets()
+	var preset: Dictionary = _presets[view_mode]
+	_finish_from_hood = bool(preset.get("is_hood", false))
+	_finish_side = 1.0 if preferred_side >= 0.0 else -1.0
+	_finish_mode = true
+	_finish_time = 0.0
+	_finish_panel_open = false
+	_finish_panel_blend = 0.0
+	_finish_orbit_phase = 0.0
+	_finish_smooth_yaw = target.get_heading_rad()
+	_smooth_anchor_y = target.get_camera_anchor().y
+	_prev_anchor_y = _smooth_anchor_y
+	_smooth_anchor_vy = 0.0
+	var origin := Vector3(target.global_position.x, _smooth_anchor_y, target.global_position.z)
+	var cur_look := global_position + (-global_transform.basis.z) * 6.0
+	_finish_entry_pos_rel = global_position - origin
+	_finish_entry_look_rel = cur_look - origin
+	_finish_entry_fov = fov
+	if _finish_from_hood:
+		# Cut cleanly to an exterior low rear-quarter close-up instead of sweeping through the cabin.
+		var init_pose := _compute_finish_pose(0.0, 0.0, 0.0)
+		_finish_smooth_pos = init_pose["pos"] as Vector3
+		_finish_smooth_look = init_pose["look"] as Vector3
+		_smooth_fov = 46.0
+		fov = _smooth_fov
+		look_at_from_position(_finish_smooth_pos, _finish_smooth_look, Vector3.UP)
+		reset_physics_interpolation()
+	else:
+		_finish_smooth_pos = global_position
+		_finish_smooth_look = cur_look
+
+
+func set_finish_panel_open(opened: bool) -> void:
+	_finish_panel_open = opened
+
+
+func exit_finish_closeup() -> void:
+	_finish_mode = false
+	_finish_time = 0.0
+	_finish_panel_open = false
+	_finish_panel_blend = 0.0
+	_finish_orbit_phase = 0.0
+
+
+func is_finish_closeup() -> bool:
+	return _finish_mode
 
 
 static func _slerp_dir_xz(a: Vector3, b: Vector3, w: float) -> Vector3:
@@ -406,6 +477,9 @@ func _physics_process(delta: float) -> void:
 	if not _initialized:
 		snap_immediately()
 		return
+	if _finish_mode:
+		_update_finish_closeup(delta)
+		return
 
 	var preset: Dictionary = _presets[view_mode]
 	var is_hood := bool(preset["is_hood"])
@@ -593,3 +667,136 @@ func _compute_pose(
 	var pos := origin - pitched_fwd * back + pitched_up * eff_height + lat_vec * lat_from_sc
 	var look := origin + pitched_up * look_y + lat_vec * lat_at_sc
 	return {"pos": pos, "look": look, "back": back}
+
+
+func _resolve_finish_camera_clearance(car_origin: Vector3, desired_pos: Vector3) -> Vector3:
+	var out := desired_pos
+	if target == null or target.get_world_3d() == null:
+		return out
+	var space := target.get_world_3d().direct_space_state
+	if space == null:
+		return out
+
+	_probe_ray.exclude = [target.get_rid()]
+
+	# 1. Pull camera inward if a static guardrail, tunnel wall, or cliff lies between car and camera.
+	var pivot := car_origin + Vector3(0.0, 0.78, 0.0)
+	var to_cam := out - pivot
+	var dist := to_cam.length()
+	if dist > 0.5:
+		var dir := to_cam / dist
+		_probe_ray.from = pivot + dir * 0.65
+		_probe_ray.to = out + dir * 0.25
+		var wall_hit := space.intersect_ray(_probe_ray)
+		if not wall_hit.is_empty():
+			var col: Object = wall_hit.get("collider")
+			if col != null and not (col is ArcadeCar):
+				var hit_p: Vector3 = wall_hit.get("position", out)
+				var safe_d := clampf(pivot.distance_to(hit_p) - 0.45, 2.75, dist)
+				out = pivot + dir * safe_d
+
+	# 2. Enforce clean ground clearance above road/terrain beneath camera.
+	_probe_ray.from = Vector3(out.x, out.y + 1.8, out.z)
+	_probe_ray.to = Vector3(out.x, out.y - 1.5, out.z)
+	var g_hit := space.intersect_ray(_probe_ray)
+	if not g_hit.is_empty():
+		var gcol: Object = g_hit.get("collider")
+		var gn: Vector3 = g_hit.get("normal", Vector3.UP)
+		if gcol != null and not (gcol is ArcadeCar) and gn.y > 0.60 and str(gcol.get_meta("surface_type", "")) != "wall":
+			out.y = maxf(out.y, (g_hit.get("position", out) as Vector3).y + 0.50)
+
+	return out
+
+
+func _compute_finish_pose(t_sec: float, orbit_phase: float, panel_blend: float) -> Dictionary:
+	var raw_origin := target.global_position
+	var origin := Vector3(raw_origin.x, _smooth_anchor_y, raw_origin.z)
+	var car_fwd := Vector3(-sin(_finish_smooth_yaw), 0.0, -cos(_finish_smooth_yaw))
+	var car_right := Vector3(cos(_finish_smooth_yaw), 0.0, -sin(_finish_smooth_yaw))
+
+	# Smooth 3-act close-up sweep:
+	# - Act 1 (0..2.35s): sweeps from rear-quarter -> tight low flank close-up (3.85m, 0.88m high)
+	#   while car auto-brakes -> hero front-3/4 close-up (~130 deg, 4.40m).
+	# - Act 2 (standstill hold & panel open): gentle showroom orbit around front-3/4,
+	#   smoothly framing the car into the open right 60% of the screen beside FinishOverlay.
+	var u_sweep := clampf(t_sec / 2.35, 0.0, 1.0)
+	var ease_sweep := 1.0 - pow(1.0 - u_sweep, 2.6)
+	var flank_bell := sin(u_sweep * PI)
+	var drift_wave := sin(orbit_phase * 0.36) * 0.22 * smoothstep(1.85, 3.10, t_sec)
+	var azim := lerpf(0.42, 2.26, ease_sweep) + drift_wave
+
+	var base_radius := lerpf(4.78, 4.65, ease_sweep) - 0.34 * flank_bell
+	var radius := lerpf(base_radius, 5.45, panel_blend)
+	var base_height := lerpf(1.20, 1.14, ease_sweep) - 0.22 * flank_bell
+	var height := lerpf(base_height, 1.24, panel_blend)
+
+	var offset_dir := (-car_fwd * cos(azim) + car_right * (_finish_side * sin(azim))).normalized()
+	var slope_rad := clampf(target.get_road_pitch_rad(), deg_to_rad(-14.0), deg_to_rad(14.0))
+	var slope_dy := offset_dir.dot(car_fwd) * sin(slope_rad) * radius
+
+	var desired_pos := origin + offset_dir * radius + Vector3(0.0, height + slope_dy, 0.0)
+	var safe_pos := _resolve_finish_camera_clearance(origin, desired_pos)
+
+	var look_y := lerpf(0.64, 0.58, ease_sweep)
+	var base_look := origin + car_fwd * (0.16 * ease_sweep) + Vector3(0.0, look_y, 0.0)
+	if panel_blend > 0.001:
+		var view_fwd_xz := base_look - safe_pos
+		view_fwd_xz.y = 0.0
+		if view_fwd_xz.length_squared() > 1e-4:
+			var cam_right_xz := view_fwd_xz.normalized().cross(Vector3.UP).normalized()
+			var vp_sz := get_viewport().get_visible_rect().size if get_viewport() != null else Vector2(1344.0, 756.0)
+			var aspect := vp_sz.x / maxf(vp_sz.y, 1.0)
+			var aspect_scale := clampf((aspect - 1.25) / 0.52, 0.28, 1.0)
+			base_look -= cam_right_xz * (1.02 * aspect_scale * panel_blend)
+
+	var roll_rad := deg_to_rad(1.65) * flank_bell * _finish_side * (1.0 - panel_blend)
+	return {"pos": safe_pos, "look": base_look, "roll": roll_rad}
+
+
+func _update_finish_closeup(delta: float) -> void:
+	_finish_time += delta
+	if _finish_time > 1.85:
+		_finish_orbit_phase += delta
+
+	var anchor := target.get_camera_anchor()
+	var meas_vy := clampf((anchor.y - _prev_anchor_y) / maxf(delta, 0.001), -12.0, 12.0)
+	_prev_anchor_y = anchor.y
+	_smooth_anchor_vy = lerpf(_smooth_anchor_vy, meas_vy, 1.0 - exp(-12.0 * delta))
+	_smooth_anchor_y += _smooth_anchor_vy * delta
+	_smooth_anchor_y = lerpf(_smooth_anchor_y, anchor.y, 1.0 - exp(-18.0 * delta))
+	_smooth_anchor_y = clampf(_smooth_anchor_y, anchor.y - 0.30, anchor.y + 0.30)
+
+	_finish_smooth_yaw = lerp_angle(_finish_smooth_yaw, target.get_heading_rad(), 1.0 - exp(-5.5 * delta))
+	var panel_goal := 1.0 if _finish_panel_open else 0.0
+	_finish_panel_blend = lerpf(_finish_panel_blend, panel_goal, 1.0 - exp(-4.8 * delta))
+
+	var pose := _compute_finish_pose(_finish_time, _finish_orbit_phase, _finish_panel_blend)
+	var goal_pos: Vector3 = pose["pos"] as Vector3
+	var goal_look: Vector3 = pose["look"] as Vector3
+	var goal_roll: float = float(pose["roll"])
+
+	var origin := Vector3(target.global_position.x, _smooth_anchor_y, target.global_position.z)
+	if not _finish_from_hood and _finish_time < 0.58:
+		var u_in := clampf(_finish_time / 0.58, 0.0, 1.0)
+		var e_in := u_in * u_in * (3.0 - 2.0 * u_in)
+		var entry_pos_now := origin + _finish_entry_pos_rel
+		var entry_look_now := origin + _finish_entry_look_rel
+		var cur_pos := entry_pos_now.lerp(goal_pos, e_in)
+		var cur_look := entry_look_now.lerp(goal_look, e_in)
+		_finish_smooth_pos = _resolve_finish_camera_clearance(origin, cur_pos)
+		_finish_smooth_look = cur_look
+	else:
+		var pos_k := 1.0 - exp(-9.5 * delta)
+		var look_k := 1.0 - exp(-11.0 * delta)
+		_finish_smooth_pos = _finish_smooth_pos.lerp(goal_pos, pos_k)
+		_finish_smooth_look = _finish_smooth_look.lerp(goal_look, look_k)
+
+	_smooth_roll = lerpf(_smooth_roll, goal_roll, 1.0 - exp(-6.0 * delta))
+	look_at_from_position(_finish_smooth_pos, _finish_smooth_look, Vector3.UP)
+	if absf(_smooth_roll) > 0.0005:
+		var view_fwd := -global_transform.basis.z
+		global_transform.basis = global_transform.basis.rotated(view_fwd, -_smooth_roll)
+
+	var target_fov := lerpf(42.0, 44.0, _finish_panel_blend)
+	_smooth_fov = lerpf(_smooth_fov, target_fov, 1.0 - exp(-5.2 * delta))
+	fov = _smooth_fov

@@ -7,6 +7,8 @@ signal home_requested
 
 const ICON_RACE_FLAG: Texture2D = preload("res://assets/ui/home/icon_race_flag.svg")
 const COLOR_CORAL := Color(0.961, 0.435, 0.255, 1.0)
+const INPUT_GUARD_SEC: float = 0.48
+const LETTERBOX_H: float = 30.0
 
 var _styles: Dictionary = {}
 var _root: Control
@@ -14,6 +16,15 @@ var _backdrop: TextureRect
 var _shortcuts_anchor: Control
 var _shortcuts_card: PanelContainer
 var _shortcuts_row: HBoxContainer
+
+var _banner_root: Control
+var _banner_top_bar: ColorRect
+var _banner_bot_bar: ColorRect
+var _banner_card_anchor: CenterContainer
+var _banner_card: PanelContainer
+var _banner_eyebrow: Label
+var _banner_title: Label
+var _banner_sub: Label
 
 var _header_card: Control
 var _header_accent: ColorRect
@@ -31,12 +42,15 @@ var _time_val_label: Label
 var _car_val_label: Label
 
 var _slide_nodes: Array[Control] = []
+var _action_buttons: Array[Button] = []
 var _bound_hud_nodes: Array[CanvasItem] = []
 
 var _is_open: bool = false
 var _is_animating: bool = false
+var _input_guard_timer: float = 0.0
 var _anim_tween: Tween = null
 var _hud_tween: Tween = null
+var _banner_tween: Tween = null
 
 
 func _ready() -> void:
@@ -56,23 +70,36 @@ func _ready() -> void:
 		)
 	)
 	_root.visible = false
+	if _banner_root != null:
+		_banner_root.visible = false
+
+
+func _process(delta: float) -> void:
+	if _input_guard_timer > 0.0:
+		_input_guard_timer = maxf(0.0, _input_guard_timer - delta)
+		if _input_guard_timer <= 0.0:
+			_set_action_buttons_interactive(true)
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not _is_open:
 		return
+	var guarded := _input_guard_timer > 0.0 or _is_animating
 	if event.is_action_pressed("game_pause"):
-		_on_home()
+		if not guarded:
+			_on_home()
 		get_viewport().set_input_as_handled()
 	elif event is InputEventKey:
 		var k := event as InputEventKey
 		if not k.pressed or k.echo:
 			return
 		if k.keycode == KEY_ENTER or k.keycode == KEY_KP_ENTER:
-			_on_retry()
+			if not guarded:
+				_on_retry()
 			get_viewport().set_input_as_handled()
 		elif k.keycode == KEY_S:
-			_on_stages()
+			if not guarded:
+				_on_stages()
 			get_viewport().set_input_as_handled()
 
 
@@ -85,6 +112,74 @@ func bind_hud_nodes(nodes: Array[CanvasItem]) -> void:
 
 func is_open() -> bool:
 	return _is_open
+
+
+func is_input_guarded() -> bool:
+	return _input_guard_timer > 0.0
+
+
+func begin_finish_sequence(info: Dictionary) -> void:
+	var timed_out := bool(info.get("timed_out", false))
+	var passed := bool(info.get("passed", false))
+	var rank := int(info.get("rank", 1))
+	var total := maxi(int(info.get("total_racers", 6)), 1)
+	var elapsed_str := str(info.get("elapsed_str", "00:00.0"))
+	var stage_title := str(info.get("stage_title", "01 · 鹭岛赛事"))
+	var accent := SlideMenuKit.COLOR_CYAN if passed else COLOR_CORAL
+
+	var banner_sb := SlideMenuKit.make_flat(Color(0.032, 0.044, 0.068, 0.84), 4, 0, accent)
+	banner_sb.content_margin_left = 22.0
+	banner_sb.content_margin_right = 24.0
+	banner_sb.content_margin_top = 12.0
+	banner_sb.content_margin_bottom = 12.0
+	_banner_card.add_theme_stylebox_override("panel", banner_sb)
+
+	_banner_eyebrow.add_theme_color_override("font_color", accent)
+	if timed_out:
+		_banner_eyebrow.text = "TIME EXPIRED"
+		_banner_title.text = "时间耗尽"
+		_banner_sub.text = "未在限时内完赛  ·  %s" % stage_title
+	else:
+		_banner_eyebrow.text = "GOAL ACHIEVED" if passed else "RACE FINISHED"
+		_banner_title.text = "冲线完成"
+		_banner_sub.text = "第 %d 名 / %d  ·  用时 %s" % [rank, total, elapsed_str]
+
+	_fade_bound_hud(false)
+	if _banner_tween != null and _banner_tween.is_valid():
+		_banner_tween.kill()
+
+	_banner_root.visible = true
+	_banner_root.modulate.a = 1.0
+	_banner_top_bar.offset_bottom = 0.0
+	_banner_bot_bar.offset_top = 0.0
+	_banner_card_anchor.position.y = 30.0
+	_banner_card.modulate.a = 0.0
+
+	_banner_tween = _new_tween().set_parallel(true)
+	_t(_banner_tween, _banner_top_bar, "offset_bottom", LETTERBOX_H, 0.34, 0.0, Tween.EASE_OUT, Tween.TRANS_EXPO)
+	_t(_banner_tween, _banner_bot_bar, "offset_top", -LETTERBOX_H, 0.34, 0.0, Tween.EASE_OUT, Tween.TRANS_EXPO)
+	_t(_banner_tween, _banner_card_anchor, "position:y", 48.0, 0.38, 0.05, Tween.EASE_OUT, Tween.TRANS_EXPO)
+	_t(_banner_tween, _banner_card, "modulate:a", 1.0, 0.24, 0.05)
+
+
+func _fade_out_finish_banner() -> void:
+	if _banner_root == null or not _banner_root.visible:
+		return
+	if _banner_tween != null and _banner_tween.is_valid():
+		_banner_tween.kill()
+	_banner_tween = _new_tween().set_parallel(true)
+	_t(_banner_tween, _banner_card_anchor, "position:y", 28.0, 0.20, 0.0, Tween.EASE_IN, Tween.TRANS_QUAD)
+	_t(_banner_tween, _banner_card, "modulate:a", 0.0, 0.18, 0.0, Tween.EASE_IN)
+	_t(_banner_tween, _banner_top_bar, "offset_bottom", 0.0, 0.24, 0.0, Tween.EASE_IN_OUT)
+	_t(_banner_tween, _banner_bot_bar, "offset_top", 0.0, 0.24, 0.0, Tween.EASE_IN_OUT)
+	_banner_tween.chain().tween_callback(func() -> void: _banner_root.visible = false)
+
+
+func _set_action_buttons_interactive(interactive: bool) -> void:
+	var mode := Control.MOUSE_FILTER_STOP if interactive else Control.MOUSE_FILTER_IGNORE
+	for btn in _action_buttons:
+		if is_instance_valid(btn):
+			btn.mouse_filter = mode
 
 
 func show_result(info: Dictionary) -> void:
@@ -151,7 +246,10 @@ func show_result(info: Dictionary) -> void:
 
 	_is_open = true
 	_is_animating = true
+	_input_guard_timer = INPUT_GUARD_SEC
+	_set_action_buttons_interactive(false)
 	_root.visible = true
+	_fade_out_finish_banner()
 	_fade_bound_hud(false)
 
 	if _anim_tween != null and _anim_tween.is_valid():
@@ -189,9 +287,15 @@ func close_instant() -> void:
 		_anim_tween.kill()
 	if _hud_tween != null and _hud_tween.is_valid():
 		_hud_tween.kill()
+	if _banner_tween != null and _banner_tween.is_valid():
+		_banner_tween.kill()
 	_is_open = false
 	_is_animating = false
+	_input_guard_timer = 0.0
+	_set_action_buttons_interactive(true)
 	_root.visible = false
+	if _banner_root != null:
+		_banner_root.visible = false
 	for n in _bound_hud_nodes:
 		if is_instance_valid(n):
 			n.modulate.a = 1.0
@@ -220,7 +324,7 @@ func _exit_to_scene(on_ready: Callable) -> void:
 
 
 func _on_retry() -> void:
-	if not _is_open or LoadingOverlay.is_showing() or GameState.is_transition_in_progress():
+	if not _is_open or _input_guard_timer > 0.0 or LoadingOverlay.is_showing() or GameState.is_transition_in_progress():
 		return
 	_is_open = false
 	AudioManager.play_ui_click()
@@ -228,7 +332,7 @@ func _on_retry() -> void:
 
 
 func _on_stages() -> void:
-	if not _is_open or LoadingOverlay.is_showing() or GameState.is_transition_in_progress():
+	if not _is_open or _input_guard_timer > 0.0 or LoadingOverlay.is_showing() or GameState.is_transition_in_progress():
 		return
 	_is_open = false
 	AudioManager.play_ui_click()
@@ -236,7 +340,7 @@ func _on_stages() -> void:
 
 
 func _on_home() -> void:
-	if not _is_open or LoadingOverlay.is_showing() or GameState.is_transition_in_progress():
+	if not _is_open or _input_guard_timer > 0.0 or LoadingOverlay.is_showing() or GameState.is_transition_in_progress():
 		return
 	_is_open = false
 	AudioManager.play_ui_back()
@@ -300,6 +404,8 @@ func _sync_shortcuts_dock() -> void:
 
 
 func _build_ui() -> void:
+	_build_finish_banner_ui()
+
 	_root = Control.new()
 	_root.name = "FinishOverlayRoot"
 	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -312,6 +418,80 @@ func _build_ui() -> void:
 	_shortcuts_anchor = strip["anchor"] as Control
 	_shortcuts_card = strip["card"] as PanelContainer
 	_shortcuts_row = strip["row"] as HBoxContainer
+
+
+func _build_finish_banner_ui() -> void:
+	_banner_root = Control.new()
+	_banner_root.name = "FinishCinematicBanner"
+	_banner_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_banner_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_banner_root)
+
+	_banner_top_bar = ColorRect.new()
+	_banner_top_bar.anchor_left = 0.0
+	_banner_top_bar.anchor_right = 1.0
+	_banner_top_bar.anchor_top = 0.0
+	_banner_top_bar.anchor_bottom = 0.0
+	_banner_top_bar.offset_top = 0.0
+	_banner_top_bar.offset_bottom = 0.0
+	_banner_top_bar.color = Color(0.016, 0.024, 0.040, 0.86)
+	_banner_top_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_banner_root.add_child(_banner_top_bar)
+
+	_banner_bot_bar = ColorRect.new()
+	_banner_bot_bar.anchor_left = 0.0
+	_banner_bot_bar.anchor_right = 1.0
+	_banner_bot_bar.anchor_top = 1.0
+	_banner_bot_bar.anchor_bottom = 1.0
+	_banner_bot_bar.offset_top = 0.0
+	_banner_bot_bar.offset_bottom = 0.0
+	_banner_bot_bar.color = Color(0.016, 0.024, 0.040, 0.86)
+	_banner_bot_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_banner_root.add_child(_banner_bot_bar)
+
+	_banner_card_anchor = CenterContainer.new()
+	_banner_card_anchor.name = "FinishCalloutAnchor"
+	_banner_card_anchor.anchor_left = 0.0
+	_banner_card_anchor.anchor_right = 1.0
+	_banner_card_anchor.anchor_top = 0.0
+	_banner_card_anchor.anchor_bottom = 0.0
+	_banner_card_anchor.offset_top = 48.0
+	_banner_card_anchor.offset_bottom = 176.0
+	_banner_card_anchor.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_banner_root.add_child(_banner_card_anchor)
+
+	_banner_card = PanelContainer.new()
+	_banner_card.name = "FinishCalloutCard"
+	_banner_card.custom_minimum_size = Vector2(360.0, 0.0)
+	_banner_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_banner_card_anchor.add_child(_banner_card)
+
+	var vb := VBoxContainer.new()
+	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	vb.add_theme_constant_override("separation", 3)
+	_banner_card.add_child(vb)
+
+	_banner_eyebrow = SlideMenuKit.make_label(
+		"RACE FINISHED", SlideMenuKit.SUB_FONT, 12, SlideMenuKit.COLOR_CYAN
+	)
+	_banner_eyebrow.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(_banner_eyebrow)
+
+	_banner_title = SlideMenuKit.make_label("冲线完成", SlideMenuKit.TITLE_FONT, 34, Color.WHITE)
+	_banner_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_banner_title.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.48))
+	_banner_title.add_theme_constant_override("shadow_offset_y", 2)
+	vb.add_child(_banner_title)
+
+	_banner_sub = SlideMenuKit.make_label(
+		"第 1 名 / 6  ·  用时 00:00.0",
+		SlideMenuKit.BODY_FONT,
+		13,
+		Color(0.86, 0.90, 0.96, 0.92)
+	)
+	_banner_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(_banner_sub)
 
 
 func _build_left_stack() -> void:
@@ -359,6 +539,7 @@ func _build_left_stack() -> void:
 		vbox, "返回大厅", "HOME", 52.0, _styles, _on_home, _wire_row_hover
 	)
 	_slide_nodes = [_header_card, _result_card, retry_btn, stages_btn, home_btn]
+	_action_buttons = [retry_btn, stages_btn, home_btn]
 
 
 func _build_header_slot(parent: VBoxContainer) -> void:
