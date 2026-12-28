@@ -25,15 +25,16 @@ const ICON_STAR_EMPTY: Texture2D = preload("res://assets/ui/race_select/icon_sta
 const BASE_DARK_BG := Color(0.067, 0.090, 0.110, 1.0)
 
 const CARD_GAP := 16
-const CARD_SELECTED_H := 170.0
-const CARD_UNSELECTED_H := 134.0
+const CARD_MIN_W := 224.0
+const CARD_SELECTED_H := 212.0
+const CARD_UNSELECTED_H := 166.0
 
-const HERO_SLIDE_OFF_X := -760.0
-const TOP_RIGHT_SLIDE_OFF_X := 360.0
-const BOTTOM_SLIDE_OFF_Y := 260.0
+const HERO_SLIDE_OFF_X := -780.0
+const TOP_RIGHT_SLIDE_OFF_X := 420.0
+const BOTTOM_SLIDE_OFF_Y := 310.0
 
 const HERO_ACCENT_WIDTH := 220.0
-const LOADING_BAR_WIDTH := 580.0
+const LOADING_BAR_WIDTH := UiMotionFxScript.SegmentedLoadingModule.DEFAULT_WIDTH
 const LOADING_SEGMENT_COUNT := 36
 const LOADING_INTRO_SETTLE_SEC := 0.42
 
@@ -121,6 +122,8 @@ var _record_value_label: Label
 var _bottom_anchor: Control
 var _bottom_wrap: Control
 var _section_label: Label
+var _cards_scroll: ScrollContainer
+var _cards_scroll_tween: Tween = null
 var _connector_canvas: Control
 var _cards_row: HBoxContainer
 
@@ -873,7 +876,7 @@ func _build_background_layers() -> void:
 
 	# 4. Left-to-right dark gradient scrim (matches exact dark-left vignette of reference)
 	var left_grad := Gradient.new()
-	left_grad.offsets = PackedFloat32Array([0.0, 0.15, 0.34, 0.56, 1.0])
+	left_grad.offsets = PackedFloat32Array([0.0, 0.15, 0.40, 0.78, 1.0])
 	left_grad.colors = PackedColorArray(
 		[
 			Color(0.063, 0.086, 0.106, 1.0),
@@ -987,12 +990,12 @@ func _build_top_right_controls() -> void:
 	_top_right_nav.name = "TopRightNav"
 	_top_right_nav.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	_top_right_nav.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	_top_right_nav.offset_top = 44.0
-	_top_right_nav.offset_bottom = 92.0
-	_top_right_nav.offset_right = -72.0
-	_top_right_nav.offset_left = -310.0
+	_top_right_nav.offset_top = 34.0
+	_top_right_nav.offset_bottom = 98.0
+	_top_right_nav.offset_right = -56.0
+	_top_right_nav.offset_left = -380.0
 	_top_right_nav.alignment = BoxContainer.ALIGNMENT_END
-	_top_right_nav.add_theme_constant_override("separation", 14)
+	_top_right_nav.add_theme_constant_override("separation", 16)
 	_top_right_anchor.add_child(_top_right_nav)
 
 	var nav_normal := StyleBoxFlat.new()
@@ -1014,10 +1017,10 @@ func _build_top_right_controls() -> void:
 	nav_pressed.border_width_bottom = 1
 	nav_pressed.border_color = Color(0.28, 0.76, 0.74, 0.85)
 
-	# Back to Home button ("← 返回主页") — matched 48px height & sharp white style with Home
+	# Back to Home button ("← 返回主页") — matched 64px height & sharp white style with Home
 	_back_btn = Button.new()
 	_back_btn.name = "BackHomeBtn"
-	_back_btn.custom_minimum_size = Vector2(158.0, 48.0)
+	_back_btn.custom_minimum_size = Vector2(196.0, 64.0)
 	_back_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_back_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_back_btn.focus_mode = Control.FOCUS_NONE
@@ -1037,18 +1040,18 @@ func _build_top_right_controls() -> void:
 	var back_inner := HBoxContainer.new()
 	back_inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	back_inner.alignment = BoxContainer.ALIGNMENT_CENTER
-	back_inner.add_theme_constant_override("separation", 8)
+	back_inner.add_theme_constant_override("separation", 10)
 	back_center.add_child(back_inner)
 
 	var back_arrow_wrap := Control.new()
-	back_arrow_wrap.custom_minimum_size = Vector2(20.0, 20.0)
+	back_arrow_wrap.custom_minimum_size = Vector2(26.0, 26.0)
 	back_arrow_wrap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	back_arrow_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	back_inner.add_child(back_arrow_wrap)
 
 	_back_arrow = TextureRect.new()
 	_back_arrow.position = Vector2(0.0, -1.5)
-	_back_arrow.size = Vector2(20.0, 20.0)
+	_back_arrow.size = Vector2(26.0, 26.0)
 	_back_arrow.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_back_arrow.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_back_arrow.texture = ICON_ARROW_LEFT
@@ -1073,14 +1076,14 @@ func _build_top_right_controls() -> void:
 	_back_lbl.text = back_button_text
 	_back_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_back_lbl.add_theme_font_override("font", UI_BOLD_FONT)
-	_back_lbl.add_theme_font_size_override("font_size", 20)
+	_back_lbl.add_theme_font_size_override("font_size", 26)
 	_back_lbl.add_theme_color_override("font_color", Color(0.067, 0.075, 0.094, 1.0))
 	back_inner.add_child(_back_lbl)
 
-	# Settings gear button — matched 48×48 square & 24×24 icon with Home
+	# Settings gear button — matched 64×64 square & 32×32 icon with Home
 	_settings_btn = Button.new()
 	_settings_btn.name = "SettingsBtn"
-	_settings_btn.custom_minimum_size = Vector2(48.0, 48.0)
+	_settings_btn.custom_minimum_size = Vector2(64.0, 64.0)
 	_settings_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_settings_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_settings_btn.focus_mode = Control.FOCUS_NONE
@@ -1094,11 +1097,11 @@ func _build_top_right_controls() -> void:
 
 	_gear_icon = TextureRect.new()
 	_gear_icon.set_anchors_preset(Control.PRESET_CENTER)
-	_gear_icon.offset_left = -12.0
-	_gear_icon.offset_top = -12.0
-	_gear_icon.offset_right = 12.0
-	_gear_icon.offset_bottom = 12.0
-	_gear_icon.pivot_offset = Vector2(12.0, 12.0)
+	_gear_icon.offset_left = -16.0
+	_gear_icon.offset_top = -16.0
+	_gear_icon.offset_right = 16.0
+	_gear_icon.offset_bottom = 16.0
+	_gear_icon.pivot_offset = Vector2(16.0, 16.0)
 	_gear_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_gear_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_gear_icon.texture = ICON_SETTINGS
@@ -1144,7 +1147,7 @@ func _build_hero_block() -> void:
 	# Cyan architectural accent rail + animated >>> chevrons right above Kicker
 	_hero_accent_fx = Control.new()
 	_hero_accent_fx.name = "HeroAccentFx"
-	_hero_accent_fx.position = Vector2(0.0, 108.0)
+	_hero_accent_fx.position = Vector2(0.0, 72.0)
 	_hero_accent_fx.size = Vector2(HERO_ACCENT_WIDTH, 12.0)
 	_hero_accent_fx.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hero_accent_fx.draw.connect(_draw_hero_accent_fx)
@@ -1153,10 +1156,10 @@ func _build_hero_block() -> void:
 	# Kicker: "01 / 08 · 鹭岛环岛赛事"
 	_kicker_label = Label.new()
 	_kicker_label.name = "KickerLabel"
-	_kicker_label.position = Vector2(0.0, 126.0)
+	_kicker_label.position = Vector2(0.0, 90.0)
 	_kicker_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_kicker_label.add_theme_font_override("font", UI_BOLD_FONT)
-	_kicker_label.add_theme_font_size_override("font_size", 24)
+	_kicker_label.add_theme_font_size_override("font_size", 28)
 	_kicker_label.add_theme_color_override("font_color", Color(0.88, 0.91, 0.95, 0.94))
 	_kicker_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.62))
 	_kicker_label.add_theme_constant_override("shadow_offset_x", 0)
@@ -1167,10 +1170,10 @@ func _build_hero_block() -> void:
 	# Hero Title: "环岛极速赛"
 	_hero_title_label = Label.new()
 	_hero_title_label.name = "HeroTitleLabel"
-	_hero_title_label.position = Vector2(-3.0, 164.0)
+	_hero_title_label.position = Vector2(-3.0, 130.0)
 	_hero_title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hero_title_label.add_theme_font_override("font", TITLE_FONT)
-	_hero_title_label.add_theme_font_size_override("font_size", 104)
+	_hero_title_label.add_theme_font_size_override("font_size", 98)
 	_hero_title_label.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 1.0))
 	_hero_title_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.34))
 	_hero_title_label.add_theme_constant_override("shadow_offset_x", 0)
@@ -1180,10 +1183,10 @@ func _build_hero_block() -> void:
 	# English Subtitle: "ISLAND CIRCUIT · STAGE 01"
 	_subtitle_en_label = Label.new()
 	_subtitle_en_label.name = "SubtitleEnLabel"
-	_subtitle_en_label.position = Vector2(1.0, 282.0)
+	_subtitle_en_label.position = Vector2(1.0, 244.0)
 	_subtitle_en_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_subtitle_en_label.add_theme_font_override("font", UI_BOLD_FONT)
-	_subtitle_en_label.add_theme_font_size_override("font_size", 20)
+	_subtitle_en_label.add_theme_font_size_override("font_size", 24)
 	_subtitle_en_label.add_theme_color_override("font_color", Color(0.82, 0.86, 0.91, 0.92))
 	_subtitle_en_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.62))
 	_subtitle_en_label.add_theme_constant_override("shadow_offset_x", 0)
@@ -1194,7 +1197,7 @@ func _build_hero_block() -> void:
 	# Meta Row: "海滨环岛路 · 全长 4.2 KM · 难度 ★★☆☆☆ · 目标: 前 3 名"
 	_meta_row = HBoxContainer.new()
 	_meta_row.name = "MetaRow"
-	_meta_row.position = Vector2(1.0, 323.0)
+	_meta_row.position = Vector2(1.0, 284.0)
 	_meta_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_meta_row.add_theme_constant_override("separation", 0)
 	_hero_root.add_child(_meta_row)
@@ -1202,7 +1205,7 @@ func _build_hero_block() -> void:
 	_meta_left_label = Label.new()
 	_meta_left_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_meta_left_label.add_theme_font_override("font", UI_FONT)
-	_meta_left_label.add_theme_font_size_override("font_size", 20)
+	_meta_left_label.add_theme_font_size_override("font_size", 24)
 	_meta_left_label.add_theme_color_override("font_color", Color(0.92, 0.95, 0.98, 0.96))
 	_meta_left_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.72))
 	_meta_left_label.add_theme_constant_override("shadow_offset_x", 0)
@@ -1218,13 +1221,13 @@ func _build_hero_block() -> void:
 
 	_stars_row = HBoxContainer.new()
 	_stars_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_stars_row.add_theme_constant_override("separation", 3)
+	_stars_row.add_theme_constant_override("separation", 4)
 	stars_margin.add_child(_stars_row)
 
 	for i in range(5):
 		var star := TextureRect.new()
-		star.custom_minimum_size = Vector2(18.0, 18.0)
-		star.pivot_offset = Vector2(9.0, 9.0)
+		star.custom_minimum_size = Vector2(22.0, 22.0)
+		star.pivot_offset = Vector2(11.0, 11.0)
 		star.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		star.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		star.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1233,7 +1236,7 @@ func _build_hero_block() -> void:
 	_meta_right_label = Label.new()
 	_meta_right_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_meta_right_label.add_theme_font_override("font", UI_FONT)
-	_meta_right_label.add_theme_font_size_override("font_size", 20)
+	_meta_right_label.add_theme_font_size_override("font_size", 24)
 	_meta_right_label.add_theme_color_override("font_color", Color(0.92, 0.95, 0.98, 0.96))
 	_meta_right_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.72))
 	_meta_right_label.add_theme_constant_override("shadow_offset_x", 0)
@@ -1244,9 +1247,9 @@ func _build_hero_block() -> void:
 	# Primary CTA Button: "进入比赛 →"
 	_enter_btn = Button.new()
 	_enter_btn.name = "EnterRaceBtn"
-	_enter_btn.position = Vector2(0.0, 376.0)
-	_enter_btn.size = Vector2(218.0, 62.0)
-	_enter_btn.custom_minimum_size = Vector2(218.0, 62.0)
+	_enter_btn.position = Vector2(0.0, 340.0)
+	_enter_btn.size = Vector2(256.0, 74.0)
+	_enter_btn.custom_minimum_size = Vector2(256.0, 74.0)
 	_enter_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_enter_btn.focus_mode = Control.FOCUS_NONE
 	_enter_btn.pressed.connect(_on_enter_race_pressed)
@@ -1255,22 +1258,22 @@ func _build_hero_block() -> void:
 	# Saved Stage Progress & Best Record card beside CTA button (0px sharp corners)
 	_record_card = PanelContainer.new()
 	_record_card.name = "StageRecordCard"
-	_record_card.position = Vector2(232.0, 376.0)
-	_record_card.custom_minimum_size = Vector2(244.0, 62.0)
+	_record_card.position = Vector2(272.0, 340.0)
+	_record_card.custom_minimum_size = Vector2(348.0, 74.0)
 	_record_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hero_root.add_child(_record_card)
 
 	var rec_vb := VBoxContainer.new()
 	rec_vb.alignment = BoxContainer.ALIGNMENT_CENTER
 	rec_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	rec_vb.add_theme_constant_override("separation", 3)
+	rec_vb.add_theme_constant_override("separation", 4)
 	_record_card.add_child(rec_vb)
 
 	_record_kicker_label = Label.new()
 	_record_kicker_label.text = "关卡进度 · STAGE RECORD"
 	_record_kicker_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_record_kicker_label.add_theme_font_override("font", UI_BOLD_FONT)
-	_record_kicker_label.add_theme_font_size_override("font_size", 11)
+	_record_kicker_label.add_theme_font_size_override("font_size", 19)
 	_record_kicker_label.add_theme_color_override("font_color", Color(0.68, 0.78, 0.86, 0.90))
 	rec_vb.add_child(_record_kicker_label)
 
@@ -1278,7 +1281,7 @@ func _build_hero_block() -> void:
 	_record_value_label.text = "尚未挑战 · 暂无成绩"
 	_record_value_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_record_value_label.add_theme_font_override("font", UI_BOLD_FONT)
-	_record_value_label.add_theme_font_size_override("font_size", 17)
+	_record_value_label.add_theme_font_size_override("font_size", 24)
 	_record_value_label.add_theme_color_override("font_color", Color(0.95, 0.97, 1.0, 0.96))
 	rec_vb.add_child(_record_value_label)
 
@@ -1289,7 +1292,7 @@ func _build_hero_block() -> void:
 		{"node": _subtitle_en_label, "rest_x": 1.0},
 		{"node": _meta_row, "rest_x": 1.0},
 		{"node": _enter_btn, "rest_x": 0.0},
-		{"node": _record_card, "rest_x": 232.0},
+		{"node": _record_card, "rest_x": 272.0},
 	]
 
 	_enter_btn_fx = UiMotionFxScript.attach_card_fx(
@@ -1309,11 +1312,11 @@ func _build_hero_block() -> void:
 	var cta_inner := HBoxContainer.new()
 	cta_inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cta_inner.alignment = BoxContainer.ALIGNMENT_CENTER
-	cta_inner.add_theme_constant_override("separation", 10)
+	cta_inner.add_theme_constant_override("separation", 12)
 	cta_center.add_child(cta_inner)
 
 	_enter_btn_lock = TextureRect.new()
-	_enter_btn_lock.custom_minimum_size = Vector2(20.0, 20.0)
+	_enter_btn_lock.custom_minimum_size = Vector2(24.0, 24.0)
 	_enter_btn_lock.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_enter_btn_lock.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_enter_btn_lock.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
@@ -1327,19 +1330,19 @@ func _build_hero_block() -> void:
 	_enter_btn_label.text = "进入比赛"
 	_enter_btn_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_enter_btn_label.add_theme_font_override("font", UI_BOLD_FONT)
-	_enter_btn_label.add_theme_font_size_override("font_size", 27)
+	_enter_btn_label.add_theme_font_size_override("font_size", 32)
 	_enter_btn_label.add_theme_color_override("font_color", Color(0.075, 0.094, 0.118, 1.0))
 	cta_inner.add_child(_enter_btn_label)
 
 	_enter_btn_arrow_wrap = Control.new()
-	_enter_btn_arrow_wrap.custom_minimum_size = Vector2(26.0, 26.0)
+	_enter_btn_arrow_wrap.custom_minimum_size = Vector2(30.0, 30.0)
 	_enter_btn_arrow_wrap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_enter_btn_arrow_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cta_inner.add_child(_enter_btn_arrow_wrap)
 
 	_enter_btn_arrow = TextureRect.new()
-	_enter_btn_arrow.position = Vector2(1.0, 0.0)
-	_enter_btn_arrow.size = Vector2(22.0, 22.0)
+	_enter_btn_arrow.position = Vector2(1.0, 1.0)
+	_enter_btn_arrow.size = Vector2(28.0, 28.0)
 	_enter_btn_arrow.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_enter_btn_arrow.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_enter_btn_arrow.texture = ICON_ARROW_RIGHT
@@ -1372,8 +1375,8 @@ func _build_stage_selector_strip() -> void:
 	_bottom_wrap.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	_bottom_wrap.offset_left = 56.0
 	_bottom_wrap.offset_right = -56.0
-	_bottom_wrap.offset_top = -256.0
-	_bottom_wrap.offset_bottom = -34.0
+	_bottom_wrap.offset_top = -296.0
+	_bottom_wrap.offset_bottom = -22.0
 	_bottom_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_bottom_anchor.add_child(_bottom_wrap)
 
@@ -1384,33 +1387,51 @@ func _build_stage_selector_strip() -> void:
 	_section_label.text = "关卡选择"
 	_section_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_section_label.add_theme_font_override("font", UI_BOLD_FONT)
-	_section_label.add_theme_font_size_override("font_size", 26)
+	_section_label.add_theme_font_size_override("font_size", 30)
 	_section_label.add_theme_color_override("font_color", Color(0.97, 0.98, 0.99, 0.98))
 	_section_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.45))
 	_section_label.add_theme_constant_override("shadow_offset_x", 0)
 	_section_label.add_theme_constant_override("shadow_offset_y", 2)
 	_bottom_wrap.add_child(_section_label)
 
-	# Strip host (height 154px, starting right under "关卡选择")
-	var strip := Control.new()
+	# Scrollable horizontal strip host so all 8 enlarged cards remain touch-friendly on every aspect ratio
+	_cards_scroll = ScrollContainer.new()
+	_cards_scroll.name = "CardsScroll"
+	_cards_scroll.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	_cards_scroll.offset_top = -(CARD_SELECTED_H + 14.0)
+	_cards_scroll.offset_bottom = 0.0
+	_cards_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_cards_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	_cards_scroll.follow_focus = true
+	_cards_scroll.scroll_started.connect(_stop_card_scroll)
+	_cards_scroll.get_h_scroll_bar().changed.connect(_on_cards_resized)
+	_bottom_wrap.add_child(_cards_scroll)
+
+	var strip := MarginContainer.new()
 	strip.name = "CardsStrip"
-	strip.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	strip.offset_top = -CARD_SELECTED_H
-	strip.offset_bottom = 0.0
+	strip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	strip.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	strip.add_theme_constant_override("margin_top", 8)
+	strip.add_theme_constant_override("margin_bottom", 6)
+	strip.add_theme_constant_override("margin_left", 0)
+	strip.add_theme_constant_override("margin_right", 0)
 	strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_bottom_wrap.add_child(strip)
+	_cards_scroll.add_child(strip)
 
 	# Dotted connector line layer behind the cards
 	_connector_canvas = Control.new()
 	_connector_canvas.name = "ConnectorLines"
-	_connector_canvas.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_connector_canvas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_connector_canvas.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_connector_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_connector_canvas.draw.connect(_draw_connector_dots)
 	strip.add_child(_connector_canvas)
 
 	_cards_row = HBoxContainer.new()
 	_cards_row.name = "CardsRow"
-	_cards_row.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_cards_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_cards_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cards_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_cards_row.add_theme_constant_override("separation", CARD_GAP)
 	_cards_row.resized.connect(func() -> void: _connector_canvas.queue_redraw())
 	strip.add_child(_cards_row)
@@ -1429,12 +1450,14 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 	slot.name = "StageCardSlot_%02d" % (idx + 1)
 	slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	slot.size_flags_vertical = Control.SIZE_SHRINK_END
-	slot.custom_minimum_size = Vector2(0.0, CARD_UNSELECTED_H)
+	slot.custom_minimum_size = Vector2(CARD_MIN_W, CARD_UNSELECTED_H)
 	slot.clip_contents = false
 	slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	var btn := Button.new()
 	btn.name = "StageCard_%02d" % (idx + 1)
+	# Allow drags on the button face to reach the horizontal ScrollContainer.
+	btn.mouse_filter = Control.MOUSE_FILTER_PASS
 	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.pressed.connect(
@@ -1515,20 +1538,20 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 	clear_badge.name = "ClearedBadge"
 	clear_badge.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	clear_badge.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	clear_badge.offset_left = -5.0
-	clear_badge.offset_right = -5.0
-	clear_badge.offset_top = 5.0
-	clear_badge.offset_bottom = 22.0
+	clear_badge.offset_left = -6.0
+	clear_badge.offset_right = -6.0
+	clear_badge.offset_top = 6.0
+	clear_badge.offset_bottom = 32.0
 	clear_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	clear_badge.visible = false
 	var cb_sb := StyleBoxFlat.new()
 	cb_sb.bg_color = Color(0.055, 0.082, 0.118, 0.88)
 	cb_sb.border_width_left = 2
 	cb_sb.border_color = UiMotionFxScript.COLOR_CYAN
-	cb_sb.content_margin_left = 6.0
-	cb_sb.content_margin_right = 6.0
-	cb_sb.content_margin_top = 1.0
-	cb_sb.content_margin_bottom = 1.0
+	cb_sb.content_margin_left = 8.0
+	cb_sb.content_margin_right = 8.0
+	cb_sb.content_margin_top = 2.0
+	cb_sb.content_margin_bottom = 2.0
 	clear_badge.add_theme_stylebox_override("panel", cb_sb)
 	preview_stack.add_child(clear_badge)
 
@@ -1536,7 +1559,7 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 	clear_badge_lbl.text = "已通关"
 	clear_badge_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	clear_badge_lbl.add_theme_font_override("font", UI_BOLD_FONT)
-	clear_badge_lbl.add_theme_font_size_override("font_size", 10)
+	clear_badge_lbl.add_theme_font_size_override("font_size", 19)
 	clear_badge_lbl.add_theme_color_override("font_color", UiMotionFxScript.COLOR_CYAN)
 	clear_badge.add_child(clear_badge_lbl)
 
@@ -1547,12 +1570,12 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 
 	var footer_vb := VBoxContainer.new()
 	footer_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	footer_vb.add_theme_constant_override("separation", 2)
+	footer_vb.add_theme_constant_override("separation", 3)
 	footer_margin.add_child(footer_vb)
 
 	var title_row := HBoxContainer.new()
 	title_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	title_row.add_theme_constant_override("separation", 4)
+	title_row.add_theme_constant_override("separation", 5)
 	footer_vb.add_child(title_row)
 
 	var title_lbl := Label.new()
@@ -1561,7 +1584,7 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 	)
 	title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	title_lbl.add_theme_font_override("font", UI_FONT)
-	title_lbl.add_theme_font_size_override("font_size", 18)
+	title_lbl.add_theme_font_size_override("font_size", 27)
 	title_row.add_child(title_lbl)
 
 	var lock_wrap := MarginContainer.new()
@@ -1571,7 +1594,7 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 	title_row.add_child(lock_wrap)
 
 	var lock_icon := TextureRect.new()
-	lock_icon.custom_minimum_size = Vector2(13.0, 13.0)
+	lock_icon.custom_minimum_size = Vector2(18.0, 18.0)
 	lock_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	lock_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	lock_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
@@ -1585,7 +1608,7 @@ func _create_stage_card(idx: int, stage: Dictionary) -> Dictionary:
 	sub_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	sub_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	sub_lbl.add_theme_font_override("font", UI_FONT)
-	sub_lbl.add_theme_font_size_override("font_size", 15)
+	sub_lbl.add_theme_font_size_override("font_size", 22)
 	sub_lbl.add_theme_color_override("font_color", Color(0.36, 0.40, 0.46, 1.0))
 	footer_vb.add_child(sub_lbl)
 
@@ -1776,7 +1799,7 @@ func _play_hero_stage_switch_anim(dir: float, diff_stars: int) -> void:
 		{"node": _hero_title_label, "rest_x": -3.0},
 		{"node": _subtitle_en_label, "rest_x": 1.0},
 		{"node": _meta_row, "rest_x": 1.0},
-		{"node": _record_card, "rest_x": 232.0},
+		{"node": _record_card, "rest_x": 272.0},
 	]
 	for i in range(anim_rows.size()):
 		var node := anim_rows[i]["node"] as Control
@@ -1929,7 +1952,7 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 			entry["height_tw"] = tw
 			tw.tween_property(slot, "custom_minimum_size:y", target_h, 0.20)
 		else:
-			slot.custom_minimum_size = Vector2(0.0, target_h)
+			slot.custom_minimum_size = Vector2(CARD_MIN_W, target_h)
 
 		if not _is_animating:
 			var old_hover_tw: Tween = entry.get("hover_tw", null)
@@ -1961,7 +1984,7 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 			footer_margin.add_theme_constant_override("margin_bottom", 1)
 			title_row.alignment = BoxContainer.ALIGNMENT_BEGIN
 			title_lbl.add_theme_font_override("font", UI_FONT)
-			title_lbl.add_theme_font_size_override("font_size", 18)
+			title_lbl.add_theme_font_size_override("font_size", 27)
 			title_lbl.add_theme_color_override("font_color", Color(0.08, 0.10, 0.13, 1.0))
 			lock_wrap.visible = not is_open
 			lock_icon.visible = not is_open
@@ -1998,14 +2021,50 @@ func _apply_stage_selection(idx: int, animate: bool) -> void:
 			footer_margin.add_theme_constant_override("margin_bottom", 0)
 			title_row.alignment = BoxContainer.ALIGNMENT_CENTER
 			title_lbl.add_theme_font_override("font", UI_FONT)
-			title_lbl.add_theme_font_size_override("font_size", 18)
+			title_lbl.add_theme_font_size_override("font_size", 27)
 			title_lbl.add_theme_color_override("font_color", Color(0.92, 0.94, 0.96, 0.94))
 			lock_wrap.visible = not is_open
 			lock_icon.visible = not is_open
 			lock_icon.modulate = Color(0.78, 0.82, 0.86, 0.80)
 			sub_lbl.visible = false
 
+	if _selected_idx >= 0 and _selected_idx < _card_entries.size():
+		call_deferred("_smooth_scroll_to_stage_card", _selected_idx, animate)
 	_connector_canvas.call_deferred("queue_redraw")
+
+
+func _stop_card_scroll() -> void:
+	if _cards_scroll_tween != null and _cards_scroll_tween.is_valid():
+		_cards_scroll_tween.kill()
+
+
+func _on_cards_resized() -> void:
+	# Wait for the HBoxContainer to lay out the cards at their new widths.
+	call_deferred("_smooth_scroll_to_stage_card", _selected_idx, false)
+
+
+func _smooth_scroll_to_stage_card(idx: int, animate: bool) -> void:
+	_stop_card_scroll()
+	if _cards_scroll == null or idx < 0 or idx >= _card_entries.size():
+		return
+	var slot := _card_entries[idx]["slot"] as Control
+	if slot == null:
+		return
+	var view_w := _cards_scroll.size.x
+	if view_w <= 10.0:
+		return
+	var total_w := _cards_row.size.x
+	if total_w <= view_w + 2.0:
+		return
+	var target_center := slot.position.x + slot.size.x * 0.5
+	var desired := clampf(target_center - view_w * 0.5, 0.0, maxf(total_w - view_w, 0.0))
+	if not animate:
+		_cards_scroll.scroll_horizontal = int(roundf(desired))
+		return
+	_cards_scroll_tween = create_tween().set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+	_cards_scroll_tween.tween_property(
+		_cards_scroll, "scroll_horizontal", int(roundf(desired)), 0.26
+	)
 
 
 func _update_hero_record_card(rec: Dictionary) -> void:
@@ -2121,7 +2180,7 @@ func _build_loading_ui() -> void:
 	_loading_layer.visible = false
 	add_child(_loading_layer)
 
-	# Variant A: Shared 580px 36-segment RPM telemetry progress module directly below centered hero
+	# Shared progress module below the centered title
 	_loading_module = UiMotionFxScript.SegmentedLoadingModule.new()
 	_loading_module.name = "CenteredLoadingModule"
 	_loading_module.segment_count = LOADING_SEGMENT_COUNT
@@ -2143,8 +2202,8 @@ func _build_loading_ui() -> void:
 
 	var tip_center := CenterContainer.new()
 	tip_center.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	tip_center.offset_top = -82.0
-	tip_center.offset_bottom = -38.0
+	tip_center.offset_top = -88.0
+	tip_center.offset_bottom = -32.0
 	tip_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_loading_tip_anchor.add_child(tip_center)
 
@@ -2154,10 +2213,10 @@ func _build_loading_ui() -> void:
 	tip_sb.bg_color = Color(0.043, 0.063, 0.094, 0.76)
 	tip_sb.border_width_left = 3
 	tip_sb.border_color = UiMotionFxScript.COLOR_CYAN
-	tip_sb.content_margin_left = 16.0
-	tip_sb.content_margin_right = 16.0
-	tip_sb.content_margin_top = 8.0
-	tip_sb.content_margin_bottom = 8.0
+	tip_sb.content_margin_left = 18.0
+	tip_sb.content_margin_right = 18.0
+	tip_sb.content_margin_top = 10.0
+	tip_sb.content_margin_bottom = 10.0
 	_loading_tip_card.add_theme_stylebox_override("panel", tip_sb)
 	tip_center.add_child(_loading_tip_card)
 
@@ -2165,7 +2224,7 @@ func _build_loading_ui() -> void:
 	_loading_tip_label.text = ""
 	_loading_tip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_loading_tip_label.add_theme_font_override("font", BODY_FONT)
-	_loading_tip_label.add_theme_font_size_override("font_size", 12)
+	_loading_tip_label.add_theme_font_size_override("font_size", 23)
 	_loading_tip_label.add_theme_color_override("font_color", Color(0.84, 0.89, 0.94, 0.90))
 	_loading_tip_card.add_child(_loading_tip_label)
 
@@ -2228,22 +2287,22 @@ func _compute_centered_loading_layout() -> Dictionary:
 	_subtitle_en_label.reset_size()
 	_meta_row.reset_size()
 
-	var y_shift := clampf((vp_h - 360.0) * 0.5 - 12.0 - 108.0, 16.0, 160.0)
+	var y_shift := clampf((vp_h - 420.0) * 0.5 - 20.0 - 72.0, 12.0, 140.0)
 	var hero_specs: Array[Dictionary] = [
-		{"node": _hero_accent_fx, "base_y": 108.0, "width": HERO_ACCENT_WIDTH},
-		{"node": _kicker_label, "base_y": 126.0, "width": _kicker_label.get_combined_minimum_size().x},
-		{"node": _hero_title_label, "base_y": 164.0, "width": _hero_title_label.get_combined_minimum_size().x},
-		{"node": _subtitle_en_label, "base_y": 282.0, "width": _subtitle_en_label.get_combined_minimum_size().x},
-		{"node": _meta_row, "base_y": 323.0, "width": _meta_row.get_combined_minimum_size().x},
+		{"node": _hero_accent_fx, "base_y": 72.0, "width": HERO_ACCENT_WIDTH},
+		{"node": _kicker_label, "base_y": 90.0, "width": _kicker_label.get_combined_minimum_size().x},
+		{"node": _hero_title_label, "base_y": 130.0, "width": _hero_title_label.get_combined_minimum_size().x},
+		{"node": _subtitle_en_label, "base_y": 244.0, "width": _subtitle_en_label.get_combined_minimum_size().x},
+		{"node": _meta_row, "base_y": 284.0, "width": _meta_row.get_combined_minimum_size().x},
 	]
 	for spec in hero_specs:
 		var line_w := float(spec["width"])
 		spec["target_x"] = roundf((vp_w - line_w) * 0.5 - hero_origin_x)
 		spec["target_y"] = roundf(float(spec["base_y"]) + y_shift)
 
-	var meta_h := maxf(_meta_row.get_combined_minimum_size().y, 28.0)
+	var meta_h := maxf(_meta_row.get_combined_minimum_size().y, 32.0)
 	var mod_x := roundf((vp_w - bar_w) * 0.5)
-	var mod_y := roundf(minf(323.0 + y_shift + meta_h + 38.0, vp_h - 196.0))
+	var mod_y := roundf(minf(284.0 + y_shift + meta_h + 30.0, vp_h - 236.0))
 
 	return {
 		"vp_size": Vector2(vp_w, vp_h),

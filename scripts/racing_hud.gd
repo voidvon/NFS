@@ -6,9 +6,11 @@ signal pause_pressed
 const REF_W: float = 1344.0
 const REF_H: float = 756.0
 const NITRO_SEGMENTS: int = 4
-const PAUSE_BTN_SIZE: float = 48.0
-const PAUSE_RIGHT_MARGIN: float = 72.0
-const PAUSE_TOP_MARGIN: float = 12.0
+const NITRO_BLUR := preload("res://shaders/nitro_blur.gdshader")
+const NITRO_STREAKS := preload("res://shaders/nitro_streaks.gdshader")
+const PAUSE_BTN_SIZE: float = 76.0
+const PAUSE_RIGHT_MARGIN: float = 56.0
+const PAUSE_TOP_MARGIN: float = 6.0
 
 const HUD_FONT_PATH: String = "res://resources/hud_numeric_font.tres"
 const START_PREROLL_SEC: float = 0.28
@@ -55,8 +57,12 @@ var _countdown_font: Font = null
 var _pause_btn: Button = null
 var _pause_hovered: bool = false
 var _pause_down: bool = false
-var _pulse_time: float = 0.0
+var _boost_blur: ColorRect
+var _boost_streaks: ColorRect
 var _boost_alpha := 0.0
+var _boost_time := 0.0
+var _boost_travel := 0.0
+var _boost_center := Vector2(0.5, 0.45)
 var _start_seconds := -2.0
 var _start_launch_rpm := 0.0
 var _start_launch_charge := 0.0
@@ -67,6 +73,9 @@ var _start_launch_boosted := false
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# Both passes draw before the HUD. Only the first reads the 3D view.
+	_boost_blur = _make_boost_layer("NitroBlur", NITRO_BLUR)
+	_boost_streaks = _make_boost_layer("NitroStreaks", NITRO_STREAKS)
 	_hud_font = load(HUD_FONT_PATH) as Font
 	if _hud_font == null:
 		_hud_font = ThemeDB.fallback_font
@@ -179,6 +188,8 @@ func update_telemetry(
 		dirty = true
 	if p_is_boosting != is_boosting:
 		is_boosting = p_is_boosting
+		if is_boosting:
+			_boost_time = 0.0
 		dirty = true
 	if not p_area_name.is_empty() and p_area_name != area_name:
 		area_name = p_area_name
@@ -219,8 +230,53 @@ func update_progress(p_ratio: float, p_finished: bool = false) -> void:
 func _process(delta: float) -> void:
 	if is_boosting or _boost_alpha > 0.0:
 		_boost_alpha = move_toward(_boost_alpha, 1.0 if is_boosting else 0.0, delta * (12.0 if is_boosting else 5.0))
-		_pulse_time = _pulse_time + delta * 9.0 if _boost_alpha > 0.0 else 0.0
+		_update_boost_effect(delta)
 		queue_redraw()
+
+
+func _make_boost_layer(layer_name: String, shader: Shader) -> ColorRect:
+	var layer := ColorRect.new()
+	layer.name = layer_name
+	layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.show_behind_parent = true
+	layer.visible = false
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
+	layer.material = mat
+	add_child(layer)
+	layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	return layer
+
+
+func _update_boost_effect(delta: float) -> void:
+	_boost_streaks.visible = _boost_alpha > 0.0
+	_boost_blur.visible = _boost_streaks.visible and GameState.graphics_quality != GameState.GRAPHICS_QUALITY_LOW
+	if not _boost_streaks.visible:
+		_boost_travel = 0.0
+		return
+
+	var camera := get_viewport().get_camera_3d() as ChaseCamera
+	if camera != null:
+		var center := camera.get_motion_center_uv()
+		_boost_center = center if _boost_time == 0.0 else _boost_center.lerp(center, 1.0 - exp(-12.0 * delta))
+
+	# Integrate speed so changing gear doesn't jump the streaks. The initial
+	# wave lasts a third of a second and freezes with the game when paused.
+	_boost_time += delta
+	var speed := clampf(speed_kmh / 240.0, 0.0, 1.0)
+	var wave := minf(_boost_time * 3.0, 1.0)
+	var burst := 1.0 - smoothstep(0.2, 1.0, wave)
+	_boost_travel += delta * (1.15 + 1.25 * speed + 0.85 * burst)
+	_boost_streaks.modulate.a = _boost_alpha
+	var streaks := _boost_streaks.material as ShaderMaterial
+	streaks.set_shader_parameter("focus", _boost_center)
+	streaks.set_shader_parameter("travel", _boost_travel)
+	streaks.set_shader_parameter("wave", wave)
+	streaks.set_shader_parameter("speed", speed)
+	if _boost_blur.visible:
+		var blur := _boost_blur.material as ShaderMaterial
+		blur.set_shader_parameter("focus", _boost_center)
+		blur.set_shader_parameter("strength", _boost_alpha * (0.35 + 0.45 * speed + 0.35 * burst))
 
 
 func update_start_lights(
@@ -434,7 +490,7 @@ func _draw_start_lights(s: float) -> void:
 		)
 
 	# 5. Top Eyebrow Telemetry Tag ("准备发车 · READY" etc.)
-	var eye_sz := maxi(int(roundf(14.5 * s)), 10)
+	var eye_sz := maxi(int(roundf(20.0 * s)), 10)
 	var eye_w := _hud_font.get_string_size(eyebrow_text, HORIZONTAL_ALIGNMENT_LEFT, -1, eye_sz).x
 	var eye_y := y_top + 22.0 * s
 	var eye_col := Color(
@@ -590,38 +646,11 @@ func _draw_start_lights(s: float) -> void:
 			)
 
 
-func _draw_boost_edges(s: float) -> void:
-	var center := size * Vector2(0.5, 0.40)
-	var fade := Color(0.04, 0.47, 1.0, 0.0)
-	var speed := clampf(speed_kmh / 220.0, 0.0, 1.0)
-	for dir: float in [-1.0, 1.0]:
-		var edge := Vector2(center.x * (1.0 + dir), 0)
-		var inner := edge - Vector2(size.x * 0.19 * dir, 0.0)
-		var bottom := Vector2.DOWN * size.y
-		var tint := Color(fade, 0.22 * _boost_alpha)
-		draw_polygon(PackedVector2Array([edge, inner, inner + bottom, edge + bottom]),
-			PackedColorArray([tint, fade, fade, tint]))
-		# Project short tapered streaks towards each edge. Leave the road ahead clear.
-		for i in range(22):
-			var seed := float(i) + dir * 0.23
-			var u := fposmod(seed * 0.618, 1.0)
-			var t := fposmod(_pulse_time * (0.26 + u * 0.18) + seed * 0.373, 1.0)
-			var ray := edge + bottom * (u * 1.38 - 0.12) - center
-			var tip := center + ray * (0.59 + t * 0.65)
-			var tail := tip - ray * (0.06 + 0.10 * u + 0.09 * speed)
-			var normal := ray.orthogonal().normalized() * s * (0.7 + 2.8 * t)
-			var bright := Color(0.68, 0.95, 1.0, _boost_alpha * t * 0.85)
-			draw_polygon(PackedVector2Array([tail, tip - normal, tip + normal]),
-				PackedColorArray([fade, bright, bright]))
-
-
 func _draw() -> void:
 	var s := _ui_scale()
 	var w := size.x
 	var cx := w * 0.5
 
-	if _boost_alpha > 0.0:
-		_draw_boost_edges(s)
 	_draw_top_atmosphere_strip(w, s)
 	_draw_speed_and_nitro(cx, s)
 	if show_rank:
@@ -646,8 +675,8 @@ func _draw_top_atmosphere_strip(w: float, s: float) -> void:
 		Vector2(0.0, h_grad),
 	])
 	var cols := PackedColorArray([
-		Color(0.03, 0.05, 0.09, 0.34),
-		Color(0.03, 0.05, 0.09, 0.34),
+		Color(0.03, 0.05, 0.09, 0.58),
+		Color(0.03, 0.05, 0.09, 0.58),
 		Color(0.03, 0.05, 0.09, 0.0),
 		Color(0.03, 0.05, 0.09, 0.0),
 	])
@@ -674,7 +703,7 @@ func _draw_shadow_string(
 	shadow_alpha: float = 0.48,
 	shadow_offset: Vector2 = Vector2(0.0, 2.0)
 ) -> void:
-	draw_string(font, pos + shadow_offset * 1.45, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color(0.0, 0.0, 0.0, shadow_alpha * 0.45))
+	draw_string_outline(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, 2, Color(0.02, 0.03, 0.06, shadow_alpha * color.a))
 	draw_string(font, pos + shadow_offset, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color(0.0, 0.0, 0.0, shadow_alpha))
 	draw_string(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, color)
 
@@ -767,8 +796,8 @@ func _draw_rank_and_lap(s: float) -> void:
 	# Second line: "1/3 圈"
 	var lap_y := 163.0 * s
 	var lap_x := 53.0 * s
-	var lap_num_sz := maxi(int(roundf(18.0 * s)), 10)
-	var lap_cjk_sz := maxi(int(roundf(21.0 * s)), 10)
+	var lap_num_sz := maxi(int(roundf(26.0 * s)), 10)
+	var lap_cjk_sz := maxi(int(roundf(27.0 * s)), 10)
 	var lap_num_txt := "%d/%d" % [lap_current, lap_total]
 	_draw_shadow_string(_hud_font, Vector2(lap_x, lap_y), lap_num_txt, lap_num_sz, Color(0.92, 0.95, 0.98, 0.96), 0.52, Vector2(0.0, 1.5 * s))
 	var lap_num_w := _hud_font.get_string_size(lap_num_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, lap_num_sz).x
@@ -782,8 +811,8 @@ func _draw_rank_and_lap(s: float) -> void:
 func _draw_speed_and_nitro(cx: float, s: float) -> void:
 	# 1. Speed number (refined compact size) + "公里/小时"
 	var spd_str := str(speed_kmh)
-	var spd_sz := maxi(int(roundf(50.0 * s)), 18)
-	var unit_sz := maxi(int(roundf(19.0 * s)), 10)
+	var spd_sz := maxi(int(roundf(60.0 * s)), 18)
+	var unit_sz := maxi(int(roundf(26.0 * s)), 10)
 	var spd_w := _hud_font.get_string_size(spd_str, HORIZONTAL_ALIGNMENT_LEFT, -1, spd_sz).x
 
 	var spd_base_y := 73.0 * s
@@ -854,7 +883,7 @@ func _draw_curved_nitro_bar(cx: float, s: float) -> void:
 	var hw := 207.0 * s
 	var gap_half := 0.0085  # ~3.5px gap between adjacent segments
 	var outer_chamfer := 0.052  # ~10.8px bottom-edge inward slant at outer ends (\___/)
-	var boost_glow := 0.14 * (0.5 + 0.5 * sin(_pulse_time)) if (is_boosting and nitro_ratio > 0.01) else 0.0
+	var boost_glow := 0.14 * (0.5 + 0.5 * sin(_boost_time * 9.0)) if (is_boosting and nitro_ratio > 0.01) else 0.0
 
 	# Soft lower cyan underglow ribbon beneath the nitro bar
 	_draw_nitro_underglow(cx, hw, s, boost_glow)
@@ -1133,9 +1162,9 @@ func _draw_progress_panel(w: float, s: float) -> void:
 	var pct_int := 100 if race_finished else mini(int(floorf(clamped_ratio * 100.0)), 99)
 	var num_str := str(pct_int)
 
-	var num_sz := maxi(int(roundf(34.0 * s)), 13)
-	var pct_sz := maxi(int(roundf(22.0 * s)), 10)
-	var lbl_sz := maxi(int(roundf(24.0 * s)), 10)
+	var num_sz := maxi(int(roundf(40.0 * s)), 13)
+	var pct_sz := maxi(int(roundf(28.0 * s)), 10)
+	var lbl_sz := maxi(int(roundf(29.0 * s)), 10)
 
 	var pct_w := _hud_font.get_string_size("%", HORIZONTAL_ALIGNMENT_LEFT, -1, pct_sz).x
 	var num_w := _hud_font.get_string_size(num_str, HORIZONTAL_ALIGNMENT_LEFT, -1, num_sz).x
@@ -1145,7 +1174,7 @@ func _draw_progress_panel(w: float, s: float) -> void:
 	)
 	var lbl_w := _hud_font.get_string_size("进度", HORIZONTAL_ALIGNMENT_LEFT, -1, lbl_sz).x
 
-	var right_margin := 46.0 * s
+	var right_margin := 56.0 * s
 	var base_y := 119.5 * s
 	var pct_x := w - right_margin - pct_w
 	var num_x := pct_x - 4.0 * s - num_w
@@ -1264,12 +1293,12 @@ func _draw_countdown_panel(w: float, s: float) -> void:
 	var cs := total_cs % 100
 	var time_str := "%02d:%02d.%02d" % [mins, secs, cs]
 
-	var time_sz := maxi(int(roundf(30.0 * s)), 12)
-	var lbl_sz := maxi(int(roundf(24.0 * s)), 10)
+	var time_sz := maxi(int(roundf(35.0 * s)), 12)
+	var lbl_sz := maxi(int(roundf(29.0 * s)), 10)
 	var time_w := _hud_font.get_string_size(time_str, HORIZONTAL_ALIGNMENT_LEFT, -1, time_sz).x
 	var lbl_w := _hud_font.get_string_size("倒计时", HORIZONTAL_ALIGNMENT_LEFT, -1, lbl_sz).x
 
-	var right_margin := 46.0 * s
+	var right_margin := 56.0 * s
 	var base_y := 120.5 * s
 	var time_x := w - right_margin - time_w
 	var lbl_x := time_x - 13.0 * s - lbl_w
@@ -1317,9 +1346,9 @@ func _draw_stopwatch_icon(center: Vector2, radius: float, s: float) -> void:
 # Top-Right: Minimal Pause Icon ("||")
 # ==============================================================================
 func _draw_pause_icon(w: float, s: float) -> void:
-	var bar_w := 5.6 * s
-	var bar_h := 20.0 * s
-	var gap := 5.6 * s
+	var bar_w := 8.5 * s
+	var bar_h := 32.0 * s
+	var gap := 8.5 * s
 	var icon_w := bar_w * 2.0 + gap
 	var center := Vector2(
 		w - (PAUSE_RIGHT_MARGIN + PAUSE_BTN_SIZE * 0.5) * s,
@@ -1346,7 +1375,7 @@ func _draw_pause_icon(w: float, s: float) -> void:
 func _draw_minimap_area_label(s: float) -> void:
 	if area_name.is_empty():
 		return
-	var lbl_sz := maxi(int(roundf(21.0 * s)), 11)
+	var lbl_sz := maxi(int(roundf(28.0 * s)), 11)
 	var tw := _hud_font.get_string_size(area_name, HORIZONTAL_ALIGNMENT_LEFT, -1, lbl_sz).x
 	var center_x := (45.0 + 123.0) * s
 	var base_y := _minimap_top_y(s) + 238.0 * s
@@ -1360,11 +1389,11 @@ func _draw_minimap_area_label(s: float) -> void:
 		Vector2(0.0, 1.8 * s)
 	)
 	if not time_label.is_empty():
-		var sub_sz := maxi(int(roundf(13.0 * s)), 9)
+		var sub_sz := maxi(int(roundf(21.0 * s)), 9)
 		var stw := _hud_font.get_string_size(time_label, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_sz).x
 		_draw_shadow_string(
 			_hud_font,
-			Vector2(center_x - stw * 0.5, base_y + 20.0 * s),
+			Vector2(center_x - stw * 0.5, base_y + 29.0 * s),
 			time_label,
 			sub_sz,
 			Color(0.86, 0.92, 1.0, 0.88),

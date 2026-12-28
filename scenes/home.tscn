@@ -31,9 +31,9 @@ border_width_bottom = 1
 border_color = Color(0.28, 0.76, 0.74, 0.85)
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_spec_card"]
-content_margin_left = 20.0
-content_margin_top = 17.0
-content_margin_right = 20.0
+content_margin_left = 22.0
+content_margin_top = 18.0
+content_margin_right = 22.0
 content_margin_bottom = 18.0
 bg_color = Color(1.0, 1.0, 1.0, 0.985)
 
@@ -70,10 +70,10 @@ layout_mode = 1
 anchors_preset = 4
 anchor_top = 0.5
 anchor_bottom = 0.5
-offset_left = 71.0
-offset_top = -202.0
-offset_right = 446.0
-offset_bottom = 308.0
+offset_left = 60.0
+offset_top = -277.0
+offset_right = 510.0
+offset_bottom = 277.0
 grow_vertical = 2
 mouse_filter = 2
 theme_override_constants/separation = 0
@@ -102,21 +102,21 @@ theme_override_colors/font_shadow_color = Color(0.0, 0.0, 0.0, 0.52)
 theme_override_constants/shadow_offset_x = 0
 theme_override_constants/shadow_offset_y = 2
 theme_override_fonts/font = ExtResource("4_sub_font")
-theme_override_font_sizes/font_size = 15
+theme_override_font_sizes/font_size = 24
 text = "3D 街道竞速 · LUDAO RACING"
 
 [node name="HeaderSpacer" type="Control" parent="UI/LeftColumn"]
-custom_minimum_size = Vector2(0, 56)
+custom_minimum_size = Vector2(0, 26)
 layout_mode = 2
 mouse_filter = 2
 
 [node name="MenuCards" type="VBoxContainer" parent="UI/LeftColumn"]
 layout_mode = 2
 mouse_filter = 2
-theme_override_constants/separation = 15
+theme_override_constants/separation = 14
 
 [node name="RaceBtn" type="Button" parent="UI/LeftColumn/MenuCards"]
-custom_minimum_size = Vector2(375, 98)
+custom_minimum_size = Vector2(450, 120)
 layout_mode = 2
 mouse_default_cursor_shape = 2
 theme_override_styles/normal = SubResource("StyleBoxFlat_card_normal")
@@ -132,10 +132,10 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
-theme_override_constants/margin_left = 22
-theme_override_constants/margin_top = 15
-theme_override_constants/margin_right = 18
-theme_override_constants/margin_bottom = 14
+theme_override_constants/margin_left = 24
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 20
+theme_override_constants/margin_bottom = 12
 
 [node name="VBox" type="VBoxContainer" parent="UI/LeftColumn/MenuCards/RaceBtn/Margin"]
 layout_mode = 2
@@ -154,17 +154,17 @@ size_flags_vertical = 4
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.067, 0.075, 0.094, 1.0)
 theme_override_fonts/font = ExtResource("3_title_font")
-theme_override_font_sizes/font_size = 33
+theme_override_font_sizes/font_size = 42
 text = "赛事"
 
 [node name="IconWrap" type="CenterContainer" parent="UI/LeftColumn/MenuCards/RaceBtn/Margin/VBox/TopRow"]
-custom_minimum_size = Vector2(32, 32)
+custom_minimum_size = Vector2(40, 40)
 layout_mode = 2
 size_flags_vertical = 0
 mouse_filter = 2
 
 [node name="IconRect" type="TextureRect" parent="UI/LeftColumn/MenuCards/RaceBtn/Margin/VBox/TopRow/IconWrap"]
-custom_minimum_size = Vector2(28, 28)
+custom_minimum_size = Vector2(36, 36)
 layout_mode = 2
 mouse_filter = 2
 texture = ExtResource("6_icon_flag")
@@ -182,17 +182,19 @@ size_flags_vertical = 4
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.18, 0.20, 0.25, 0.92)
 theme_override_fonts/font = ExtResource("5_body_font")
-theme_override_font_sizes/font_size = 14
+theme_override_font_sizes/font_size = 23
 text = "职业巡回赛 · 城市分站 / TOUR"
+clip_text = true
+text_overrun_behavior = 3
 
 [node name="ArrowWrap" type="CenterContainer" parent="UI/LeftColumn/MenuCards/RaceBtn/Margin/VBox/BottomRow"]
-custom_minimum_size = Vector2(32, 22)
+custom_minimum_size = Vector2(40, 26)
 layout_mode = 2
 size_flags_vertical = 4
 mouse_filter = 2
 
 [node name="ArrowRect" type="TextureRect" parent="UI/LeftColumn/MenuCards/RaceBtn/Margin/VBox/BottomRow/ArrowWrap"]
-custom_minimum_size = Vector2(20, 20)
+custom_minimum_size = Vector2(26, 26)
 layout_mode = 2
 mouse_filter = 2
 texture = ExtResource("9_icon_arrow")
@@ -200,7 +202,7 @@ expand_mode = 1
 stretch_mode = 5
 
 [node name="FreeRoamBtn" type="Button" parent="UI/LeftColumn/MenuCards"]
-custom_minimum_size = Vector2(375, 98)
+custom_minimum_size = Vector2(450, 120)
 layout_mode = 2
 mouse_default_cursor_shape = 2
 theme_override_styles/normal = SubResource("StyleBoxFlat_card_normal")
@@ -216,10 +218,10 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
-theme_override_constants/margin_left = 22
-theme_override_constants/margin_top = 15
-theme_override_constants/margin_right = 18
-theme_override_constants/margin_bottom = 14
+theme_override_constants/margin_left = 24
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 20
+theme_override_constants/margin_bottom = 12
 
 [node name="VBox" type="VBoxContainer" parent="UI/LeftColumn/MenuCards/FreeRoamBtn/Margin"]
 layout_mode = 2
@@ -238,17 +240,17 @@ size_flags_vertical = 4
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.067, 0.075, 0.094, 1.0)
 theme_override_fonts/font = ExtResource("3_title_font")
-theme_override_font_sizes/font_size = 33
+theme_override_font_sizes/font_size = 42
 text = "自由模式"
 
 [node name="IconWrap" type="CenterContainer" parent="UI/LeftColumn/MenuCards/FreeRoamBtn/Margin/VBox/TopRow"]
-custom_minimum_size = Vector2(32, 32)
+custom_minimum_size = Vector2(40, 40)
 layout_mode = 2
 size_flags_vertical = 0
 mouse_filter = 2
 
 [node name="IconRect" type="TextureRect" parent="UI/LeftColumn/MenuCards/FreeRoamBtn/Margin/VBox/TopRow/IconWrap"]
-custom_minimum_size = Vector2(28, 28)
+custom_minimum_size = Vector2(36, 36)
 layout_mode = 2
 mouse_filter = 2
 texture = ExtResource("7_icon_route")
@@ -266,17 +268,19 @@ size_flags_vertical = 4
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.18, 0.20, 0.25, 0.92)
 theme_override_fonts/font = ExtResource("5_body_font")
-theme_override_font_sizes/font_size = 14
-text = "城市自由穿梭 · 探索驾驶 / FREE ROAM"
+theme_override_font_sizes/font_size = 23
+text = "自由探索厦门 / FREE ROAM"
+clip_text = true
+text_overrun_behavior = 3
 
 [node name="ArrowWrap" type="CenterContainer" parent="UI/LeftColumn/MenuCards/FreeRoamBtn/Margin/VBox/BottomRow"]
-custom_minimum_size = Vector2(32, 22)
+custom_minimum_size = Vector2(40, 26)
 layout_mode = 2
 size_flags_vertical = 4
 mouse_filter = 2
 
 [node name="ArrowRect" type="TextureRect" parent="UI/LeftColumn/MenuCards/FreeRoamBtn/Margin/VBox/BottomRow/ArrowWrap"]
-custom_minimum_size = Vector2(20, 20)
+custom_minimum_size = Vector2(26, 26)
 layout_mode = 2
 mouse_filter = 2
 texture = ExtResource("9_icon_arrow")
@@ -284,7 +288,7 @@ expand_mode = 1
 stretch_mode = 5
 
 [node name="GarageBtn" type="Button" parent="UI/LeftColumn/MenuCards"]
-custom_minimum_size = Vector2(375, 98)
+custom_minimum_size = Vector2(450, 120)
 layout_mode = 2
 mouse_default_cursor_shape = 2
 theme_override_styles/normal = SubResource("StyleBoxFlat_card_normal")
@@ -300,10 +304,10 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
-theme_override_constants/margin_left = 22
-theme_override_constants/margin_top = 15
-theme_override_constants/margin_right = 18
-theme_override_constants/margin_bottom = 14
+theme_override_constants/margin_left = 24
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 20
+theme_override_constants/margin_bottom = 12
 
 [node name="VBox" type="VBoxContainer" parent="UI/LeftColumn/MenuCards/GarageBtn/Margin"]
 layout_mode = 2
@@ -322,17 +326,17 @@ size_flags_vertical = 4
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.067, 0.075, 0.094, 1.0)
 theme_override_fonts/font = ExtResource("3_title_font")
-theme_override_font_sizes/font_size = 33
+theme_override_font_sizes/font_size = 42
 text = "车库"
 
 [node name="IconWrap" type="CenterContainer" parent="UI/LeftColumn/MenuCards/GarageBtn/Margin/VBox/TopRow"]
-custom_minimum_size = Vector2(32, 32)
+custom_minimum_size = Vector2(40, 40)
 layout_mode = 2
 size_flags_vertical = 0
 mouse_filter = 2
 
 [node name="IconRect" type="TextureRect" parent="UI/LeftColumn/MenuCards/GarageBtn/Margin/VBox/TopRow/IconWrap"]
-custom_minimum_size = Vector2(28, 28)
+custom_minimum_size = Vector2(36, 36)
 layout_mode = 2
 mouse_filter = 2
 texture = ExtResource("8_icon_garage")
@@ -350,17 +354,19 @@ size_flags_vertical = 4
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.18, 0.20, 0.25, 0.92)
 theme_override_fonts/font = ExtResource("5_body_font")
-theme_override_font_sizes/font_size = 14
+theme_override_font_sizes/font_size = 23
 text = "我的座驾 & 车辆改装 / GARAGE"
+clip_text = true
+text_overrun_behavior = 3
 
 [node name="ArrowWrap" type="CenterContainer" parent="UI/LeftColumn/MenuCards/GarageBtn/Margin/VBox/BottomRow"]
-custom_minimum_size = Vector2(32, 22)
+custom_minimum_size = Vector2(40, 26)
 layout_mode = 2
 size_flags_vertical = 4
 mouse_filter = 2
 
 [node name="ArrowRect" type="TextureRect" parent="UI/LeftColumn/MenuCards/GarageBtn/Margin/VBox/BottomRow/ArrowWrap"]
-custom_minimum_size = Vector2(20, 20)
+custom_minimum_size = Vector2(26, 26)
 layout_mode = 2
 mouse_filter = 2
 texture = ExtResource("9_icon_arrow")
@@ -372,17 +378,17 @@ layout_mode = 1
 anchors_preset = 1
 anchor_left = 1.0
 anchor_right = 1.0
-offset_left = -378.0
-offset_top = 44.0
-offset_right = -72.0
-offset_bottom = 210.0
+offset_left = -480.0
+offset_top = 34.0
+offset_right = -60.0
+offset_bottom = 250.0
 grow_horizontal = 0
 mouse_filter = 2
-theme_override_constants/separation = 14
+theme_override_constants/separation = 16
 alignment = 2
 
 [node name="CarSpecCard" type="PanelContainer" parent="UI/TopRightRow"]
-custom_minimum_size = Vector2(244, 166)
+custom_minimum_size = Vector2(340, 224)
 layout_mode = 2
 size_flags_vertical = 0
 mouse_filter = 2
@@ -391,14 +397,14 @@ theme_override_styles/panel = SubResource("StyleBoxFlat_spec_card")
 [node name="VBox" type="VBoxContainer" parent="UI/TopRightRow/CarSpecCard"]
 layout_mode = 2
 mouse_filter = 2
-theme_override_constants/separation = 12
+theme_override_constants/separation = 13
 
 [node name="CarNameLabel" type="Label" parent="UI/TopRightRow/CarSpecCard/VBox"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.067, 0.075, 0.094, 1.0)
 theme_override_fonts/font = ExtResource("3_title_font")
-theme_override_font_sizes/font_size = 21
+theme_override_font_sizes/font_size = 30
 text = "AMG GT Black Series"
 clip_text = true
 text_overrun_behavior = 3
@@ -407,24 +413,24 @@ text_overrun_behavior = 3
 layout_mode = 2
 size_flags_vertical = 3
 mouse_filter = 2
-theme_override_constants/separation = 9
+theme_override_constants/separation = 8
 
 [node name="SpeedRow" type="HBoxContainer" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox"]
 layout_mode = 2
 mouse_filter = 2
-theme_override_constants/separation = 10
+theme_override_constants/separation = 12
 
 [node name="Label" type="Label" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox/SpeedRow"]
-custom_minimum_size = Vector2(32, 0)
+custom_minimum_size = Vector2(56, 0)
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.18, 0.20, 0.25, 0.92)
 theme_override_fonts/font = ExtResource("5_body_font")
-theme_override_font_sizes/font_size = 13
+theme_override_font_sizes/font_size = 23
 text = "极速"
 
 [node name="BarCanvas" type="Control" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox/SpeedRow"]
-custom_minimum_size = Vector2(0, 14)
+custom_minimum_size = Vector2(0, 18)
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 4
@@ -433,19 +439,19 @@ mouse_filter = 2
 [node name="AccelRow" type="HBoxContainer" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox"]
 layout_mode = 2
 mouse_filter = 2
-theme_override_constants/separation = 10
+theme_override_constants/separation = 12
 
 [node name="Label" type="Label" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox/AccelRow"]
-custom_minimum_size = Vector2(32, 0)
+custom_minimum_size = Vector2(56, 0)
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.18, 0.20, 0.25, 0.92)
 theme_override_fonts/font = ExtResource("5_body_font")
-theme_override_font_sizes/font_size = 13
+theme_override_font_sizes/font_size = 23
 text = "加速"
 
 [node name="BarCanvas" type="Control" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox/AccelRow"]
-custom_minimum_size = Vector2(0, 14)
+custom_minimum_size = Vector2(0, 18)
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 4
@@ -454,19 +460,19 @@ mouse_filter = 2
 [node name="HandlingRow" type="HBoxContainer" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox"]
 layout_mode = 2
 mouse_filter = 2
-theme_override_constants/separation = 10
+theme_override_constants/separation = 12
 
 [node name="Label" type="Label" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox/HandlingRow"]
-custom_minimum_size = Vector2(32, 0)
+custom_minimum_size = Vector2(56, 0)
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.18, 0.20, 0.25, 0.92)
 theme_override_fonts/font = ExtResource("5_body_font")
-theme_override_font_sizes/font_size = 13
+theme_override_font_sizes/font_size = 23
 text = "操控"
 
 [node name="BarCanvas" type="Control" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox/HandlingRow"]
-custom_minimum_size = Vector2(0, 14)
+custom_minimum_size = Vector2(0, 18)
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 4
@@ -475,26 +481,26 @@ mouse_filter = 2
 [node name="NitroRow" type="HBoxContainer" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox"]
 layout_mode = 2
 mouse_filter = 2
-theme_override_constants/separation = 10
+theme_override_constants/separation = 12
 
 [node name="Label" type="Label" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox/NitroRow"]
-custom_minimum_size = Vector2(32, 0)
+custom_minimum_size = Vector2(56, 0)
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.18, 0.20, 0.25, 0.92)
 theme_override_fonts/font = ExtResource("5_body_font")
-theme_override_font_sizes/font_size = 13
+theme_override_font_sizes/font_size = 23
 text = "氮气"
 
 [node name="BarCanvas" type="Control" parent="UI/TopRightRow/CarSpecCard/VBox/StatsBox/NitroRow"]
-custom_minimum_size = Vector2(0, 14)
+custom_minimum_size = Vector2(0, 18)
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 4
 mouse_filter = 2
 
 [node name="SettingsBtn" type="Button" parent="UI/TopRightRow"]
-custom_minimum_size = Vector2(48, 48)
+custom_minimum_size = Vector2(64, 64)
 layout_mode = 2
 size_flags_vertical = 0
 mouse_default_cursor_shape = 2
@@ -512,13 +518,13 @@ anchor_left = 0.5
 anchor_top = 0.5
 anchor_right = 0.5
 anchor_bottom = 0.5
-offset_left = -12.0
-offset_top = -12.0
-offset_right = 12.0
-offset_bottom = 12.0
+offset_left = -16.0
+offset_top = -16.0
+offset_right = 16.0
+offset_bottom = 16.0
 grow_horizontal = 2
 grow_vertical = 2
-pivot_offset = Vector2(12, 12)
+pivot_offset = Vector2(16, 16)
 mouse_filter = 2
 texture = ExtResource("10_icon_gear")
 expand_mode = 1

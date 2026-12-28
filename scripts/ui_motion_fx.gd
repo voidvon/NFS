@@ -325,7 +325,7 @@ static func draw_kinetic_stat_bar(
 	var sz := ctrl.size
 	if sz.x < 4.0 or sz.y < 4.0:
 		return
-	var bar_h := 7.0
+	var bar_h := 10.0
 	var y0 := (sz.y - bar_h) * 0.5
 
 	# Full right-angle neutral track
@@ -418,7 +418,7 @@ static func draw_segmented_loading_bar(
 
 	var segs := maxi(segment_count, 8)
 	var top_pad := 4.0
-	var bar_h := 11.0
+	var bar_h := 14.0
 	var gap := 3.0
 	var seg_w := (sz.x - gap * float(segs - 1)) / float(segs)
 	var frac := clampf(progress, 0.0, 1.0)
@@ -562,7 +562,7 @@ static func draw_symmetrical_wings(
 class SegmentedLoadingModule:
 	extends VBoxContainer
 
-	const DEFAULT_WIDTH := 580.0
+	const DEFAULT_WIDTH := 760.0
 	const DEFAULT_SEGMENTS := 36
 
 	var live_dot: ColorRect
@@ -614,13 +614,13 @@ class SegmentedLoadingModule:
 		status_row.add_child(dot_wrap)
 
 		live_dot = ColorRect.new()
-		live_dot.custom_minimum_size = Vector2(7.0, 7.0)
+		live_dot.custom_minimum_size = Vector2(10.0, 10.0)
 		live_dot.color = UiMotionFx.COLOR_CYAN
 		live_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		dot_wrap.add_child(live_dot)
 
 		chevron_fx = Control.new()
-		chevron_fx.custom_minimum_size = Vector2(24.0, 12.0)
+		chevron_fx.custom_minimum_size = Vector2(28.0, 16.0)
 		chevron_fx.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		chevron_fx.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		chevron_fx.draw.connect(_draw_status_chevrons)
@@ -633,7 +633,7 @@ class SegmentedLoadingModule:
 		status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		status_label.add_theme_font_override("font", body_font)
-		status_label.add_theme_font_size_override("font_size", 14)
+		status_label.add_theme_font_size_override("font_size", 25)
 		status_label.add_theme_color_override("font_color", Color(0.89, 0.93, 0.97, 0.94))
 		status_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.62))
 		status_label.add_theme_constant_override("shadow_offset_y", 1)
@@ -645,7 +645,7 @@ class SegmentedLoadingModule:
 		pct_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		pct_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		pct_label.add_theme_font_override("font", numeric_font)
-		pct_label.add_theme_font_size_override("font_size", 28)
+		pct_label.add_theme_font_size_override("font_size", 38)
 		pct_label.add_theme_color_override("font_color", Color.WHITE)
 		pct_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.55))
 		pct_label.add_theme_constant_override("shadow_offset_y", 2)
@@ -653,7 +653,7 @@ class SegmentedLoadingModule:
 
 		bar_canvas = Control.new()
 		bar_canvas.name = "SegmentedLoadingBar"
-		bar_canvas.custom_minimum_size = Vector2(0.0, 27.0)
+		bar_canvas.custom_minimum_size = Vector2(0.0, 32.0)
 		bar_canvas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		bar_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		bar_canvas.draw.connect(_draw_bar)
@@ -661,7 +661,7 @@ class SegmentedLoadingModule:
 
 		milestones_canvas = Control.new()
 		milestones_canvas.name = "MilestoneStepper"
-		milestones_canvas.custom_minimum_size = Vector2(0.0, 24.0)
+		milestones_canvas.custom_minimum_size = Vector2(0.0, 42.0)
 		milestones_canvas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		milestones_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		milestones_canvas.visible = false
@@ -852,8 +852,8 @@ class SegmentedLoadingModule:
 				)
 
 			# Small crisp 0px status square on the right of each milestone cell
-			var dot_sz := 4.0
-			var dot_pos := Vector2(x + cell_w - 10.0, (cell_h - dot_sz) * 0.5)
+			var dot_sz := 6.0
+			var dot_pos := Vector2(x + cell_w - 13.0, (cell_h - dot_sz) * 0.5)
 			if is_done:
 				milestones_canvas.draw_rect(Rect2(dot_pos, Vector2(dot_sz, dot_sz)), cyan, true)
 			elif is_active:
@@ -871,14 +871,14 @@ class SegmentedLoadingModule:
 				if is_done
 				else (Color.WHITE if is_active else Color(0.64, 0.72, 0.80, 0.66))
 			)
-			var fsz := 11
+			var fsz := 21
 			var baseline_y := (cell_h + float(fsz) * 0.72) * 0.5
 			milestones_canvas.draw_string(
 				_body_font,
-				Vector2(x + 9.0, baseline_y),
+				Vector2(x + 11.0, baseline_y),
 				_milestone_labels[i],
 				HORIZONTAL_ALIGNMENT_LEFT,
-				cell_w - 22.0,
+				cell_w - 28.0,
 				fsz,
 				txt_col
 			)

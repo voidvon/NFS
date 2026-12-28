@@ -1,6 +1,7 @@
 shader_type spatial;
+#include "res://shaders/road_pothole.gdshaderinc"
 
-// Ultra-lightweight procedural road markings for non-drivable background city roads
+// Procedural road markings for streamed city roads
 // (zero extra textures, WebGL 2 & Mobile friendly).
 uniform sampler2D aggregate : repeat_enable, filter_linear_mipmap_anisotropic;
 uniform sampler2D wear : repeat_enable, filter_linear_mipmap;
@@ -8,6 +9,11 @@ uniform vec3 tint = vec3(1.0);
 uniform float paint_strength = 0.80;
 uniform float sheen : hint_range(0.0, 1.0) = 0.0;
 uniform float rain_wetness : hint_range(0.0, 1.0) = 0.0;
+varying vec3 road_position;
+
+void vertex() {
+	road_position = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
 
 float stripe(float offset, float width, float pixel) {
 	return clamp((width * 0.5 - abs(offset)) / pixel + 0.5, 0.0, min(1.0, width / pixel));
@@ -15,7 +21,7 @@ float stripe(float offset, float width, float pixel) {
 
 void fragment() {
 	float s = UV.x;
-	float hw = max(UV2.x, 3.0);
+	float hw = max(abs(UV2.x), 3.0);
 	float lsig = UV2.y;  // -2.0 = 1-way ramp, 0.0 = 2-lane, +1.0 = 4-lane, -1.0 = 6-lane
 	float x = (UV.y * 2.0 - 1.0) * hw;
 	vec2 p = vec2(x, s);
@@ -29,6 +35,10 @@ void fragment() {
 
 	vec3 road = vec3(0.069, 0.070, 0.071) * tint * stone;
 	road *= mix(vec3(1.0), vec3(0.56, 0.49, 0.41), verge);
+	float pit = 0.0;
+	if (UV2.x > 0.0) { // Negative widths mask bridges, tunnels and ramps.
+		pit = asphalt_pothole(road, road_position, VERTEX, grit, streaks, max(pixel.x, pixel.y));
+	}
 
 	float dash = stripe(mod(s, 9.0) - 4.5, 3.0, pixel.y);
 	dash = mix(dash, 1.0 / 3.0, smoothstep(2.0, 8.0, pixel.y));
@@ -68,7 +78,7 @@ void fragment() {
 
 	ALBEDO = OUTPUT_IS_SRGB ? sqrt(col) : col;
 	float dry_rough = clamp(mix(0.84, 0.74, sheen) + 0.65 * grit + 0.45 * streaks, 0.68, 0.96);
-	ROUGHNESS = mix(dry_rough, 0.24, rain_wetness);
+	ROUGHNESS = mix(dry_rough, mix(0.24, 0.075, pit), rain_wetness);
 	float base_spec = mix(mix(0.24, 0.34, sheen), 0.10, any_paint);
-	SPECULAR = mix(base_spec, 0.66, rain_wetness);
+	SPECULAR = mix(base_spec, mix(0.66, 0.88, pit), rain_wetness);
 }

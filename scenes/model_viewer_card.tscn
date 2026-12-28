@@ -81,13 +81,13 @@ theme_override_constants/separation = 1
 
 [node name="TitleLabel" type="Label" parent="CardMargin/CardVBox/HeaderBar/TitleBox"]
 layout_mode = 2
-theme_override_font_sizes/font_size = 18
+theme_override_font_sizes/font_size = 24
 text = "BMW M3 GTR"
 
 [node name="StatsLabel" type="Label" parent="CardMargin/CardVBox/HeaderBar/TitleBox"]
 layout_mode = 2
 theme_override_colors/font_color = Color(0.62, 0.69, 0.8, 1)
-theme_override_font_sizes/font_size = 12
+theme_override_font_sizes/font_size = 17
 text = "正在加载模型..."
 
 [node name="BadgePanel" type="PanelContainer" parent="CardMargin/CardVBox/HeaderBar"]
@@ -96,7 +96,7 @@ size_flags_vertical = 4
 
 [node name="BadgeLabel" type="Label" parent="CardMargin/CardVBox/HeaderBar/BadgePanel"]
 layout_mode = 2
-theme_override_font_sizes/font_size = 11
+theme_override_font_sizes/font_size = 16
 text = "3D"
 
 [node name="ViewportFrame" type="Control" parent="CardMargin/CardVBox"]
@@ -164,9 +164,9 @@ anchor_left = 0.5
 anchor_top = 1.0
 anchor_right = 0.5
 anchor_bottom = 1.0
-offset_left = -165.0
-offset_top = -34.0
-offset_right = 165.0
+offset_left = -240.0
+offset_top = -42.0
+offset_right = 240.0
 offset_bottom = -8.0
 grow_horizontal = 2
 grow_vertical = 0
@@ -177,7 +177,7 @@ theme_override_styles/panel = SubResource("StyleBoxFlat_hint")
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.76, 0.82, 0.92, 0.92)
-theme_override_font_sizes/font_size = 11
+theme_override_font_sizes/font_size = 16
 text = "拖拽/双指滑动翻转 · 滚轮/捏合缩放 · 双击复位"
 horizontal_alignment = 1
 vertical_alignment = 1

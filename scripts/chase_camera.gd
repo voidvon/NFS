@@ -184,6 +184,21 @@ func get_view_name() -> String:
 	return str(_presets[view_mode]["name"])
 
 
+## Project the direction of travel at the camera's smoothed road pitch. Limit
+## lateral movement so the speed lines stay readable even in a broad drift.
+func get_motion_center_uv() -> Vector2:
+	var center := Vector2(0.5, 0.45)
+	if _finish_mode or not is_instance_valid(target):
+		return center
+	var direction := target.get_world_velocity_dir()
+	direction.y = tan(_smooth_pitch)
+	if direction.dot(-global_basis.z) < 0.4:
+		return center
+	var point := unproject_position(global_position + direction * 100.0)
+	var uv := point / get_viewport().get_visible_rect().size
+	return uv.clamp(Vector2(0.43, 0.36), Vector2(0.57, 0.52))
+
+
 func snap_immediately() -> void:
 	if target == null or not is_instance_valid(target):
 		return
@@ -513,6 +528,13 @@ func _physics_process(delta: float) -> void:
 	var kick := target.launch_pulse * 0.52 + target.boost_kick
 	var shake_vec := _sample_nfs17_shake(delta, is_hood)
 	var extra_fov := float(preset["fov_nitro"]) * target.boost_power + kick * 3.8 - 1.8 * _smooth_grid_tension
+	# Widen quickly on ignition, then settle into the preset's sustained FOV.
+	# Keep the lower views gentler and leave the normal release filter intact.
+	var surge := target.boost_kick * target.boost_power
+	extra_fov += surge * (1.5 if is_hood else 3.5)
+	var fov_rate := 7.5 if is_hood else clampf(float(_cfg.get("fov_filter", 10.0)) * 0.65, 3.0, 12.0)
+	fov_rate += surge * (20.0 if is_hood else 32.0)
+	var fov_weight := 1.0 - exp(-fov_rate * delta)
 
 	if is_hood:
 		_cam_yaw = target.get_heading_rad()
@@ -525,7 +547,7 @@ func _physics_process(delta: float) -> void:
 		if absf(_smooth_roll) > 0.0005:
 			global_transform.basis = global_transform.basis.rotated(-global_transform.basis.z, -_smooth_roll)
 		var target_fov_h := lerpf(float(preset["fov_low"]), float(preset["fov_high"]), speed_frac_sq) + extra_fov
-		_smooth_fov = lerpf(_smooth_fov, target_fov_h, 1.0 - exp(-7.5 * delta))
+		_smooth_fov = lerpf(_smooth_fov, target_fov_h, fov_weight)
 		fov = _smooth_fov
 		return
 
@@ -622,8 +644,7 @@ func _physics_process(delta: float) -> void:
 		lerpf(float(preset["fov_low"]), float(preset["fov_high"]), speed_frac_sq)
 		+ extra_fov
 	)
-	var fov_filt_rate := clampf(float(_cfg.get("fov_filter", 10.0)) * 0.65, 3.0, 12.0)
-	_smooth_fov = lerpf(_smooth_fov, target_fov, 1.0 - exp(-fov_filt_rate * delta))
+	_smooth_fov = lerpf(_smooth_fov, target_fov, fov_weight)
 	fov = _smooth_fov
 
 

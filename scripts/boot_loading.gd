@@ -37,9 +37,9 @@ const COLOR_PANEL_DARK := Color(0.032, 0.045, 0.072, 0.78)
 const COLOR_BORDER_DIM := Color(0.376, 0.875, 0.839, 0.28)
 
 const TIPS: Array[String] = [
-	"漂移积攒氮气，出弯瞬间引爆极速 · 按 Shift 释放氮气",
+	"漂移积攒氮气，出弯时释放氮气加速",
 	"全岛 8 条厦门实景赛道，含演武大桥与东坪山 19 连发卡弯",
-	"大厅与车库支持 360° 自由拖拽审车 · 按 G 快速切换车库特写",
+	"在大厅和车库拖动屏幕，可 360° 查看座驾",
 ]
 
 # Minimum showcase time so fast SSD launches still feel poised rather than flickering.
@@ -277,7 +277,7 @@ func _apply_row_state(row_idx: int, state: String) -> void:
 			badge_lbl.add_theme_color_override("font_color", COLOR_MUTED)
 			num_lbl.add_theme_color_override("font_color", COLOR_MUTED)
 			title_lbl.add_theme_color_override("font_color", Color(0.68, 0.74, 0.82, 0.68))
-			tag_lbl.add_theme_color_override("font_color", Color(0.50, 0.58, 0.68, 0.58))
+			tag_lbl.add_theme_color_override("font_color", Color(0.64, 0.72, 0.82, 0.82))
 
 
 func _set_boot_progress(ratio: float, status_text: String = "") -> void:
@@ -292,10 +292,10 @@ func _mark_car_badge_ready() -> void:
 	if _car_ready_panel == null:
 		return
 	var sb := _make_flat(Color(1.0, 1.0, 1.0, 0.97), 4, 0, COLOR_CYAN)
-	sb.content_margin_left = 14.0
-	sb.content_margin_right = 14.0
-	sb.content_margin_top = 7.0
-	sb.content_margin_bottom = 7.0
+	sb.content_margin_left = 16.0
+	sb.content_margin_right = 16.0
+	sb.content_margin_top = 9.0
+	sb.content_margin_bottom = 9.0
 	_car_ready_panel.add_theme_stylebox_override("panel", sb)
 	if _car_ready_tag != null:
 		_car_ready_tag.text = "3D 车模就绪"
@@ -594,14 +594,14 @@ func _build_ui() -> void:
 	_fx_canvas.draw.connect(_draw_hud_fx)
 	_root.add_child(_fx_canvas)
 
-	# Outer responsive margin layout matching home.tscn margins
+	# Outer responsive margin layout matching home.tscn & custom_shell.html
 	var margin := MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	margin.add_theme_constant_override("margin_left", 72)
-	margin.add_theme_constant_override("margin_right", 72)
-	margin.add_theme_constant_override("margin_top", 34)
-	margin.add_theme_constant_override("margin_bottom", 36)
+	margin.add_theme_constant_override("margin_left", 60)
+	margin.add_theme_constant_override("margin_right", 60)
+	margin.add_theme_constant_override("margin_top", 26)
+	margin.add_theme_constant_override("margin_bottom", 28)
 	_root.add_child(margin)
 
 	var main_vb := VBoxContainer.new()
@@ -612,53 +612,53 @@ func _build_ui() -> void:
 
 	# 1. TOP TELEMETRY RAIL
 	var top_wrap := Control.new()
-	top_wrap.custom_minimum_size = Vector2(0.0, 32.0)
+	top_wrap.custom_minimum_size = Vector2(0.0, 40.0)
 	top_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	main_vb.add_child(top_wrap)
 
 	_top_bar = HBoxContainer.new()
 	_top_bar.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_top_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_top_bar.add_theme_constant_override("separation", 12)
+	_top_bar.add_theme_constant_override("separation", 14)
 	top_wrap.add_child(_top_bar)
 
 	var dot_wrap := CenterContainer.new()
 	dot_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_top_bar.add_child(dot_wrap)
 	_status_dot = ColorRect.new()
-	_status_dot.custom_minimum_size = Vector2(8.0, 8.0)
+	_status_dot.custom_minimum_size = Vector2(10.0, 10.0)
 	_status_dot.color = COLOR_CYAN
 	_status_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	dot_wrap.add_child(_status_dot)
 
-	_top_bar.add_child(_make_label("LUDAO RACING // XIAMEN STREET EDITION", NUMERIC_FONT, 11, COLOR_SUB))
+	_top_bar.add_child(_make_label("LUDAO RACING // XIAMEN STREET EDITION", NUMERIC_FONT, 15, COLOR_SUB))
 	var vsep := ColorRect.new()
-	vsep.custom_minimum_size = Vector2(1.0, 12.0)
+	vsep.custom_minimum_size = Vector2(1.0, 16.0)
 	vsep.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	vsep.color = Color(0.55, 0.72, 0.82, 0.35)
 	vsep.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_top_bar.add_child(vsep)
-	_top_bar.add_child(_make_label("SYS.BOOT v4.8", NUMERIC_FONT, 11, COLOR_CYAN))
+	_top_bar.add_child(_make_label("SYS.BOOT v4.8", NUMERIC_FONT, 15, COLOR_CYAN))
 
 	var top_spacer := Control.new()
 	top_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_top_bar.add_child(top_spacer)
 
-	_top_bar.add_child(_make_label("24°26'N · 118°04'E // 厦门岛", BODY_FONT, 11, COLOR_MUTED))
+	_top_bar.add_child(_make_label("24°26'N · 118°04'E // 厦门岛", BODY_FONT, 15, COLOR_MUTED))
 
 	var phase_panel := PanelContainer.new()
 	phase_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var phase_sb := _make_flat(COLOR_PANEL_DARK, 3, 1, COLOR_CYAN)
-	phase_sb.content_margin_left = 10.0
-	phase_sb.content_margin_right = 10.0
-	phase_sb.content_margin_top = 4.0
-	phase_sb.content_margin_bottom = 4.0
+	phase_sb.content_margin_left = 12.0
+	phase_sb.content_margin_right = 12.0
+	phase_sb.content_margin_top = 5.0
+	phase_sb.content_margin_bottom = 5.0
 	phase_panel.add_theme_stylebox_override("panel", phase_sb)
 	_top_bar.add_child(phase_panel)
 	var total_stages := 4 + _stage_offset
 	_phase_badge_label = _make_label(
-		"STAGE %02d / %02d" % [_stage_offset + 1, total_stages], NUMERIC_FONT, 10, COLOR_CYAN
+		"STAGE %02d / %02d" % [_stage_offset + 1, total_stages], NUMERIC_FONT, 17, COLOR_CYAN
 	)
 	phase_panel.add_child(_phase_badge_label)
 
@@ -670,7 +670,7 @@ func _build_ui() -> void:
 
 	# 2. CENTER-LEFT BRAND LOCKUP & LIVE PIPELINE CHECKLIST
 	var center_slot := Control.new()
-	center_slot.custom_minimum_size = Vector2(540.0, 374.0 if _web_has_shell else 342.0)
+	center_slot.custom_minimum_size = Vector2(760.0, 454.0 if _web_has_shell else 414.0)
 	center_slot.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	center_slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	main_vb.add_child(center_slot)
@@ -683,11 +683,11 @@ func _build_ui() -> void:
 
 	var eyebrow_row := HBoxContainer.new()
 	eyebrow_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	eyebrow_row.add_theme_constant_override("separation", 10)
+	eyebrow_row.add_theme_constant_override("separation", 12)
 	_center_block.add_child(eyebrow_row)
 
 	var accent_bar := ColorRect.new()
-	accent_bar.custom_minimum_size = Vector2(36.0, 3.0)
+	accent_bar.custom_minimum_size = Vector2(44.0, 4.0)
 	accent_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	accent_bar.color = COLOR_CYAN
 	accent_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -696,38 +696,38 @@ func _build_ui() -> void:
 	var eyebrow_panel := PanelContainer.new()
 	eyebrow_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var eb_sb := _make_flat(Color(0.055, 0.085, 0.130, 0.88), 3, 0, COLOR_CYAN)
-	eb_sb.content_margin_left = 10.0
-	eb_sb.content_margin_right = 10.0
-	eb_sb.content_margin_top = 4.0
-	eb_sb.content_margin_bottom = 4.0
+	eb_sb.content_margin_left = 12.0
+	eb_sb.content_margin_right = 12.0
+	eb_sb.content_margin_top = 5.0
+	eb_sb.content_margin_bottom = 5.0
 	eyebrow_panel.add_theme_stylebox_override("panel", eb_sb)
 	eyebrow_row.add_child(eyebrow_panel)
-	eyebrow_panel.add_child(_make_label("鹭岛实景街道竞速 · ENGINE BOOT", BODY_FONT, 11, Color.WHITE))
+	eyebrow_panel.add_child(_make_label("鹭岛实景街道竞速 · ENGINE BOOT", BODY_FONT, 20, Color.WHITE))
 
 	var brand_vb := VBoxContainer.new()
 	brand_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	brand_vb.add_theme_constant_override("separation", 4)
 	_center_block.add_child(brand_vb)
 
-	var logo_lbl := _make_label("鹭岛飞车", TITLE_FONT, 92, Color.WHITE)
+	var logo_lbl := _make_label("鹭岛飞车", TITLE_FONT, 86, Color.WHITE)
 	logo_lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.56))
 	logo_lbl.add_theme_constant_override("shadow_offset_x", 0)
 	logo_lbl.add_theme_constant_override("shadow_offset_y", 4)
 	brand_vb.add_child(logo_lbl)
 
-	var sub_lbl := _make_label("3D 街道竞速 · LUDAO RACING", SUB_FONT, 15, Color(0.88, 0.93, 0.98, 0.92))
+	var sub_lbl := _make_label("3D 街道竞速 · LUDAO RACING", SUB_FONT, 24, Color(0.88, 0.93, 0.98, 0.92))
 	sub_lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.55))
 	sub_lbl.add_theme_constant_override("shadow_offset_y", 2)
 	brand_vb.add_child(sub_lbl)
 
 	var mid_gap := Control.new()
-	mid_gap.custom_minimum_size = Vector2(0.0, 8.0)
+	mid_gap.custom_minimum_size = Vector2(0.0, 6.0)
 	mid_gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_center_block.add_child(mid_gap)
 
 	# Sharp 0px telemetry checklist card (1px subtle steel border + vivid 3px cyan left rail)
 	var pipe_panel := PanelContainer.new()
-	pipe_panel.custom_minimum_size = Vector2(468.0, 0.0)
+	pipe_panel.custom_minimum_size = Vector2(740.0, 0.0)
 	pipe_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	pipe_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var pipe_sb := _make_flat(COLOR_PANEL_DARK, 1, 1, COLOR_BORDER_DIM)
@@ -752,15 +752,15 @@ func _build_ui() -> void:
 	var pipe_margin := MarginContainer.new()
 	pipe_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	pipe_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	pipe_margin.add_theme_constant_override("margin_left", 16)
-	pipe_margin.add_theme_constant_override("margin_right", 18)
+	pipe_margin.add_theme_constant_override("margin_left", 18)
+	pipe_margin.add_theme_constant_override("margin_right", 20)
 	pipe_margin.add_theme_constant_override("margin_top", 14)
 	pipe_margin.add_theme_constant_override("margin_bottom", 14)
 	pipe_hb.add_child(pipe_margin)
 
 	var pipe_vb := VBoxContainer.new()
 	pipe_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	pipe_vb.add_theme_constant_override("separation", 9)
+	pipe_vb.add_theme_constant_override("separation", 7)
 	pipe_margin.add_child(pipe_vb)
 
 	var step_defs: Array[Dictionary] = []
@@ -775,34 +775,34 @@ func _build_ui() -> void:
 	for sd in step_defs:
 		var r := HBoxContainer.new()
 		r.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		r.add_theme_constant_override("separation", 12)
+		r.add_theme_constant_override("separation", 14)
 		pipe_vb.add_child(r)
 
-		var num_lbl := _make_label(str(sd["num"]), NUMERIC_FONT, 11, COLOR_MUTED)
-		num_lbl.custom_minimum_size = Vector2(24.0, 0.0)
+		var num_lbl := _make_label(str(sd["num"]), NUMERIC_FONT, 19, COLOR_MUTED)
+		num_lbl.custom_minimum_size = Vector2(40.0, 0.0)
 		r.add_child(num_lbl)
 
 		var badge_box := PanelContainer.new()
-		badge_box.custom_minimum_size = Vector2(46.0, 20.0)
+		badge_box.custom_minimum_size = Vector2(80.0, 32.0)
 		badge_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var b_sb := _make_flat(Color(0.08, 0.11, 0.16, 0.85), 0, 1, Color(0.28, 0.36, 0.48, 0.45))
-		b_sb.content_margin_left = 4.0
-		b_sb.content_margin_right = 4.0
-		b_sb.content_margin_top = 1.0
-		b_sb.content_margin_bottom = 1.0
+		b_sb.content_margin_left = 6.0
+		b_sb.content_margin_right = 6.0
+		b_sb.content_margin_top = 2.0
+		b_sb.content_margin_bottom = 2.0
 		badge_box.add_theme_stylebox_override("panel", b_sb)
 		r.add_child(badge_box)
 
-		var badge_lbl := _make_label("WAIT", NUMERIC_FONT, 9, COLOR_MUTED)
+		var badge_lbl := _make_label("WAIT", NUMERIC_FONT, 17, COLOR_MUTED)
 		badge_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		badge_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		badge_box.add_child(badge_lbl)
 
-		var title_lbl := _make_label(str(sd["title"]), BODY_FONT, 13, Color(0.70, 0.76, 0.84, 0.72))
+		var title_lbl := _make_label(str(sd["title"]), BODY_FONT, 24, Color(0.70, 0.76, 0.84, 0.72))
 		title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		r.add_child(title_lbl)
 
-		var tag_lbl := _make_label(str(sd["tag"]), NUMERIC_FONT, 10, Color(0.50, 0.58, 0.68, 0.60))
+		var tag_lbl := _make_label(str(sd["tag"]), NUMERIC_FONT, 17, Color(0.50, 0.58, 0.68, 0.60))
 		tag_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		r.add_child(tag_lbl)
 
@@ -825,7 +825,7 @@ func _build_ui() -> void:
 
 	# 3. BOTTOM FULL-WIDTH KINETIC TELEMETRY PROGRESS DOCK
 	var dock_slot := Control.new()
-	dock_slot.custom_minimum_size = Vector2(0.0, 128.0)
+	dock_slot.custom_minimum_size = Vector2(0.0, 170.0)
 	dock_slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	main_vb.add_child(dock_slot)
 
@@ -847,13 +847,15 @@ func _build_ui() -> void:
 	left_stat.add_theme_constant_override("separation", 4)
 	head_row.add_child(left_stat)
 
-	left_stat.add_child(_make_label("SYSTEM STREAMING // 异步流式资源装载", NUMERIC_FONT, 10, COLOR_CYAN))
+	left_stat.add_child(_make_label("SYSTEM STREAMING // 异步流式资源装载", NUMERIC_FONT, 15, COLOR_CYAN))
 	var init_status := "正在初始化渲染管线与音频系统…" if _web_has_shell else "正在初始化引擎资源…"
-	_status_label = _make_label(init_status, BODY_FONT, 15, Color.WHITE)
+	_status_label = _make_label(init_status, BODY_FONT, 27, Color.WHITE)
+	_status_label.clip_text = true
+	_status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	left_stat.add_child(_status_label)
 
 	var init_pct := int(roundf(clampf(_displayed_progress, 0.0, 1.0) * 100.0))
-	_percent_label = _make_label("%02d%%" % init_pct, NUMERIC_FONT, 44, Color.WHITE)
+	_percent_label = _make_label("%02d%%" % init_pct, NUMERIC_FONT, 54, Color.WHITE)
 	_percent_label.size_flags_vertical = Control.SIZE_SHRINK_END
 	_percent_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_percent_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.45))
@@ -862,7 +864,7 @@ func _build_ui() -> void:
 
 	# 48-segment razor-sharp racing RPM telemetry progress bar
 	_progress_bar = Control.new()
-	_progress_bar.custom_minimum_size = Vector2(0.0, 22.0)
+	_progress_bar.custom_minimum_size = Vector2(0.0, 26.0)
 	_progress_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_progress_bar.draw.connect(_draw_progress_bar)
 	_bottom_dock.add_child(_progress_bar)
@@ -877,13 +879,13 @@ func _build_ui() -> void:
 	tip_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	tip_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var tip_sb := _make_flat(COLOR_PANEL_DARK, 3, 0, COLOR_CYAN)
-	tip_sb.content_margin_left = 14.0
-	tip_sb.content_margin_right = 16.0
-	tip_sb.content_margin_top = 7.0
-	tip_sb.content_margin_bottom = 7.0
+	tip_sb.content_margin_left = 16.0
+	tip_sb.content_margin_right = 18.0
+	tip_sb.content_margin_top = 9.0
+	tip_sb.content_margin_bottom = 9.0
 	tip_panel.add_theme_stylebox_override("panel", tip_sb)
 	foot_row.add_child(tip_panel)
-	_tip_label = _make_label(TIPS[_tip_index], BODY_FONT, 12, Color(0.84, 0.89, 0.95, 0.92))
+	_tip_label = _make_label(TIPS[_tip_index], BODY_FONT, 23, Color(0.84, 0.89, 0.95, 0.92))
 	tip_panel.add_child(_tip_label)
 
 	var foot_spacer := Control.new()
@@ -894,21 +896,21 @@ func _build_ui() -> void:
 	_car_ready_panel = PanelContainer.new()
 	_car_ready_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var car_sb := _make_flat(COLOR_PANEL_DARK, 3, 1, COLOR_BORDER_DIM)
-	car_sb.content_margin_left = 14.0
-	car_sb.content_margin_right = 14.0
-	car_sb.content_margin_top = 7.0
-	car_sb.content_margin_bottom = 7.0
+	car_sb.content_margin_left = 16.0
+	car_sb.content_margin_right = 16.0
+	car_sb.content_margin_top = 9.0
+	car_sb.content_margin_bottom = 9.0
 	_car_ready_panel.add_theme_stylebox_override("panel", car_sb)
 	foot_row.add_child(_car_ready_panel)
 
 	var car_hb := HBoxContainer.new()
 	car_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	car_hb.add_theme_constant_override("separation", 10)
+	car_hb.add_theme_constant_override("separation", 12)
 	_car_ready_panel.add_child(car_hb)
 
-	_car_ready_tag = _make_label("默认座驾", BODY_FONT, 11, COLOR_CYAN)
+	_car_ready_tag = _make_label("默认座驾", BODY_FONT, 20, COLOR_CYAN)
 	car_hb.add_child(_car_ready_tag)
-	_car_ready_label = _make_label(_selected_car_name, BODY_FONT, 12, Color.WHITE)
+	_car_ready_label = _make_label(_selected_car_name, BODY_FONT, 23, Color.WHITE)
 	car_hb.add_child(_car_ready_label)
 
 	if _web_has_shell:
@@ -968,7 +970,7 @@ func _draw_hud_fx() -> void:
 
 	# Animated racing triple-chevrons (>>>) pulsing near upper-right telemetry accent
 	var chev_x0 := sz.x - 134.0
-	var chev_y := 86.0
+	var chev_y := 96.0
 	for k in range(4):
 		var wave := 0.22 + 0.78 * pow(maxf(sin(_elapsed * 5.2 - float(k) * 0.85), 0.0), 2.0)
 		var cx := chev_x0 + float(k) * 14.0
@@ -982,7 +984,7 @@ func _draw_progress_bar() -> void:
 	if sz.x < 40.0 or sz.y < 10.0:
 		return
 
-	var bar_h := 12.0
+	var bar_h := 15.0
 	var gap := 3.0
 	var seg_w := (sz.x - gap * float(SEGMENT_COUNT - 1)) / float(SEGMENT_COUNT)
 	var frac := clampf(_displayed_progress, 0.0, 1.0)
@@ -1030,4 +1032,4 @@ func _draw_progress_bar() -> void:
 		var qx := clampf(sz.x * qf, 0.0, sz.x - 2.0)
 		var lit := frac >= qf - 0.005
 		var qcol := COLOR_CYAN if lit else Color(0.48, 0.62, 0.74, 0.40)
-		_progress_bar.draw_rect(Rect2(qx, bar_h + 4.0, 2.0, 6.0), qcol, true)
+		_progress_bar.draw_rect(Rect2(qx, bar_h + 4.0, 2.0, 7.0), qcol, true)

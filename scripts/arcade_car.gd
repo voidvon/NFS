@@ -206,6 +206,7 @@ var _track_hint_idx: int = -1
 # Sprung body relative to the grounded collider: pitch (rad), heave (m), roll (rad).
 var _body_pose := Vector3.ZERO
 var _body_rate := Vector3.ZERO
+var _pit_pose := Vector3.ZERO
 var _ground_pitch_rad: float = 0.0
 var _wheel_ray := PhysicsRayQueryParameters3D.new()
 var _smooth_accel_si: float = 0.0
@@ -603,6 +604,7 @@ func reset_to_transform(xf: Transform3D) -> void:
 	velocity = Vector3.ZERO
 	_body_pose = Vector3.ZERO
 	_body_rate = Vector3.ZERO
+	_pit_pose = Vector3.ZERO
 	var xf_fwd := -xf.basis.z
 	var xf_horiz := sqrt(xf_fwd.x * xf_fwd.x + xf_fwd.z * xf_fwd.z)
 	_ground_pitch_rad = clampf(atan2(xf_fwd.y, maxf(xf_horiz, 0.01)), -0.35, 0.35)
@@ -638,6 +640,8 @@ func reset_to_transform(xf: Transform3D) -> void:
 		_visual_pivot.transform = Transform3D.IDENTITY
 	for wr in _wheel_rigs:
 		wr["road_y"] = 0.0
+		wr["pit_contact"] = Vector3.INF
+		wr["pit_dip"] = 0.0
 		wr["smooth_travel"] = 0.0
 		(wr["steer_pivot"] as Node3D).position = wr["hub"]
 		(wr["steer_pivot"] as Node3D).rotation = Vector3.ZERO
@@ -2252,14 +2256,20 @@ func _resolve_contacts(delta: float, fwd: Vector3, pre_vel_si: Vector3) -> void:
 # Heights are relative to the chassis origin. The player gets one probe per
 # hub. AI and models without four distinct wheels use the contact plane.
 func _sample_suspension() -> Vector3:
+	_pit_pose = Vector3.ZERO
 	if not is_on_floor():
 		for wr in _wheel_rigs:
 			wr["road_y"] = -0.08
+			wr["pit_contact"] = Vector3.INF
+			wr["pit_dip"] = 0.0
 		return Vector3.ZERO
 	var n := global_transform.basis.inverse() * get_floor_normal()
 	var pitch := clampf(atan2(n.z, n.y), -0.31, 0.31)
 	var roll := clampf(atan2(-n.x, n.y), -0.21, 0.21)
 	var probe := is_player and _wheel_rigs.size() == 4
+	var pit := (
+		_track_builder.potholes.nearby(global_position, 6.0) if probe and _track_builder != null else null
+	)
 	var space := get_world_3d().direct_space_state
 	var height_sum := 0.0
 	for wr in _wheel_rigs:
@@ -2270,8 +2280,22 @@ func _sample_suspension() -> Vector3:
 			_wheel_ray.from = point + Vector3.UP * 0.65
 			_wheel_ray.to = point - Vector3.UP * 0.85
 			var hit := space.intersect_ray(_wheel_ray)
-			if not hit.is_empty() and hit.normal.y > 0.65 and not hit.collider is ArcadeCar:
+			var grounded: bool = not hit.is_empty() and hit.normal.y > 0.65 and not hit.collider is ArcadeCar
+			if grounded:
 				h = hit.position.y - point.y
+			if pit != null and grounded and hit.collider.get_meta("surface_type", "") == pit.surface:
+				var contact: Vector3 = hit.position
+				var last: Vector3 = wr.pit_contact
+				var dip := pit.wheel_dip(last if last.is_finite() else contact, contact)
+				# A short impulse keeps a single-tick crossing perceptible at speed.
+				# At rest the wheel settles without retriggering the spring.
+				var onset := maxf(0.0, dip - float(wr.pit_dip)) * smoothstep(1.0, 14.0, current_speed_mps)
+				_body_rate += Vector3(signf(hub.z) * 3.4, -4.0, -signf(hub.x) * 5.0) * onset
+				wr.pit_contact = contact
+				wr.pit_dip = dip
+			elif wr.pit_contact != Vector3.INF:
+				wr.pit_contact = Vector3.INF
+				wr.pit_dip = 0.0
 		wr["road_y"] = h
 		height_sum += h
 	if not probe:
@@ -2285,6 +2309,12 @@ func _sample_suspension() -> Vector3:
 	var track := maxf(fr.hub.x - fl.hub.x, 1.0)
 	pitch = atan((fl.road_y + fr.road_y - rl.road_y - rr.road_y) / (2.0 * wheelbase))
 	roll = atan((fr.road_y + rr.road_y - fl.road_y - rl.road_y) / (2.0 * track))
+	if pit != null:
+		_pit_pose.x = (rl.pit_dip + rr.pit_dip - fl.pit_dip - fr.pit_dip) / (2.0 * wheelbase)
+		_pit_pose.z = (fl.pit_dip + rl.pit_dip - fr.pit_dip - rr.pit_dip) / (2.0 * track)
+		for wr in _wheel_rigs:
+			wr.road_y -= wr.pit_dip
+			_pit_pose.y -= wr.pit_dip * 0.25
 	return Vector3(clampf(pitch, -0.31, 0.31), clampf(height_sum * 0.25, -0.06, 0.06), clampf(roll, -0.21, 0.21))
 
 
@@ -2296,6 +2326,8 @@ func _update_visuals(delta: float, steer: float, braking: bool, slip_deg: float)
 		_ground_pitch_rad = lerpf(_ground_pitch_rad, goal.x, 1.0 - exp(-14.0 * delta))
 	else:
 		_ground_pitch_rad = lerpf(_ground_pitch_rad, 0.0, 1.0 - exp(-2.0 * delta))
+	# Potholes affect only the visual rig. Keep slope lookahead on the real road.
+	goal += _pit_pose
 	# NFS17 ChassisPitchDamping (0.70) & ChassisRollDamping (0.85-0.95): taut, planted supercar
 	# body motion with critically damped suspension and zero artificial engine vibration jitter.
 	_smooth_accel_si = lerpf(_smooth_accel_si, _forward_accel_si, 1.0 - exp(-10.0 * delta))
@@ -2631,6 +2663,8 @@ func _rig_car_wheels(visual_root: Node3D) -> void:
 			"corner": ck,
 			"hub": hub_center,
 			"road_y": 0.0,
+			"pit_contact": Vector3.INF,
+			"pit_dip": 0.0,
 			"smooth_travel": 0.0,
 			"steer_pivot": steer_pivot,
 			"spin_pivot": spin_pivot,

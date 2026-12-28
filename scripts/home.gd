@@ -64,8 +64,8 @@ var _lobby_ui_tween: Tween = null
 var _left_slide_nodes: Array[Control] = []
 var _top_right_anchor: Control
 
-const LOBBY_LEFT_OFF_X := -560.0
-const LOBBY_RIGHT_OFF_X := 440.0
+const LOBBY_LEFT_OFF_X := -600.0
+const LOBBY_RIGHT_OFF_X := 500.0
 
 @onready var _bg_container: Control = $BackgroundViewport
 @onready var _left_column: Control = $UI/LeftColumn
@@ -445,7 +445,7 @@ func _wire_card_hover(btn: Button, idx: int = 0) -> void:
 	var arrow := btn.get_node_or_null("Margin/VBox/BottomRow/ArrowWrap/ArrowRect") as Control
 	var icon := btn.get_node_or_null("Margin/VBox/TopRow/IconWrap/IconRect") as Control
 	if icon != null:
-		icon.pivot_offset = Vector2(14.0, 14.0)
+		icon.pivot_offset = Vector2(18.0, 18.0)
 
 	# Attach 0px cyan left rail expansion + diagonal glossy sheen + architectural corner ticks
 	# Staggered idle sheen creates a gentle wave down the 3 cards every 7.2s
@@ -599,7 +599,7 @@ func _refresh_selected_car(load_stage_car: bool = true, animate_bars: bool = tru
 
 	var display_name := _format_lobby_car_name(_current_car)
 	_car_name_label.text = display_name
-	var title_sz := 21 if display_name.length() <= 14 else 18
+	var title_sz := 30 if display_name.length() <= 14 else 26
 	_car_name_label.add_theme_font_size_override("font_size", title_sz)
 
 	# Map ratings cleanly so bars leave tasteful track headroom matching the reference mockup
@@ -676,22 +676,22 @@ func _build_car_loading_indicator() -> void:
 	_car_loading_card.visible = false
 	_car_loading_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_car_loading_card.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_car_loading_card.offset_left = -336.0
-	_car_loading_card.offset_right = -72.0
-	_car_loading_card.offset_top = -104.0
-	_car_loading_card.offset_bottom = -44.0
+	_car_loading_card.offset_left = -400.0
+	_car_loading_card.offset_right = -60.0
+	_car_loading_card.offset_top = -114.0
+	_car_loading_card.offset_bottom = -38.0
 
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(1.0, 1.0, 1.0, 0.985)
-	sb.content_margin_left = 16.0
-	sb.content_margin_right = 16.0
-	sb.content_margin_top = 10.0
-	sb.content_margin_bottom = 10.0
+	sb.content_margin_left = 18.0
+	sb.content_margin_right = 18.0
+	sb.content_margin_top = 12.0
+	sb.content_margin_bottom = 12.0
 	_car_loading_card.add_theme_stylebox_override("panel", sb)
 
 	var vb := VBoxContainer.new()
 	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_theme_constant_override("separation", 6)
+	vb.add_theme_constant_override("separation", 8)
 	_car_loading_card.add_child(vb)
 
 	var top_row := HBoxContainer.new()
@@ -701,18 +701,18 @@ func _build_car_loading_indicator() -> void:
 	_car_loading_label = Label.new()
 	_car_loading_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_car_loading_label.add_theme_font_override("font", BODY_FONT)
-	_car_loading_label.add_theme_font_size_override("font_size", 12)
+	_car_loading_label.add_theme_font_size_override("font_size", 22)
 	_car_loading_label.add_theme_color_override("font_color", Color(0.14, 0.16, 0.21, 0.96))
 	top_row.add_child(_car_loading_label)
 
 	_car_loading_pct = Label.new()
 	_car_loading_pct.add_theme_font_override("font", BODY_FONT)
-	_car_loading_pct.add_theme_font_size_override("font_size", 12)
+	_car_loading_pct.add_theme_font_size_override("font_size", 22)
 	_car_loading_pct.add_theme_color_override("font_color", BAR_SPEED_MID)
 	top_row.add_child(_car_loading_pct)
 
 	_car_loading_bar = ProgressBar.new()
-	_car_loading_bar.custom_minimum_size = Vector2(0, 6)
+	_car_loading_bar.custom_minimum_size = Vector2(0, 10)
 	_car_loading_bar.max_value = 100.0
 	_car_loading_bar.show_percentage = false
 	_car_loading_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE

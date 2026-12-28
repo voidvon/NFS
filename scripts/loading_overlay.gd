@@ -756,7 +756,7 @@ func _make_meta_dot() -> Control:
 	wrap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var dot := ColorRect.new()
-	dot.custom_minimum_size = Vector2(4.0, 4.0)
+	dot.custom_minimum_size = Vector2(6.0, 6.0)
 	dot.color = COLOR_CYAN
 	dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	wrap.add_child(dot)
@@ -773,7 +773,7 @@ func _set_meta_items(items: Array[String], highlight_idx: int = -1) -> void:
 		if i > 0:
 			_fr_meta_row.add_child(_make_meta_dot())
 		var col := Color.WHITE if i == highlight_idx else COLOR_META_SUB
-		var lbl := _make_label(items[i], BODY_FONT, 13, col)
+		var lbl := _make_label(items[i], BODY_FONT, 23, col)
 		lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.72))
 		lbl.add_theme_constant_override("shadow_offset_y", 1)
 		_fr_meta_row.add_child(lbl)
@@ -793,19 +793,19 @@ func _apply_cinema_layout() -> void:
 	if _fr_layout_mode == "center":
 		var mid_y := vp_sz.y * 0.5
 		_fr_top_vb.set_anchors_preset(Control.PRESET_TOP_WIDE)
-		_fr_top_vb.offset_top = clampf(mid_y - 168.0, 48.0, mid_y - 130.0)
-		_fr_top_vb.offset_bottom = _fr_top_vb.offset_top + 148.0
+		_fr_top_vb.offset_top = clampf(mid_y - 196.0, 42.0, mid_y - 150.0)
+		_fr_top_vb.offset_bottom = _fr_top_vb.offset_top + 178.0
 		_fr_bar_center.set_anchors_preset(Control.PRESET_TOP_WIDE)
-		_fr_bar_center.offset_top = _fr_top_vb.offset_bottom + 14.0
-		_fr_bar_center.offset_bottom = _fr_bar_center.offset_top + 122.0
+		_fr_bar_center.offset_top = _fr_top_vb.offset_bottom + 18.0
+		_fr_bar_center.offset_bottom = _fr_bar_center.offset_top + 148.0
 	else:
-		# Split layout (Free Roam Launch): Top minimal header + clear middle 55% + bottom bar
+		# Split layout (Free Roam Launch): Top minimal header + clear middle + bottom bar
 		_fr_top_vb.set_anchors_preset(Control.PRESET_TOP_WIDE)
-		_fr_top_vb.offset_top = 34.0
-		_fr_top_vb.offset_bottom = 176.0
+		_fr_top_vb.offset_top = 28.0
+		_fr_top_vb.offset_bottom = 202.0
 		_fr_bar_center.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-		_fr_bar_center.offset_top = -196.0
-		_fr_bar_center.offset_bottom = -80.0
+		_fr_bar_center.offset_top = -232.0
+		_fr_bar_center.offset_bottom = -88.0
 
 
 func _build_cinema_ui() -> void:
@@ -929,17 +929,17 @@ func _build_cinema_ui() -> void:
 	pill_sb.border_width_left = 3
 	pill_sb.border_width_right = 1
 	pill_sb.border_color = COLOR_CYAN
-	pill_sb.content_margin_left = 10.0
-	pill_sb.content_margin_right = 10.0
-	pill_sb.content_margin_top = 3.0
-	pill_sb.content_margin_bottom = 3.0
+	pill_sb.content_margin_left = 12.0
+	pill_sb.content_margin_right = 12.0
+	pill_sb.content_margin_top = 5.0
+	pill_sb.content_margin_bottom = 5.0
 	pill_panel.add_theme_stylebox_override("panel", pill_sb)
 	pill_center.add_child(pill_panel)
 
-	_fr_pill_label = _make_label("FREE ROAM · 自由探索", SUB_FONT, 11, COLOR_CYAN)
+	_fr_pill_label = _make_label("FREE ROAM · 自由探索", SUB_FONT, 20, COLOR_CYAN)
 	pill_panel.add_child(_fr_pill_label)
 
-	_fr_title_label = _make_label("厦门岛自由模式", TITLE_FONT, 46, Color.WHITE)
+	_fr_title_label = _make_label("厦门岛自由模式", TITLE_FONT, 56, Color.WHITE)
 	_fr_title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_fr_title_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.65))
 	_fr_title_label.add_theme_constant_override("shadow_offset_y", 3)
@@ -987,7 +987,7 @@ func _build_cinema_ui() -> void:
 
 	var tip_center := CenterContainer.new()
 	tip_center.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	tip_center.offset_top = -68.0
+	tip_center.offset_top = -80.0
 	tip_center.offset_bottom = -24.0
 	tip_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_fr_tip_anchor.add_child(tip_center)
@@ -995,14 +995,14 @@ func _build_cinema_ui() -> void:
 	_fr_tip_card = PanelContainer.new()
 	_fr_tip_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var tip_sb := _make_flat(Color(0.043, 0.063, 0.094, 0.78), 3, 0, COLOR_CYAN)
-	tip_sb.content_margin_left = 16.0
-	tip_sb.content_margin_right = 16.0
-	tip_sb.content_margin_top = 8.0
-	tip_sb.content_margin_bottom = 8.0
+	tip_sb.content_margin_left = 18.0
+	tip_sb.content_margin_right = 18.0
+	tip_sb.content_margin_top = 10.0
+	tip_sb.content_margin_bottom = 10.0
 	_fr_tip_card.add_theme_stylebox_override("panel", tip_sb)
 	tip_center.add_child(_fr_tip_card)
 
-	_fr_tip_label = _make_label("", BODY_FONT, 12, Color(0.84, 0.89, 0.94, 0.90))
+	_fr_tip_label = _make_label("", BODY_FONT, 23, Color(0.84, 0.89, 0.94, 0.90))
 	_fr_tip_card.add_child(_fr_tip_label)
 
 	# 7. 100% READY crisp 2px horizontal cyan ignition seam
@@ -1098,22 +1098,22 @@ func _build_quick_wipe_ui() -> void:
 	pill_sb.border_width_left = 3
 	pill_sb.border_width_right = 1
 	pill_sb.border_color = COLOR_CYAN
-	pill_sb.content_margin_left = 10.0
-	pill_sb.content_margin_right = 10.0
-	pill_sb.content_margin_top = 3.0
-	pill_sb.content_margin_bottom = 3.0
+	pill_sb.content_margin_left = 12.0
+	pill_sb.content_margin_right = 12.0
+	pill_sb.content_margin_top = 5.0
+	pill_sb.content_margin_bottom = 5.0
 	pill_panel.add_theme_stylebox_override("panel", pill_sb)
 	pill_c.add_child(pill_panel)
 
-	_wipe_pill_label = _make_label("RESTART RACE · 重新发车", SUB_FONT, 11, COLOR_CYAN)
+	_wipe_pill_label = _make_label("RESTART RACE · 重新发车", SUB_FONT, 20, COLOR_CYAN)
 	pill_panel.add_child(_wipe_pill_label)
 
-	_wipe_title_label = _make_label("01 · 鹭江老城初试", TITLE_FONT, 44, Color.WHITE)
+	_wipe_title_label = _make_label("01 · 鹭江老城初试", TITLE_FONT, 54, Color.WHITE)
 	_wipe_title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_wipe_title_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.65))
 	_wipe_title_label.add_theme_constant_override("shadow_offset_y", 3)
 	vb.add_child(_wipe_title_label)
 
-	_wipe_sub_label = _make_label("发车格重置 · 全员就位", BODY_FONT, 13, COLOR_META_SUB)
+	_wipe_sub_label = _make_label("发车格重置 · 全员就位", BODY_FONT, 20, COLOR_META_SUB)
 	_wipe_sub_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vb.add_child(_wipe_sub_label)

@@ -450,10 +450,12 @@ func _process(delta: float) -> void:
 			if vp.screen_space_aa == Viewport.SCREEN_SPACE_AA_FXAA:
 				aa_parts.append("FXAA")
 		var aa_txt := "+".join(aa_parts) if not aa_parts.is_empty() else "无AA"
-		_fps_sub_label.text = (
-			"峰值 %.0fms · %s %.0f%% · %s"
-			% [peak_ms, get_graphics_quality_label(), scale_3d * 100.0, aa_txt]
-		)
+		# Leave the brake button and the map legend clear on narrow screens.
+		var in_drive := _fps_last_scene_name in ["Race", "FreeRoam"]
+		var separator := "\n" if in_drive else " · "
+		_fps_sub_label.text = "峰值 %.0fms%s%s %.0f%% · %s" % [
+			peak_ms, separator, get_graphics_quality_label(), scale_3d * 100.0, aa_txt
+		]
 
 
 func set_fps_overlay_visible(on: bool) -> void:
@@ -516,7 +518,7 @@ func _build_fps_overlay() -> void:
 	_fps_main_label = Label.new()
 	_fps_main_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_fps_main_label.text = "-- FPS · --ms"
-	_fps_main_label.add_theme_font_size_override("font_size", 16)
+	_fps_main_label.add_theme_font_size_override("font_size", 22)
 	_fps_main_label.add_theme_color_override("font_color", Color(0.32, 0.96, 0.56, 1.0))
 	_fps_main_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
 	_fps_main_label.add_theme_constant_override("shadow_offset_y", 1)
@@ -525,7 +527,7 @@ func _build_fps_overlay() -> void:
 	_fps_sub_label = Label.new()
 	_fps_sub_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_fps_sub_label.text = "峰值 --ms"
-	_fps_sub_label.add_theme_font_size_override("font_size", 11)
+	_fps_sub_label.add_theme_font_size_override("font_size", 18)
 	_fps_sub_label.add_theme_color_override("font_color", Color(0.76, 0.86, 0.96, 0.92))
 	vb.add_child(_fps_sub_label)
 	_update_fps_overlay_dock()
@@ -548,9 +550,9 @@ func _update_fps_overlay_dock() -> void:
 		_fps_panel.anchor_bottom = 1.0
 		_fps_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 		_fps_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
-		_fps_panel.offset_left = -204.0
+		_fps_panel.offset_left = -226.0
 		_fps_panel.offset_right = -20.0
-		_fps_panel.offset_top = -64.0
+		_fps_panel.offset_top = -104.0
 		_fps_panel.offset_bottom = -16.0
 	else:
 		# Home / Garage: sit cleanly at Top-Center so it never overlaps the Top-Right gear button or spec card.
@@ -2059,7 +2061,7 @@ func go_home() -> void:
 			"meta_highlight_idx": 1,
 			"milestones": ["01 离开当前画面", "02 3D 展厅场景", "03 座驾就位", "04 大厅就绪"],
 			"milestone_thresholds": PackedFloat32Array([0.0, 0.30, 0.64, 0.86]),
-			"tip": "提示：在大厅可拖拽 360° 审车 · 按 G 进入车库 · 按 F 自由巡航",
+			"tip": "在大厅拖动屏幕，可 360° 查看座驾" if is_mobile_platform() else "提示：在大厅可拖拽 360° 审车 · 按 G 进入车库 · 按 F 自由巡航",
 			"initial_progress": 0.04,
 			"status": "正在准备返回主展厅…",
 			"ready_status": "展厅就绪 · 欢迎回到大厅",
@@ -2088,7 +2090,7 @@ func go_garage() -> void:
 			"meta_highlight_idx": 1,
 			"milestones": ["01 离开赛道", "02 3D 展厅场景", "03 座驾整备", "04 车库就绪"],
 			"milestone_thresholds": PackedFloat32Array([0.0, 0.30, 0.64, 0.86]),
-			"tip": "提示：点击下方卡片或按左右方向键切换车辆 · 拖拽可 360° 自由审车",
+			"tip": "点选下方卡片切换车辆，拖动屏幕查看座驾" if is_mobile_platform() else "提示：点击下方卡片或按左右方向键切换车辆 · 拖拽可 360° 自由审车",
 			"initial_progress": 0.04,
 			"status": "正在准备进入车库…",
 			"ready_status": "车库就绪 · 准备审车整备",
@@ -2117,7 +2119,7 @@ func go_race_select() -> void:
 			"meta_highlight_idx": 2,
 			"milestones": ["01 结算归档", "02 赛事画廊", "03 关卡预览", "04 选关就绪"],
 			"milestone_thresholds": PackedFloat32Array([0.0, 0.32, 0.68, 0.90]),
-			"tip": "提示：按左右方向键切换关卡 · 点击「进入比赛」即刻出发",
+			"tip": "左右滑动浏览关卡，选好后点击「进入比赛」" if is_mobile_platform() else "提示：按左右方向键切换关卡 · 点击「进入比赛」即刻出发",
 			"initial_progress": 0.04,
 			"status": "正在准备赛事画廊…",
 			"ready_status": "赛历就绪 · 请选择赛事关卡",
@@ -2142,6 +2144,8 @@ func go_race(transition_host: Control = null) -> void:
 		if is_tt
 		else "提示：仅漂移可充氮气 · 按 Shift 释放氮气 · 按 C 切换视角"
 	)
+	if is_mobile_platform() and not is_tt:
+		tip = "漂移积攒氮气，点击氮气按钮或向上滑动释放"
 	if transition_host != null:
 		_navigate_async(
 			SCENE_RACE,
@@ -2184,6 +2188,8 @@ func go_time_trial() -> void:
 
 func go_free_roam(showroom_stage: Node = null) -> void:
 	var tip := "提示：按 M 打开全岛地图并分段传送 · 按 N 切换时段 · 按 C 切换视角"
+	if is_mobile_platform():
+		tip = "点击暂停打开全岛地图，选择路段或白色地标传送"
 	if showroom_stage != null and is_instance_valid(showroom_stage):
 		_navigate_free_roam_from_showroom(showroom_stage, tip)
 		return

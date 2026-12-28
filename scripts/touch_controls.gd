@@ -136,7 +136,6 @@ var _drift_center: Vector2 = Vector2.ZERO
 var _tilt_brake_center: Vector2 = Vector2.ZERO
 var _nitro_center: Vector2 = Vector2.ZERO
 var _action_label_font_size: int = 21
-var _caption_font_size: int = 12
 
 # Nodes, materials & textures
 var _root_canvas: _TouchOverlayCanvas = null
@@ -460,7 +459,7 @@ func _make_frosted_material(shape_mode: int, accent: Color) -> ShaderMaterial:
 
 func _build_ui() -> void:
 	_reverse_idle_sb = StyleBoxFlat.new()
-	_reverse_idle_sb.bg_color = Color(0.04, 0.06, 0.10, 0.44)
+	_reverse_idle_sb.bg_color = Color(0.04, 0.06, 0.10, 0.62)
 	_reverse_idle_sb.border_color = Color(0.72, 0.84, 0.98, 0.26)
 	_reverse_idle_sb.set_border_width_all(1)
 
@@ -506,9 +505,10 @@ func _build_ui() -> void:
 	_drift_caption = _make_action_label("DriftCaption", "漂移")
 	_nitro_caption = _make_action_label("NitroCaption", "氮气")
 	_tilt_brake_caption = _make_action_label("TiltBrakeCaption", "刹车")
-	_reverse_label = _make_caption("ReverseCaption", "▲ 按住屏幕上缘倒车 · R")
+	_reverse_label = _make_caption("ReverseCaption", "按住屏幕上缘倒车")
 	_tilt_hint_label = _make_caption("TiltHintCaption", "")
-	_tilt_hint_label.add_theme_color_override("font_color", Color(0.80, 0.92, 1.0, 0.70))
+	_tilt_hint_label.add_theme_color_override("font_color", Color.WHITE)
+	_tilt_hint_label.add_theme_stylebox_override("normal", SlideMenuKit.make_flat(Color(0.025, 0.045, 0.075, 0.72)))
 
 	_root_canvas.add_child(_brake_caption)
 	_root_canvas.add_child(_drift_caption)
@@ -631,9 +631,9 @@ func _relayout(override_size: Vector2 = Vector2.ZERO) -> void:
 	var s := clampf(minf(w / REF_W, h / REF_H), 0.55, 2.2)
 	_ui_scale = s
 
-	# 1. Top-center Reverse strip (unchanged — upper half stays untouched).
-	var pill_w := clampf(w * 0.19, 188.0, 248.0)
-	var pill_h := clampf(h * 0.036, 24.0, 30.0)
+	# Keep the reverse prompt and the top-edge hit area aligned below the nitro bar.
+	var pill_w := 300.0 * s
+	var pill_h := 40.0 * s
 	var pill_y := roundf(142.0 * s)
 	_reverse_pill_rect = Rect2((w - pill_w) * 0.5, pill_y, pill_w, pill_h)
 	var hit_left := maxf(324.0 * s, w * 0.25)
@@ -644,11 +644,9 @@ func _relayout(override_size: Vector2 = Vector2.ZERO) -> void:
 	var hit_h := maxf(clampf(h * 0.175, 92.0, 136.0), _reverse_pill_rect.end.y + 8.0)
 	_reverse_hit_rect = Rect2(hit_left, 0.0, hit_right - hit_left, hit_h)
 
-	# 2. Bottom-left Steering pair (1:1 aligned to 1344x756 reference):
-	#    Left  = (65, 551, 135, 139) -> bottom margin 66, left margin 65
-	#    Right = (238, 551, 135, 139) -> gap 38, midpoint X = 219
-	_steer_w = roundf(135.0 * s)
-	_steer_h = roundf(139.0 * s)
+	# Keep the thumb controls clear of the lower screen edge on wide phones.
+	_steer_w = roundf(152.0 * s)
+	_steer_h = roundf(156.0 * s)
 	var steer_margin_l := roundf(65.0 * s)
 	var steer_margin_b := roundf(66.0 * s)
 	var steer_gap := roundf(38.0 * s)
@@ -657,15 +655,12 @@ func _relayout(override_size: Vector2 = Vector2.ZERO) -> void:
 	_right_rect = Rect2(steer_margin_l + _steer_w + steer_gap, steer_y, _steer_w, _steer_h)
 	_steer_mid_x = (_left_rect.end.x + _right_rect.position.x) * 0.5
 
-	# 3. Bottom-right 3 circular action buttons (1:1 aligned to 1344x756 reference, d = 106):
-	#    Brake center = (1053, 651) -> (w - 291*s, h - 105*s)
-	#    Drift center = (1109, 527) -> (w - 235*s, h - 229*s)
-	#    Nitro center = (1234, 475) -> (w - 110*s, h - 281*s)
-	_action_sz = roundf(106.0 * s)
+	# The expanded thumb arc keeps a gap between adjacent action buttons.
+	_action_sz = roundf(126.0 * s)
 	var half_act := _action_sz * 0.5
-	_brake_center = Vector2(roundf(w - 291.0 * s), roundf(h - 105.0 * s))
-	_drift_center = Vector2(roundf(w - 235.0 * s), roundf(h - 229.0 * s))
-	_nitro_center = Vector2(roundf(w - 110.0 * s), roundf(h - 281.0 * s))
+	_brake_center = Vector2(roundf(w - 324.0 * s), roundf(h - 124.0 * s))
+	_drift_center = Vector2(roundf(w - 264.0 * s), roundf(h - 264.0 * s))
+	_nitro_center = Vector2(roundf(w - 122.0 * s), roundf(h - 320.0 * s))
 	_brake_rect = Rect2(_brake_center - Vector2(half_act, half_act), Vector2(_action_sz, _action_sz))
 	_drift_rect = Rect2(_drift_center - Vector2(half_act, half_act), Vector2(_action_sz, _action_sz))
 	_nitro_rect = Rect2(_nitro_center - Vector2(half_act, half_act), Vector2(_action_sz, _action_sz))
@@ -681,16 +676,16 @@ func _relayout(override_size: Vector2 = Vector2.ZERO) -> void:
 	_steer_pad_rect = Rect2(0.0, steer_top, right_reach, maxf(h - steer_top, _steer_h))
 
 	# 4. Tilt Mode bottom-left Brake anchor (matches circular frosted glass style & height).
-	_tilt_brake_center = Vector2(roundf(110.0 * s), roundf(h - 105.0 * s))
+	_tilt_brake_center = Vector2(roundf(122.0 * s), _brake_center.y)
 	_tilt_brake_rect = Rect2(_tilt_brake_center - Vector2(half_act, half_act), Vector2(_action_sz, _action_sz))
 
 	# Bottom-center minimal tilt steering bar (Tilt mode only).
 	var bar_w := clampf(w * 0.14, 130.0, 188.0)
 	var bar_h := 8.0
-	_tilt_bar_rect = Rect2((w - bar_w) * 0.5, h - 28.0, bar_w, bar_h)
+	_tilt_bar_rect = Rect2((w - bar_w) * 0.5, h - 46.0 * s, bar_w, bar_h)
 
-	_action_label_font_size = maxi(int(roundf(21.5 * s)), 12)
-	_caption_font_size = clampi(int(roundf(12.0 * s)), 10, 14)
+	_action_label_font_size = maxi(int(roundf(30.0 * s)), 12)
+	var caption_size := maxi(int(roundf(23.0 * s)), 14)
 
 	_place_frosted_button(_left_tex, _left_mat, _left_rect, s)
 	_place_frosted_button(_right_tex, _right_mat, _right_rect, s)
@@ -699,10 +694,10 @@ func _relayout(override_size: Vector2 = Vector2.ZERO) -> void:
 	_place_frosted_button(_tilt_brake_tex, _tilt_brake_mat, _tilt_brake_rect, s)
 	_place_frosted_button(_nitro_tex, _nitro_mat, _nitro_rect, s)
 
-	# Action captions straddle the bottom rim of each 106px circle (center.y + 42*s, 1:1 with ref).
+	# Captions follow the same center and radius as their touch targets.
 	var lbl_w := roundf(_action_sz * 1.55)
-	var lbl_h := roundf(30.0 * s)
-	var lbl_off_y := roundf(42.0 * s)
+	var lbl_h := roundf(40.0 * s)
+	var lbl_off_y := roundf(_action_sz * 0.40)
 	_place_action_label(_brake_caption, _brake_center + Vector2(0.0, lbl_off_y), lbl_w, lbl_h)
 	_place_action_label(_drift_caption, _drift_center + Vector2(0.0, lbl_off_y), lbl_w, lbl_h)
 	_place_action_label(_nitro_caption, _nitro_center + Vector2(0.0, lbl_off_y), lbl_w, lbl_h)
@@ -711,11 +706,12 @@ func _relayout(override_size: Vector2 = Vector2.ZERO) -> void:
 	if _reverse_label != null:
 		_reverse_label.position = _reverse_pill_rect.position
 		_reverse_label.size = _reverse_pill_rect.size
-		_reverse_label.add_theme_font_size_override("font_size", clampi(_caption_font_size, 11, 13))
+		_reverse_label.add_theme_font_size_override("font_size", caption_size)
 	if _tilt_hint_label != null:
-		_tilt_hint_label.position = Vector2(_tilt_bar_rect.position.x - 40.0, _tilt_bar_rect.position.y - 20.0)
-		_tilt_hint_label.size = Vector2(_tilt_bar_rect.size.x + 80.0, 16.0)
-		_tilt_hint_label.add_theme_font_size_override("font_size", maxi(_caption_font_size - 1, 10))
+		var hint_w := minf(w - 2.0 * (_right_rect.end.x + 12.0 * s), 430.0 * s)
+		_tilt_hint_label.position = Vector2((w - hint_w) * 0.5, _tilt_bar_rect.position.y - 42.0 * s)
+		_tilt_hint_label.size = Vector2(hint_w, 36.0 * s)
+		_tilt_hint_label.add_theme_font_size_override("font_size", caption_size)
 
 	if _root_canvas != null:
 		_root_canvas.queue_redraw()
@@ -890,7 +886,7 @@ func _handle_pointer_release(pointer_id: int) -> void:
 
 
 func _hit_test_action_cluster(pos: Vector2, current_btn: String = "") -> String:
-	var base_r := _action_sz * 0.625  # ~66px radius at s=1.0 (forgiving margin around 53px visual rim)
+	var base_r := _action_sz * 0.625
 	var hyst := BUTTON_HYSTERESIS_PX * _ui_scale
 
 	var best_role := ""
@@ -1212,7 +1208,7 @@ func _process(delta: float) -> void:
 
 
 func _sync_car_telemetry() -> void:
-	var rev_txt := "▲ 点击屏幕上缘倒车 · R"
+	var rev_txt := "按住屏幕上缘倒车"
 	var in_reverse := _reverse_pressed
 
 	if _car != null and is_instance_valid(_car):
@@ -1225,7 +1221,7 @@ func _sync_car_telemetry() -> void:
 		_is_boosting_visual = false
 
 	if in_reverse:
-		rev_txt = "◀ 倒车中 · R ▶"
+		rev_txt = "倒车中"
 
 	if _brake_caption != null and _last_brake_caption != "刹车":
 		_last_brake_caption = "刹车"
@@ -1331,7 +1327,7 @@ func _update_visual_materials() -> void:
 func _draw_overlay(canvas: Control) -> void:
 	var tilt := is_tilt_mode()
 
-	# 0. Top-Edge Reverse pill (upper half — kept identical).
+	# Top-edge reverse indicator.
 	var rev_active := _reverse_pressed or (_car != null and is_instance_valid(_car) and _car.current_gear == -1)
 	if rev_active:
 		canvas.draw_rect(Rect2(_reverse_hit_rect.position.x, 0.0, _reverse_hit_rect.size.x, 5.0), Color(1.0, 0.30, 0.18, 0.85))

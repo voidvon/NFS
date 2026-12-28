@@ -20,9 +20,9 @@ const BAR_SPEED_LEFT := Color(0.184, 0.243, 0.298, 1.0)
 const BAR_SPEED_MID := Color(0.255, 0.510, 0.560, 1.0)
 const BAR_SPEED_RIGHT := Color(0.376, 0.875, 0.839, 1.0)
 
-const TOP_BAR_OFF_X := -620.0
-const RIGHT_PANEL_OFF_X := 460.0
-const BOTTOM_STRIP_OFF_Y := 180.0
+const TOP_BAR_OFF_X := -680.0
+const RIGHT_PANEL_OFF_X := 610.0
+const BOTTOM_STRIP_OFF_Y := 200.0
 const RaceSelectScreenScript = preload("res://scripts/race_select.gd")
 const UiMotionFxScript = preload("res://scripts/ui_motion_fx.gd")
 
@@ -725,22 +725,22 @@ func _setup_back_button() -> void:
 
 	_back_icon = Control.new()
 	_back_icon.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	_back_icon.offset_left = -12.0
-	_back_icon.offset_top = -12.0
-	_back_icon.offset_right = 12.0
-	_back_icon.offset_bottom = 12.0
+	_back_icon.offset_left = -16.0
+	_back_icon.offset_top = -16.0
+	_back_icon.offset_right = 16.0
+	_back_icon.offset_bottom = 16.0
 	_back_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_back_icon.draw.connect(
 		func() -> void:
 			var col := SlideMenuKit.COLOR_INK_ICON
 			var cy := _back_icon.size.y * 0.5
 			var ox := _back_arrow_offset_x
-			_back_icon.draw_line(Vector2(19.0 + ox, cy), Vector2(5.5 + ox, cy), col, 2.2, true)
+			_back_icon.draw_line(Vector2(25.0 + ox, cy), Vector2(7.0 + ox, cy), col, 2.8, true)
 			_back_icon.draw_line(
-				Vector2(11.5 + ox, cy - 5.5), Vector2(5.0 + ox, cy), col, 2.2, true
+				Vector2(15.0 + ox, cy - 7.5), Vector2(6.5 + ox, cy), col, 2.8, true
 			)
 			_back_icon.draw_line(
-				Vector2(11.5 + ox, cy + 5.5), Vector2(5.0 + ox, cy), col, 2.2, true
+				Vector2(15.0 + ox, cy + 7.5), Vector2(6.5 + ox, cy), col, 2.8, true
 			)
 	)
 	_back_btn.add_child(_back_icon)
@@ -790,10 +790,10 @@ func _setup_action_buttons() -> void:
 
 func _apply_pill_style(panel: PanelContainer, bg: Color, accent: Color) -> void:
 	var sb := SlideMenuKit.make_flat(bg, 3, 0, accent)
-	sb.content_margin_left = 8.0
-	sb.content_margin_right = 8.0
-	sb.content_margin_top = 3.0
-	sb.content_margin_bottom = 3.0
+	sb.content_margin_left = 10.0
+	sb.content_margin_right = 10.0
+	sb.content_margin_top = 4.0
+	sb.content_margin_bottom = 4.0
 	panel.add_theme_stylebox_override("panel", sb)
 
 
@@ -894,7 +894,7 @@ func _build_car_cards() -> void:
 		# Plain slot provides 6px top headroom for crisp hover/active vertical lift inside ScrollContainer
 		var slot := Control.new()
 		slot.name = "CarCardSlot_%d" % i
-		slot.custom_minimum_size = Vector2(194, 90)
+		slot.custom_minimum_size = Vector2(260, 114)
 		slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		slot.size_flags_vertical = Control.SIZE_SHRINK_END
 		slot.clip_contents = false
@@ -909,17 +909,17 @@ func _build_car_cards() -> void:
 		btn.pressed.connect(_select_index.bind(i))
 		slot.add_child(btn)
 
-		var margin := SlideMenuKit.make_margin(15, 14, 11, 11)
+		var margin := SlideMenuKit.make_margin(18, 16, 8, 8)
 		btn.add_child(margin)
 
 		var vb := VBoxContainer.new()
 		vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		vb.add_theme_constant_override("separation", 6)
+		vb.add_theme_constant_override("separation", 8)
 		margin.add_child(vb)
 
 		var top_row := HBoxContainer.new()
 		top_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		top_row.add_theme_constant_override("separation", 6)
+		top_row.add_theme_constant_override("separation", 8)
 		vb.add_child(top_row)
 
 		var badge_panel := PanelContainer.new()
@@ -927,14 +927,14 @@ func _build_car_cards() -> void:
 		top_row.add_child(badge_panel)
 
 		var badge_lbl := SlideMenuKit.make_label(
-			str(car["badge"]), SlideMenuKit.BODY_FONT, 10, Color.WHITE
+			str(car["badge"]), SlideMenuKit.BODY_FONT, 20, Color.WHITE
 		)
 		badge_panel.add_child(badge_lbl)
 
 		var spd_lbl := SlideMenuKit.make_label(
 			"%d km/h" % int(car["top_speed_kmh"]),
 			SlideMenuKit.BODY_FONT,
-			10,
+			20,
 			SlideMenuKit.COLOR_INK_SUB
 		)
 		spd_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -943,18 +943,18 @@ func _build_car_cards() -> void:
 
 		var bot_row := HBoxContainer.new()
 		bot_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		bot_row.add_theme_constant_override("separation", 6)
+		bot_row.add_theme_constant_override("separation", 8)
 		vb.add_child(bot_row)
 
 		var title := SlideMenuKit.make_label(
-			str(car["short_name"]), SlideMenuKit.TITLE_FONT, 19, Color.WHITE
+			str(car["short_name"]), SlideMenuKit.TITLE_FONT, 30, Color.WHITE
 		)
 		title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		bot_row.add_child(title)
 
 		var active_dot := ColorRect.new()
-		active_dot.custom_minimum_size = Vector2(7.0, 7.0)
+		active_dot.custom_minimum_size = Vector2(9.0, 9.0)
 		active_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		active_dot.color = SlideMenuKit.COLOR_CYAN
 		active_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1057,7 +1057,8 @@ func _sync_ui_to_index(
 	_apply_pill_style(_badge_panel, SlideMenuKit.COLOR_SLATE_DARK, accent)
 	_source_label.text = str(car["source"])
 	_name_label.text = str(car["name"])
-	_summary_label.text = str(car["summary"])
+	# Break at the first clause so engine codes and final punctuation stay with the text.
+	_summary_label.text = "，\n".join(str(car["summary"]).split("，", true, 1))
 
 	if animate_switch and changed:
 		for k in ["speed", "accel", "handling", "nitro"]:
@@ -1181,20 +1182,20 @@ func _build_car_loading_indicator() -> void:
 	_car_loading_card.visible = false
 	_car_loading_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_car_loading_card.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
-	_car_loading_card.offset_left = 44.0
-	_car_loading_card.offset_right = 374.0
-	_car_loading_card.offset_top = -196.0
-	_car_loading_card.offset_bottom = -138.0
+	_car_loading_card.offset_left = 56.0
+	_car_loading_card.offset_right = 440.0
+	_car_loading_card.offset_top = -236.0
+	_car_loading_card.offset_bottom = -156.0
 	var sb := SlideMenuKit.make_flat(SlideMenuKit.COLOR_CARD_BG, 4, 0, SlideMenuKit.COLOR_CYAN)
-	sb.content_margin_left = 16.0
-	sb.content_margin_right = 16.0
-	sb.content_margin_top = 10.0
-	sb.content_margin_bottom = 10.0
+	sb.content_margin_left = 18.0
+	sb.content_margin_right = 18.0
+	sb.content_margin_top = 12.0
+	sb.content_margin_bottom = 12.0
 	_car_loading_card.add_theme_stylebox_override("panel", sb)
 
 	var vb := VBoxContainer.new()
 	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_theme_constant_override("separation", 6)
+	vb.add_theme_constant_override("separation", 8)
 	_car_loading_card.add_child(vb)
 
 	var top_row := HBoxContainer.new()
@@ -1202,18 +1203,18 @@ func _build_car_loading_indicator() -> void:
 	vb.add_child(top_row)
 
 	_car_loading_label = SlideMenuKit.make_label(
-		"", SlideMenuKit.BODY_FONT, 12, SlideMenuKit.COLOR_INK_DARK
+		"", SlideMenuKit.BODY_FONT, 22, SlideMenuKit.COLOR_INK_DARK
 	)
 	_car_loading_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top_row.add_child(_car_loading_label)
 
 	_car_loading_pct = SlideMenuKit.make_label(
-		"0%", SlideMenuKit.BODY_FONT, 12, SlideMenuKit.COLOR_CYAN_MID
+		"0%", SlideMenuKit.BODY_FONT, 22, SlideMenuKit.COLOR_CYAN_MID
 	)
 	top_row.add_child(_car_loading_pct)
 
 	_car_loading_bar = ProgressBar.new()
-	_car_loading_bar.custom_minimum_size = Vector2(0, 6)
+	_car_loading_bar.custom_minimum_size = Vector2(0, 10)
 	_car_loading_bar.max_value = 100.0
 	_car_loading_bar.show_percentage = false
 	_car_loading_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1258,10 +1259,10 @@ func _style_car_card(entry: Dictionary, accent: Color, active: bool) -> void:
 	else:
 		SlideMenuKit.style_btn(btn, _sb_card_idle, _sb_card_idle_hover, _sb_card_idle_hover)
 		var idle_badge := SlideMenuKit.make_flat(Color(1.0, 1.0, 1.0, 0.10), 2, 0, accent)
-		idle_badge.content_margin_left = 6.0
-		idle_badge.content_margin_right = 6.0
-		idle_badge.content_margin_top = 2.0
-		idle_badge.content_margin_bottom = 2.0
+		idle_badge.content_margin_left = 8.0
+		idle_badge.content_margin_right = 8.0
+		idle_badge.content_margin_top = 3.0
+		idle_badge.content_margin_bottom = 3.0
 		badge_panel.add_theme_stylebox_override("panel", idle_badge)
 		badge_lbl.add_theme_color_override("font_color", Color(0.86, 0.90, 0.96, 0.92))
 		spd_lbl.add_theme_color_override("font_color", Color(0.70, 0.76, 0.85, 0.82))

@@ -3,10 +3,10 @@
 [ext_resource type="FontVariation" path="res://resources/racing_font.tres" id="1_font"]
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_btn_normal"]
-content_margin_left = 10.0
-content_margin_top = 5.0
-content_margin_right = 10.0
-content_margin_bottom = 5.0
+content_margin_left = 14.0
+content_margin_top = 9.0
+content_margin_right = 14.0
+content_margin_bottom = 9.0
 bg_color = Color(0.145, 0.172, 0.224, 0.92)
 border_width_left = 1
 border_width_top = 1
@@ -15,10 +15,10 @@ border_width_bottom = 1
 border_color = Color(0.28, 0.33, 0.42, 0.72)
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_btn_hover"]
-content_margin_left = 10.0
-content_margin_top = 5.0
-content_margin_right = 10.0
-content_margin_bottom = 5.0
+content_margin_left = 14.0
+content_margin_top = 9.0
+content_margin_right = 14.0
+content_margin_bottom = 9.0
 bg_color = Color(0.20, 0.24, 0.31, 0.96)
 border_width_left = 1
 border_width_top = 1
@@ -27,10 +27,10 @@ border_width_bottom = 1
 border_color = Color(0.42, 0.56, 0.78, 0.85)
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_btn_pressed"]
-content_margin_left = 10.0
-content_margin_top = 5.0
-content_margin_right = 10.0
-content_margin_bottom = 5.0
+content_margin_left = 14.0
+content_margin_top = 9.0
+content_margin_right = 14.0
+content_margin_bottom = 9.0
 bg_color = Color(0.18, 0.39, 0.72, 0.96)
 border_width_left = 1
 border_width_top = 1
@@ -55,12 +55,12 @@ border_color = Color(0.22, 0.27, 0.35, 0.78)
 
 [resource]
 default_font = ExtResource("1_font")
-default_font_size = 14
+default_font_size = 19
 Button/colors/font_color = Color(0.89, 0.92, 0.97, 1)
 Button/colors/font_hover_color = Color(1, 1, 1, 1)
 Button/colors/font_pressed_color = Color(1, 1, 1, 1)
 Button/colors/font_hover_pressed_color = Color(1, 1, 1, 1)
-Button/font_sizes/font_size = 13
+Button/font_sizes/font_size = 18
 Button/styles/normal = SubResource("StyleBoxFlat_btn_normal")
 Button/styles/hover = SubResource("StyleBoxFlat_btn_hover")
 Button/styles/pressed = SubResource("StyleBoxFlat_btn_pressed")

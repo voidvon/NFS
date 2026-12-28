@@ -11,6 +11,7 @@ const OPEN := Color("#e1edf7")
 const CLOSED := Color("#50677c")
 const PREVIEW := Color("#ac94c6")
 const FONT := SlideMenuKit.BODY_FONT
+const LANDMARK_FONT_SIZE := 21
 
 var radar: HudMinimap
 var excluded: Dictionary
@@ -102,7 +103,7 @@ func _landmark_at(pos: Vector2) -> int:
 		return -1
 	var view := _projection()
 	var best := -1
-	var distance := 21.0
+	var distance := 28.0
 	for i in _label_hits:
 		var lm := radar.landmarks[i]
 		var d := pos.distance_to(view * Vector2(lm.x, lm.z))
@@ -236,30 +237,30 @@ func _draw_landmarks(view: Transform2D) -> void:
 		var muted := can_teleport and not accessible
 		var ink := Color("#8298ac") if muted else Color("#e7f5ff")
 		var caption: String = lm.name
-		var w := FONT.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x + 14
+		var w := FONT.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, LANDMARK_FONT_SIZE).x + 14
 		var left: bool = lm.kind in ["port", "home", "fort", "hill"]
 		if p.x - w < 28:
 			left = false
-		elif p.x + w > size.x - 28:
+		elif p.x + w > size.x - 152:
 			left = true
 		var side := -1.0 if left else 1.0
 		var end := p + Vector2(19 * side, 19 if lm.kind == "fort" else -19)
-		var box := Rect2((end - Vector2(w if left else 0.0, 12)).round(), Vector2(w, 24))
+		var box := Rect2((end - Vector2(w if left else 0.0, 18)).round(), Vector2(w, 36))
 		draw_line(p, end, ink, 1.0, true)
 		draw_rect(box, Color(SEA, 0.90))
 		draw_string(
 			FONT,
-			box.position + Vector2(7, 5 + FONT.get_ascent(15)),
+			box.position + Vector2(7, 5 + FONT.get_ascent(LANDMARK_FONT_SIZE)),
 			caption,
 			HORIZONTAL_ALIGNMENT_LEFT,
 			-1,
-			15,
+			LANDMARK_FONT_SIZE,
 			ink
 		)
 		draw_circle(p, 6.0, SEA, true, -1, true)
 		draw_circle(p, 4.5, ink, false, 2.0, true)
 		if accessible:
-			_label_hits[i] = box
+			_label_hits[i] = box.grow(7.0)
 		elif muted:
 			draw_line(p + Vector2(-3, 0), p + Vector2(3, 0), ink, 1.8)
 
@@ -296,9 +297,9 @@ func _draw_cars(view: Transform2D) -> void:
 
 func _draw_scale(length_px: float, meters: int) -> void:
 	var p := Vector2(32, size.y - 38)
-	draw_rect(Rect2(p - Vector2(10, 30), Vector2(length_px + 20, 40)), Color(SEA, 0.88))
+	draw_rect(Rect2(p - Vector2(10, 38), Vector2(length_px + 20, 48)), Color(SEA, 0.88))
 	var text := "1 km" if meters == 1000 else "%d m" % meters
-	draw_string(FONT, p + Vector2(0, -9), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color.WHITE)
+	draw_string(FONT, p + Vector2(0, -9), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color.WHITE)
 	draw_polyline(
 		PackedVector2Array(
 			[p + Vector2.UP * 5, p, p + Vector2(length_px, 0), p + Vector2(length_px, -5)]

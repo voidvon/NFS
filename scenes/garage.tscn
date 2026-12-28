@@ -7,9 +7,9 @@
 [ext_resource type="FontVariation" path="res://resources/racing_font.tres" id="5_body_font"]
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_white_card"]
-content_margin_left = 22.0
+content_margin_left = 24.0
 content_margin_top = 20.0
-content_margin_right = 22.0
+content_margin_right = 24.0
 content_margin_bottom = 20.0
 bg_color = Color(1.0, 1.0, 1.0, 0.985)
 
@@ -43,15 +43,15 @@ mouse_filter = 2
 
 [node name="TopBar" type="HBoxContainer" parent="UI"]
 layout_mode = 0
-offset_left = 44.0
-offset_top = 36.0
-offset_right = 560.0
-offset_bottom = 112.0
+offset_left = 56.0
+offset_top = 30.0
+offset_right = 680.0
+offset_bottom = 128.0
 mouse_filter = 2
-theme_override_constants/separation = 18
+theme_override_constants/separation = 20
 
 [node name="BackBtn" type="Button" parent="UI/TopBar"]
-custom_minimum_size = Vector2(48, 48)
+custom_minimum_size = Vector2(64, 64)
 layout_mode = 2
 size_flags_vertical = 0
 focus_mode = 0
@@ -64,7 +64,7 @@ mouse_filter = 2
 theme_override_constants/separation = 4
 
 [node name="AccentRule" type="ColorRect" parent="UI/TopBar/HeaderBlock"]
-custom_minimum_size = Vector2(32, 3)
+custom_minimum_size = Vector2(36, 4)
 layout_mode = 2
 size_flags_horizontal = 0
 mouse_filter = 2
@@ -77,7 +77,7 @@ theme_override_colors/font_color = Color(1.0, 1.0, 1.0, 1.0)
 theme_override_colors/font_shadow_color = Color(0.0, 0.0, 0.0, 0.45)
 theme_override_constants/shadow_offset_y = 3
 theme_override_fonts/font = ExtResource("3_title_font")
-theme_override_font_sizes/font_size = 44
+theme_override_font_sizes/font_size = 52
 text = "车库"
 
 [node name="CountLabel" type="Label" parent="UI/TopBar/HeaderBlock"]
@@ -85,32 +85,32 @@ layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.84, 0.88, 0.94, 0.88)
 theme_override_fonts/font = ExtResource("4_sub_font")
-theme_override_font_sizes/font_size = 12
+theme_override_font_sizes/font_size = 22
 text = "MY GARAGE · 共 3 辆已解锁车辆"
 
 [node name="RightPanel" type="PanelContainer" parent="UI"]
-custom_minimum_size = Vector2(352, 0)
+custom_minimum_size = Vector2(480, 0)
 layout_mode = 1
 anchors_preset = 6
 anchor_left = 1.0
 anchor_top = 0.5
 anchor_right = 1.0
 anchor_bottom = 0.5
-offset_left = -396.0
-offset_top = -38.0
-offset_right = -44.0
-offset_bottom = -38.0
+offset_left = -536.0
+offset_top = -54.0
+offset_right = -56.0
+offset_bottom = -54.0
 grow_horizontal = 0
 grow_vertical = 2
 theme_override_styles/panel = SubResource("StyleBoxFlat_white_card")
 
 [node name="VBox" type="VBoxContainer" parent="UI/RightPanel"]
 layout_mode = 2
-theme_override_constants/separation = 11
+theme_override_constants/separation = 8
 
 [node name="BadgeRow" type="HBoxContainer" parent="UI/RightPanel/VBox"]
 layout_mode = 2
-theme_override_constants/separation = 8
+theme_override_constants/separation = 6
 
 [node name="BadgePanel" type="PanelContainer" parent="UI/RightPanel/VBox/BadgeRow"]
 layout_mode = 2
@@ -120,7 +120,7 @@ size_flags_vertical = 4
 layout_mode = 2
 theme_override_colors/font_color = Color(1.0, 1.0, 1.0, 1.0)
 theme_override_fonts/font = ExtResource("5_body_font")
-theme_override_font_sizes/font_size = 11
+theme_override_font_sizes/font_size = 20
 text = "A8 · S 级"
 
 [node name="SourceLabel" type="Label" parent="UI/RightPanel/VBox/BadgeRow"]
@@ -129,7 +129,7 @@ size_flags_horizontal = 3
 size_flags_vertical = 4
 theme_override_colors/font_color = Color(0.35, 0.39, 0.46, 1.0)
 theme_override_fonts/font = ExtResource("5_body_font")
-theme_override_font_sizes/font_size = 11
+theme_override_font_sizes/font_size = 20
 text = "Asphalt 8"
 
 [node name="EquipTag" type="PanelContainer" parent="UI/RightPanel/VBox/BadgeRow"]
@@ -140,24 +140,24 @@ size_flags_vertical = 4
 layout_mode = 2
 theme_override_colors/font_color = Color(1.0, 1.0, 1.0, 1.0)
 theme_override_fonts/font = ExtResource("5_body_font")
-theme_override_font_sizes/font_size = 11
+theme_override_font_sizes/font_size = 20
 text = "已装备"
 
 [node name="NameLabel" type="Label" parent="UI/RightPanel/VBox"]
 layout_mode = 2
 theme_override_colors/font_color = Color(0.067, 0.075, 0.094, 1.0)
 theme_override_fonts/font = ExtResource("3_title_font")
-theme_override_font_sizes/font_size = 24
+theme_override_font_sizes/font_size = 30
 text = "梅赛德斯-AMG GT Black Series"
-autowrap_mode = 2
+autowrap_mode = 3
 
 [node name="SummaryLabel" type="Label" parent="UI/RightPanel/VBox"]
 layout_mode = 2
 theme_override_colors/font_color = Color(0.32, 0.36, 0.44, 1.0)
 theme_override_fonts/font = ExtResource("5_body_font")
-theme_override_font_sizes/font_size = 12
+theme_override_font_sizes/font_size = 22
 text = "简介"
-autowrap_mode = 2
+autowrap_mode = 3
 
 [node name="Divider" type="ColorRect" parent="UI/RightPanel/VBox"]
 custom_minimum_size = Vector2(0, 1)
@@ -167,85 +167,85 @@ color = Color(0.886, 0.894, 0.914, 1.0)
 
 [node name="StatsBox" type="VBoxContainer" parent="UI/RightPanel/VBox"]
 layout_mode = 2
-theme_override_constants/separation = 8
+theme_override_constants/separation = 6
 
 [node name="SpeedRow" type="HBoxContainer" parent="UI/RightPanel/VBox/StatsBox"]
 layout_mode = 2
-theme_override_constants/separation = 10
+theme_override_constants/separation = 8
 
 [node name="Label" type="Label" parent="UI/RightPanel/VBox/StatsBox/SpeedRow"]
-custom_minimum_size = Vector2(36, 0)
+custom_minimum_size = Vector2(58, 0)
 layout_mode = 2
 theme_override_colors/font_color = Color(0.067, 0.075, 0.094, 1.0)
 theme_override_fonts/font = ExtResource("3_title_font")
-theme_override_font_sizes/font_size = 15
+theme_override_font_sizes/font_size = 25
 text = "极速"
 
 [node name="Bar" type="Control" parent="UI/RightPanel/VBox/StatsBox/SpeedRow"]
-custom_minimum_size = Vector2(0, 16)
+custom_minimum_size = Vector2(0, 20)
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 4
 
 [node name="ValLabel" type="Label" parent="UI/RightPanel/VBox/StatsBox/SpeedRow"]
-custom_minimum_size = Vector2(68, 0)
+custom_minimum_size = Vector2(96, 0)
 layout_mode = 2
 theme_override_colors/font_color = Color(0.11, 0.133, 0.173, 1.0)
 theme_override_fonts/font = ExtResource("5_body_font")
-theme_override_font_sizes/font_size = 12
+theme_override_font_sizes/font_size = 22
 text = "325 km/h"
 horizontal_alignment = 2
 
 [node name="AccelRow" type="HBoxContainer" parent="UI/RightPanel/VBox/StatsBox"]
 layout_mode = 2
-theme_override_constants/separation = 10
+theme_override_constants/separation = 8
 
 [node name="Label" type="Label" parent="UI/RightPanel/VBox/StatsBox/AccelRow"]
-custom_minimum_size = Vector2(36, 0)
+custom_minimum_size = Vector2(58, 0)
 layout_mode = 2
 theme_override_colors/font_color = Color(0.067, 0.075, 0.094, 1.0)
 theme_override_fonts/font = ExtResource("3_title_font")
-theme_override_font_sizes/font_size = 15
+theme_override_font_sizes/font_size = 25
 text = "加速"
 
 [node name="Bar" type="Control" parent="UI/RightPanel/VBox/StatsBox/AccelRow"]
-custom_minimum_size = Vector2(0, 16)
+custom_minimum_size = Vector2(0, 20)
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 4
 
 [node name="HandlingRow" type="HBoxContainer" parent="UI/RightPanel/VBox/StatsBox"]
 layout_mode = 2
-theme_override_constants/separation = 10
+theme_override_constants/separation = 8
 
 [node name="Label" type="Label" parent="UI/RightPanel/VBox/StatsBox/HandlingRow"]
-custom_minimum_size = Vector2(36, 0)
+custom_minimum_size = Vector2(58, 0)
 layout_mode = 2
 theme_override_colors/font_color = Color(0.067, 0.075, 0.094, 1.0)
 theme_override_fonts/font = ExtResource("3_title_font")
-theme_override_font_sizes/font_size = 15
+theme_override_font_sizes/font_size = 25
 text = "操控"
 
 [node name="Bar" type="Control" parent="UI/RightPanel/VBox/StatsBox/HandlingRow"]
-custom_minimum_size = Vector2(0, 16)
+custom_minimum_size = Vector2(0, 20)
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 4
 
 [node name="NitroRow" type="HBoxContainer" parent="UI/RightPanel/VBox/StatsBox"]
 layout_mode = 2
-theme_override_constants/separation = 10
+theme_override_constants/separation = 8
 
 [node name="Label" type="Label" parent="UI/RightPanel/VBox/StatsBox/NitroRow"]
-custom_minimum_size = Vector2(36, 0)
+custom_minimum_size = Vector2(58, 0)
 layout_mode = 2
 theme_override_colors/font_color = Color(0.067, 0.075, 0.094, 1.0)
 theme_override_fonts/font = ExtResource("3_title_font")
-theme_override_font_sizes/font_size = 15
+theme_override_font_sizes/font_size = 25
 text = "氮气"
 
 [node name="Bar" type="Control" parent="UI/RightPanel/VBox/StatsBox/NitroRow"]
-custom_minimum_size = Vector2(0, 16)
+custom_minimum_size = Vector2(0, 20)
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 4
@@ -254,15 +254,15 @@ size_flags_vertical = 4
 layout_mode = 2
 theme_override_colors/font_color = Color(0.35, 0.39, 0.46, 1.0)
 theme_override_fonts/font = ExtResource("5_body_font")
-theme_override_font_sizes/font_size = 11
+theme_override_font_sizes/font_size = 20
 text = "已装备 · 大厅 / 赛事 / 自由模式同步生效"
 
 [node name="ActionRow" type="HBoxContainer" parent="UI/RightPanel/VBox"]
 layout_mode = 2
-theme_override_constants/separation = 10
+theme_override_constants/separation = 8
 
 [node name="RaceBtn" type="Button" parent="UI/RightPanel/VBox/ActionRow"]
-custom_minimum_size = Vector2(0, 44)
+custom_minimum_size = Vector2(0, 68)
 layout_mode = 2
 size_flags_horizontal = 3
 focus_mode = 0
@@ -271,11 +271,11 @@ theme_override_colors/font_color = Color(1.0, 1.0, 1.0, 1.0)
 theme_override_colors/font_hover_color = Color(1.0, 1.0, 1.0, 1.0)
 theme_override_colors/font_pressed_color = Color(1.0, 1.0, 1.0, 1.0)
 theme_override_fonts/font = ExtResource("3_title_font")
-theme_override_font_sizes/font_size = 18
+theme_override_font_sizes/font_size = 28
 text = "前往赛事"
 
 [node name="RoamBtn" type="Button" parent="UI/RightPanel/VBox/ActionRow"]
-custom_minimum_size = Vector2(0, 44)
+custom_minimum_size = Vector2(0, 68)
 layout_mode = 2
 size_flags_horizontal = 3
 focus_mode = 0
@@ -284,7 +284,7 @@ theme_override_colors/font_color = Color(0.067, 0.075, 0.094, 1.0)
 theme_override_colors/font_hover_color = Color(1.0, 1.0, 1.0, 1.0)
 theme_override_colors/font_pressed_color = Color(1.0, 1.0, 1.0, 1.0)
 theme_override_fonts/font = ExtResource("3_title_font")
-theme_override_font_sizes/font_size = 18
+theme_override_font_sizes/font_size = 28
 text = "自由模式"
 
 [node name="BottomStrip" type="Control" parent="UI"]
@@ -293,10 +293,10 @@ anchors_preset = 12
 anchor_top = 1.0
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_left = 44.0
-offset_top = -124.0
-offset_right = -44.0
-offset_bottom = -28.0
+offset_left = 56.0
+offset_top = -146.0
+offset_right = -56.0
+offset_bottom = -24.0
 grow_horizontal = 2
 grow_vertical = 0
 mouse_filter = 2
@@ -314,4 +314,4 @@ vertical_scroll_mode = 0
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 3
-theme_override_constants/separation = 12
+theme_override_constants/separation = 14

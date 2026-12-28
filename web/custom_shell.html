@@ -68,6 +68,8 @@
 
 		html, body {
 			min-height: 100dvh;
+			-webkit-text-size-adjust: 100%;
+			text-size-adjust: 100%;
 			overscroll-behavior: none;
 		}
 
@@ -138,23 +140,23 @@
 			height: 100%;
 			display: flex;
 			flex-direction: column;
-			padding: 34px 72px 36px 72px;
+			padding: 26px 60px 28px 60px;
 		}
 
 		/* 1. Top Telemetry Rail (exact match to boot_loading.gd) */
 		.top-bar {
 			display: flex;
 			align-items: center;
-			gap: 12px;
-			height: 32px;
-			flex: 0 0 32px;
+			gap: 14px;
+			height: 40px;
+			flex: 0 0 40px;
 			flex-wrap: nowrap;
 		}
 
 		.status-dot {
-			width: 8px;
-			height: 8px;
-			flex: 0 0 8px;
+			width: 10px;
+			height: 10px;
+			flex: 0 0 10px;
 			background: var(--cyan);
 			animation: dotBlink 0.84s ease-in-out infinite;
 		}
@@ -166,7 +168,7 @@
 
 		.rail-mono {
 			font-family: var(--font-num);
-			font-size: 11px;
+			font-size: 15px;
 			letter-spacing: 1px;
 			color: var(--sub);
 			white-space: nowrap;
@@ -178,7 +180,7 @@
 
 		.rail-sep {
 			width: 1px;
-			height: 12px;
+			height: 16px;
 			background: rgba(140, 184, 209, 0.35);
 			flex: 0 0 1px;
 		}
@@ -189,7 +191,7 @@
 
 		.rail-loc {
 			font-family: var(--font-body);
-			font-size: 11px;
+			font-size: 15px;
 			color: var(--muted);
 			white-space: nowrap;
 		}
@@ -198,11 +200,11 @@
 			background: var(--panel-dark);
 			border: 1px solid var(--cyan);
 			border-left: 3px solid var(--cyan);
-			padding: 4px 10px;
+			padding: 5px 12px;
 			font-family: var(--font-num);
-			font-size: 10px;
+			font-size: 17px;
 			letter-spacing: 1px;
-			line-height: 1.3;
+			line-height: 1.25;
 			color: var(--cyan);
 			white-space: nowrap;
 		}
@@ -218,36 +220,36 @@
 			min-height: 0;
 		}
 
-		/* 2. Center-Left Brand Lockup & Telemetry Checklist (540 x 374 virtual px) */
+		/* 2. Center-Left Brand Lockup & Telemetry Checklist (760 x 454 virtual px) */
 		.center-block {
 			display: flex;
 			flex-direction: column;
 			gap: 12px;
-			width: 540px;
-			min-height: 374px;
+			width: 760px;
+			min-height: 454px;
 			flex: 0 0 auto;
 		}
 
 		.eyebrow-row {
 			display: flex;
 			align-items: center;
-			gap: 10px;
+			gap: 12px;
 		}
 
 		.eyebrow-accent {
-			width: 36px;
-			height: 3px;
+			width: 44px;
+			height: 4px;
 			background: var(--cyan);
-			flex: 0 0 36px;
+			flex: 0 0 44px;
 		}
 
 		.eyebrow-pill {
 			background: rgba(14, 22, 33, 0.88);
 			border-left: 3px solid var(--cyan);
-			padding: 4px 10px;
+			padding: 5px 12px;
 			font-family: var(--font-body);
-			font-size: 11px;
-			line-height: 1.3;
+			font-size: 20px;
+			line-height: 1.25;
 			color: #ffffff;
 			white-space: nowrap;
 		}
@@ -258,12 +260,13 @@
 			gap: 4px;
 		}
 
+		/* Match the Godot label boxes, including the font ascent and descent. */
 		.brand-title {
 			margin: 0;
 			font-family: var(--font-title);
-			font-size: 92px;
+			font-size: 86px;
 			font-weight: 400;
-			line-height: 1.08;
+			line-height: 119px;
 			letter-spacing: 1px;
 			color: #ffffff;
 			text-shadow: 0 4px 0 rgba(0, 0, 0, 0.56);
@@ -273,9 +276,9 @@
 		.brand-sub {
 			margin: 0;
 			font-family: var(--font-sub);
-			font-size: 15px;
+			font-size: 24px;
 			font-weight: 400;
-			line-height: 1.3;
+			line-height: 1.25;
 			letter-spacing: 1px;
 			color: rgba(224, 237, 250, 0.92);
 			text-shadow: 0 2px 0 rgba(0, 0, 0, 0.55);
@@ -283,46 +286,46 @@
 		}
 
 		.mid-gap {
-			height: 8px;
-			flex: 0 0 8px;
+			height: 6px;
+			flex: 0 0 6px;
 		}
 
 		.pipe-card {
-			width: 468px;
+			width: 740px;
 			background: var(--panel-dark);
 			border: 1px solid var(--border-dim);
 			border-left: 3px solid var(--cyan);
-			padding: 14px 18px 14px 16px;
+			padding: 14px 20px 14px 18px;
 			display: flex;
 			flex-direction: column;
-			gap: 9px;
+			gap: 7px;
 		}
 
 		.pipe-row {
 			display: flex;
 			align-items: center;
-			gap: 12px;
-			min-height: 20px;
+			gap: 14px;
+			min-height: 32px;
 		}
 
 		.pipe-num {
 			font-family: var(--font-num);
-			font-size: 11px;
+			font-size: 19px;
 			letter-spacing: 1px;
-			width: 24px;
-			flex: 0 0 24px;
+			width: 40px;
+			flex: 0 0 40px;
 			color: var(--muted);
 		}
 
 		.pipe-badge {
-			width: 46px;
-			height: 20px;
-			flex: 0 0 46px;
+			width: 80px;
+			height: 32px;
+			flex: 0 0 80px;
 			display: inline-flex;
 			align-items: center;
 			justify-content: center;
 			font-family: var(--font-num);
-			font-size: 9px;
+			font-size: 17px;
 			letter-spacing: 1px;
 			background: rgba(20, 28, 41, 0.85);
 			border: 1px solid rgba(71, 92, 122, 0.45);
@@ -332,7 +335,7 @@
 		.pipe-title {
 			flex: 1 1 auto;
 			font-family: var(--font-body);
-			font-size: 13px;
+			font-size: 24px;
 			line-height: 1.25;
 			color: rgba(173, 189, 209, 0.68);
 			white-space: nowrap;
@@ -342,9 +345,9 @@
 
 		.pipe-tag {
 			font-family: var(--font-num);
-			font-size: 10px;
+			font-size: 17px;
 			letter-spacing: 1px;
-			color: rgba(128, 148, 173, 0.58);
+			color: rgba(163, 184, 209, 0.82);
 			white-space: nowrap;
 		}
 
@@ -375,12 +378,12 @@
 			opacity: 1;
 		}
 
-		/* 3. Bottom Telemetry Progress Dock (min-height 128 virtual px) */
+		/* 3. Bottom Telemetry Progress Dock (min-height 170 virtual px) */
 		.bottom-dock {
 			display: flex;
 			flex-direction: column;
 			gap: 10px;
-			min-height: 128px;
+			min-height: 170px;
 			flex: 0 0 auto;
 		}
 
@@ -400,7 +403,7 @@
 
 		.dock-kicker {
 			font-family: var(--font-num);
-			font-size: 10px;
+			font-size: 15px;
 			letter-spacing: 1px;
 			color: var(--cyan);
 			white-space: nowrap;
@@ -408,8 +411,8 @@
 
 		.dock-status {
 			font-family: var(--font-body);
-			font-size: 15px;
-			line-height: 1.3;
+			font-size: 27px;
+			line-height: 1.25;
 			color: #ffffff;
 			white-space: nowrap;
 			overflow: hidden;
@@ -418,9 +421,9 @@
 
 		.dock-percent {
 			font-family: var(--font-num);
-			font-size: 44px;
+			font-size: 54px;
 			font-weight: 400;
-			line-height: 1.04;
+			line-height: 75px;
 			letter-spacing: 1px;
 			color: #ffffff;
 			font-variant-numeric: tabular-nums;
@@ -430,13 +433,13 @@
 
 		.bar-wrap {
 			width: 100%;
-			height: 22px;
+			height: 26px;
 			position: relative;
 		}
 
 		#boot-bar-canvas {
 			width: 100%;
-			height: 22px;
+			height: 26px;
 			display: block;
 		}
 
@@ -450,24 +453,25 @@
 		.tip-box {
 			background: var(--panel-dark);
 			border-left: 3px solid var(--cyan);
-			padding: 7px 16px 7px 14px;
+			padding: 9px 18px 9px 16px;
 			font-family: var(--font-body);
-			font-size: 12px;
-			line-height: 1.3;
+			font-size: 23px;
+			line-height: 1.25;
 			color: rgba(214, 227, 242, 0.92);
 			white-space: nowrap;
 			overflow: hidden;
 			text-overflow: ellipsis;
+			min-width: 0;
 		}
 
 		.meta-box {
 			background: var(--panel-dark);
 			border: 1px solid var(--border-dim);
 			border-left: 3px solid var(--cyan);
-			padding: 7px 14px;
+			padding: 9px 16px;
 			display: flex;
 			align-items: center;
-			gap: 10px;
+			gap: 12px;
 			white-space: nowrap;
 			flex: 0 0 auto;
 		}
@@ -475,15 +479,15 @@
 		.meta-tag {
 			font-family: var(--font-body);
 			color: var(--cyan);
-			font-size: 11px;
-			line-height: 1.3;
+			font-size: 20px;
+			line-height: 1.25;
 		}
 
 		.meta-val {
 			font-family: var(--font-body);
 			color: #ffffff;
-			font-size: 12px;
-			line-height: 1.3;
+			font-size: 23px;
+			line-height: 1.25;
 			font-variant-numeric: tabular-nums;
 		}
 
@@ -504,26 +508,26 @@
 		}
 
 		.notice-card {
-			width: min(560px, 100%);
+			width: min(580px, 100%);
 			background: #0c111a;
 			border: 1px solid rgba(245, 125, 41, 0.45);
 			border-left: 4px solid var(--amber);
-			padding: 20px 22px;
+			padding: 24px 26px;
 			display: flex;
 			flex-direction: column;
-			gap: 12px;
+			gap: 14px;
 		}
 
 		.notice-kicker {
 			font-family: var(--font-num);
-			font-size: 11px;
+			font-size: 14px;
 			letter-spacing: 0.08em;
 			color: var(--amber);
 		}
 
 		.notice-body {
 			font-family: var(--font-cjk-fallback);
-			font-size: 14px;
+			font-size: 16px;
 			line-height: 1.55;
 			color: #e6eef7;
 			word-break: break-word;
@@ -532,7 +536,7 @@
 		.notice-actions {
 			display: flex;
 			justify-content: flex-end;
-			gap: 10px;
+			gap: 12px;
 			margin-top: 4px;
 		}
 
@@ -542,9 +546,10 @@
 			color: var(--ink-dark);
 			border: 0;
 			border-radius: 0;
-			padding: 9px 20px;
+			min-height: 44px;
+			padding: 11px 24px;
 			font-family: var(--font-cjk-fallback);
-			font-size: 13px;
+			font-size: 16px;
 			font-weight: 700;
 			cursor: pointer;
 		}
@@ -653,7 +658,7 @@
 						<canvas id="boot-bar-canvas"></canvas>
 					</div>
 					<div class="dock-foot">
-						<div class="tip-box" id="boot-tip-text">漂移积攒氮气，出弯瞬间引爆极速 · 按 Shift 释放氮气</div>
+						<div class="tip-box" id="boot-tip-text">漂移积攒氮气，出弯时释放氮气加速</div>
 						<div class="meta-box">
 							<span class="meta-tag">数据包</span>
 							<span class="meta-val" id="boot-bytes-text">准备中</span>
@@ -698,9 +703,9 @@ const engine = new Engine(GODOT_CONFIG);
 	const REF_H = 760;
 
 	const TIPS = [
-		'漂移积攒氮气，出弯瞬间引爆极速 · 按 Shift 释放氮气',
+		'漂移积攒氮气，出弯时释放氮气加速',
 		'全岛 8 条厦门实景赛道，含演武大桥与东坪山 19 连发卡弯',
-		'大厅与车库支持 360° 自由拖拽审车 · 按 G 快速切换车库特写',
+		'在大厅和车库拖动屏幕，可 360° 查看座驾',
 	];
 
 	const HANDOFF_PROGRESS = 0.60;
@@ -864,9 +869,9 @@ const engine = new Engine(GODOT_CONFIG);
 				fxCanvas.height = fxH;
 			}
 
-			const barVirtW = Math.max(virtW - 144, 40);
+			const barVirtW = Math.max(virtW - 120, 40);
 			const bw = Math.max(Math.round(barVirtW * uiScale * dpr), 1);
-			const bh = Math.max(Math.round(22 * uiScale * dpr), 1);
+			const bh = Math.max(Math.round(26 * uiScale * dpr), 1);
 			if (barCanvas.width !== bw || barCanvas.height !== bh) {
 				barCanvas.width = bw;
 				barCanvas.height = bh;
@@ -1081,7 +1086,7 @@ const engine = new Engine(GODOT_CONFIG);
 		}
 
 		const chevX0 = w - 134;
-		const chevY = 86;
+		const chevY = 96;
 		fxCtx.lineWidth = 2;
 		for (let k = 0; k < 4; k++) {
 			const s = Math.max(Math.sin(elapsed * 5.2 - k * 0.85), 0);
@@ -1100,8 +1105,8 @@ const engine = new Engine(GODOT_CONFIG);
 
 	function drawProgressBar(elapsed) {
 		if (!barCtx) return;
-		const w = Math.max(virtW - 144, 40);
-		const h = 22;
+		const w = Math.max(virtW - 120, 40);
+		const h = 26;
 		const scaleX = barCanvas.width / w;
 		const scaleY = barCanvas.height / h;
 
@@ -1109,7 +1114,7 @@ const engine = new Engine(GODOT_CONFIG);
 		barCtx.scale(scaleX, scaleY);
 		barCtx.clearRect(0, 0, w, h);
 
-		const barH = 12;
+		const barH = 15;
 		const gap = 3;
 		const segW = (w - gap * (SEGMENT_COUNT - 1)) / SEGMENT_COUNT;
 		const frac = clamp(displayedProgress, 0, 1);
@@ -1162,7 +1167,7 @@ const engine = new Engine(GODOT_CONFIG);
 			const qx = clamp(w * qf, 0, w - 2);
 			const lit = frac >= qf - 0.005;
 			barCtx.fillStyle = lit ? '#60dfd6' : 'rgba(122, 158, 189, 0.40)';
-			barCtx.fillRect(qx, barH + 4, 2, 6);
+			barCtx.fillRect(qx, barH + 4, 2, 7);
 		}
 
 		barCtx.restore();

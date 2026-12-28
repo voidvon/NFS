@@ -1851,6 +1851,7 @@ func _instantiate_chunk(key: Vector2i, deadline := 0) -> void:
 			var r_ys: PackedFloat32Array = run_pair[1]
 			var use_markings := mat_key != "runway"
 			var lane_mode := _city_road_lane_mode(rclass, width) if use_markings else 0.0
+			var allow_pits: bool = not is_bridge and not rclass.ends_with("_link") and not r.get("tunnel", false)
 			_append_road_ribbon(
 				rst,
 				r_pts,
@@ -1859,7 +1860,8 @@ func _instantiate_chunk(key: Vector2i, deadline := 0) -> void:
 				y_base,
 				0.08 if mat_key == "runway" else 1.0,
 				use_markings,
-				lane_mode
+				lane_mode,
+				allow_pits
 			)
 
 			if is_bridge:
@@ -1937,6 +1939,8 @@ func _instantiate_chunk(key: Vector2i, deadline := 0) -> void:
 				# Add collider on arterial, tertiary & link ramps so tires sit directly on visible asphalt.
 				_append_road_ribbon(road_col_st, r_pts, r_ys, width, y_base, 0.05)
 				road_tri_count += (r_pts.size() - 1) * 2
+				if allow_pits and _track_builder != null and not _track_builder.is_stage_track:
+					_place_city_potholes(chunk_node, rid, mat_key, r_pts, r_ys, width, y_base)
 
 	for mat_key in road_sts.keys():
 		var rst: SurfaceTool = road_sts[mat_key]
@@ -2835,6 +2839,29 @@ func _city_road_lane_mode(rclass: String, width: float) -> float:
 	return 0.0
 
 
+func _place_city_potholes(
+	chunk: Node3D, way_id: int, mat_key: String, pts: PackedVector2Array,
+	ys: PackedFloat32Array, width: float, y_base: float
+) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = way_id
+	var gap := Vector2(150, 300) if mat_key == "basic" else Vector2(300, 500)
+	var remaining := rng.randf_range(30.0, gap.y)
+	for i in range(1, pts.size()):
+		var segment := pts[i] - pts[i - 1]
+		var length := segment.length()
+		while remaining < length:
+			var t := remaining / length
+			var p := pts[i - 1] + segment * t
+			var y := lerpf(ys[i - 1], ys[i], t) + y_base
+			var right := Vector3(-segment.y, 0.0, segment.x) / length
+			_track_builder.potholes.place(
+				Vector3(p.x, y, p.y), right, width * 0.5, rng, _road_mats[mat_key], chunk
+			)
+			remaining += rng.randf_range(gap.x, gap.y)
+		remaining -= length
+
+
 func _append_road_ribbon(
 	st: SurfaceTool,
 	pts: PackedVector2Array,
@@ -2843,7 +2870,8 @@ func _append_road_ribbon(
 	y_off: float,
 	uv_tile: float,
 	use_markings: bool = false,
-	lane_mode: float = 0.0
+	lane_mode: float = 0.0,
+	allow_pits: bool = true
 ) -> void:
 	# Build a continuous terrain-following miter-joined ribbon with zero corner cracks.
 	var clean := PackedVector2Array()
@@ -2858,7 +2886,8 @@ func _append_road_ribbon(
 		return
 
 	var half := width * 0.5
-	var uv2_val := Vector2(half, lane_mode)
+	# Bridges share a draw with the street underneath. Use the width sign as a mask.
+	var uv2_val := Vector2(half if allow_pits else -half, lane_mode)
 	var seg_normals: Array[Vector2] = []
 	seg_normals.resize(m - 1)
 	for i in range(m - 1):

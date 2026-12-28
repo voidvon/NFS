@@ -430,9 +430,9 @@ func _refresh_ui() -> void:
 		if not GameState.web_tilt_hint.is_empty():
 			_mode_sub_label.text = GameState.web_tilt_hint
 	if _quality_sub_label != null:
-		_quality_sub_label.text = "GRAPHICS · %s" % GameState.get_graphics_quality_summary()
+		_quality_sub_label.text = GameState.get_graphics_quality_summary()
 	if _fps_limit_sub_label != null:
-		_fps_limit_sub_label.text = "FRAME RATE · %s" % GameState.get_target_fps_summary()
+		_fps_limit_sub_label.text = GameState.get_target_fps_summary()
 
 	SlideMenuKit.apply_badge(_badges["mode"], mode_text, true, SlideMenuKit.COLOR_CYAN)
 	var tilt_changed := is_tilt != _last_tilt_visible
@@ -587,8 +587,8 @@ func _build_left_column() -> void:
 	left_root.anchor_bottom = 1.0
 	left_root.offset_left = 71.0
 	left_root.offset_right = 71.0 + SlideMenuKit.PANEL_WIDTH
-	left_root.offset_top = 24.0
-	left_root.offset_bottom = -24.0
+	left_root.offset_top = 14.0
+	left_root.offset_bottom = -14.0
 	left_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(left_root)
 
@@ -640,7 +640,7 @@ func _build_main_page(parent: Control) -> void:
 
 	_main_page.add_child(SlideMenuKit.make_spacer(18.0))
 	var home_btn := SlideMenuKit.build_footer_row(
-		_main_page, "返回大厅", "HOME", 52.0, _styles, _on_home_pressed, _wire_row_hover
+		_main_page, "返回大厅", "HOME", 68.0, _styles, _on_home_pressed, _wire_row_hover
 	)
 	_main_nodes = [
 		header,
@@ -664,9 +664,9 @@ func _build_settings_page(parent: Control) -> void:
 	parent.add_child(_settings_page)
 
 	_settings_header = SlideMenuKit.build_header(
-		_settings_page, "游戏设置", "IN-GAME SETTINGS · 操控与音画配置", 88.0
+		_settings_page, "游戏设置", "IN-GAME SETTINGS · 操控与音画配置", SlideMenuKit.SETTINGS_HEADER_H
 	)
-	_settings_page.add_child(SlideMenuKit.make_spacer(10.0))
+	_settings_page.add_child(SlideMenuKit.make_spacer(8.0))
 
 	var items := VBoxContainer.new()
 	items.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -747,9 +747,9 @@ func _build_settings_page(parent: Control) -> void:
 				AudioManager.play_ui_click()
 	)
 
-	_settings_page.add_child(SlideMenuKit.make_spacer(10.0))
+	_settings_page.add_child(SlideMenuKit.make_spacer(8.0))
 	var back_btn := SlideMenuKit.build_footer_row(
-		_settings_page, "返回暂停菜单", "ESC", 44.0, _styles, show_main_page, _wire_row_hover
+		_settings_page, "返回暂停菜单", "ESC", 64.0, _styles, show_main_page, _wire_row_hover
 	)
 	_settings_tail_nodes = [
 		quality_res["btn"] as Control,
@@ -770,7 +770,7 @@ func _add_action_row(
 	is_primary: bool,
 	on_press: Callable
 ) -> Dictionary:
-	var slot := SlideMenuKit.make_slot(68.0)
+	var slot := SlideMenuKit.make_slot(84.0)
 	parent.add_child(slot)
 
 	var btn := Button.new()
@@ -782,7 +782,7 @@ func _add_action_row(
 	btn.pressed.connect(on_press)
 	slot.add_child(btn)
 
-	var m := SlideMenuKit.make_margin(22, 20, 10, 10)
+	var m := SlideMenuKit.make_margin(22, 20, 6, 6)
 	btn.add_child(m)
 	var row := HBoxContainer.new()
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -796,10 +796,10 @@ func _add_action_row(
 	text_vb.add_theme_constant_override("separation", 3)
 	row.add_child(text_vb)
 	text_vb.add_child(
-		SlideMenuKit.make_label(row_title, SlideMenuKit.TITLE_FONT, 24, SlideMenuKit.COLOR_INK_DARK)
+		SlideMenuKit.make_label(row_title, SlideMenuKit.TITLE_FONT, 32, SlideMenuKit.COLOR_INK_DARK)
 	)
 	var sub_lbl := SlideMenuKit.make_label(
-		row_sub, SlideMenuKit.BODY_FONT, 11, SlideMenuKit.COLOR_INK_SUB
+		row_sub, SlideMenuKit.BODY_FONT, 20, SlideMenuKit.COLOR_INK_SUB
 	)
 	text_vb.add_child(sub_lbl)
 
@@ -830,143 +830,21 @@ func _add_action_row(
 func _add_toggle_row(
 	parent: VBoxContainer, key: String, row_title: String, row_sub: String, on_press: Callable
 ) -> Dictionary:
-	var slot := SlideMenuKit.make_slot(50.0)
-	parent.add_child(slot)
-
-	var btn := Button.new()
-	btn.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	SlideMenuKit.style_btn(
-		btn,
-		_styles["card"] as StyleBox,
-		_styles["card_hover"] as StyleBox,
-		_styles["card_pressed"] as StyleBox
-	)
-	btn.pressed.connect(on_press)
-	_wire_row_hover(btn)
-	slot.add_child(btn)
-
-	var m := SlideMenuKit.make_margin(20, 18, 5, 5)
-	btn.add_child(m)
-	var row := HBoxContainer.new()
-	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_theme_constant_override("separation", 12)
-	m.add_child(row)
-
-	var text_vb := VBoxContainer.new()
-	text_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	text_vb.alignment = BoxContainer.ALIGNMENT_CENTER
-	text_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	text_vb.add_theme_constant_override("separation", 2)
-	row.add_child(text_vb)
-	text_vb.add_child(
-		SlideMenuKit.make_label(row_title, SlideMenuKit.TITLE_FONT, 19, SlideMenuKit.COLOR_INK_DARK)
-	)
-	var sub_lbl := SlideMenuKit.make_label(
-		row_sub, SlideMenuKit.BODY_FONT, 11, SlideMenuKit.COLOR_INK_SUB
-	)
-	text_vb.add_child(sub_lbl)
-
-	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(102.0, 28.0)
-	panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_child(panel)
-
-	var lbl := SlideMenuKit.make_label("", SlideMenuKit.BODY_FONT, 13, Color.WHITE)
-	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	panel.add_child(lbl)
-	_badges[key] = {"panel": panel, "label": lbl}
-	return {"btn": btn, "sub": sub_lbl}
+	var row := SlideMenuKit.build_setting_row(parent, row_title, row_sub, _styles, on_press)
+	_wire_row_hover(row["button"])
+	_badges[key] = {"panel": row["badge_panel"], "label": row["badge_label"]}
+	return {"btn": row["button"], "sub": row["sub_label"]}
 
 
 func _build_sensitivity_row(parent: VBoxContainer) -> void:
-	_sens_slot = SlideMenuKit.make_slot(66.0)
-	parent.add_child(_sens_slot)
-
-	_sens_card = PanelContainer.new()
-	_sens_card.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	var sb := SlideMenuKit.make_flat(SlideMenuKit.COLOR_CARD_BG, 4, 0, SlideMenuKit.COLOR_CYAN)
-	sb.content_margin_left = 18.0
-	sb.content_margin_right = 18.0
-	sb.content_margin_top = 8.0
-	sb.content_margin_bottom = 8.0
-	_sens_card.add_theme_stylebox_override("panel", sb)
-	_sens_slot.add_child(_sens_card)
-
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 8)
-	_sens_card.add_child(vb)
-
-	var top_row := HBoxContainer.new()
-	top_row.add_theme_constant_override("separation", 8)
-	vb.add_child(top_row)
-	top_row.add_child(
-		SlideMenuKit.make_label("倾斜灵敏度", SlideMenuKit.TITLE_FONT, 17, SlideMenuKit.COLOR_INK_DARK)
-	)
-
-	var sub := SlideMenuKit.make_label(
-		"TILT", SlideMenuKit.BODY_FONT, 11, SlideMenuKit.COLOR_INK_SUB
-	)
-	sub.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sub.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	top_row.add_child(sub)
-
-	_sens_val_label = SlideMenuKit.make_label(
-		"100%", SlideMenuKit.BODY_FONT, 13, SlideMenuKit.COLOR_SLATE_DARK
-	)
-	_sens_val_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_sens_val_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	top_row.add_child(_sens_val_label)
-
-	_calib_btn = Button.new()
-	_calib_btn.text = "校准水平"
-	_calib_btn.custom_minimum_size = Vector2(76.0, 24.0)
-	SlideMenuKit.style_btn(
-		_calib_btn,
-		_styles["calib"] as StyleBox,
-		_styles["calib_hover"] as StyleBox,
-		_styles["calib_done"] as StyleBox
-	)
-	_calib_btn.add_theme_font_override("font", SlideMenuKit.BODY_FONT)
-	_calib_btn.add_theme_font_size_override("font_size", 11)
-	_calib_btn.add_theme_color_override("font_color", Color.WHITE)
-	_calib_btn.add_theme_color_override("font_hover_color", Color.WHITE)
-	_calib_btn.pressed.connect(_on_calibrate_pressed)
-	top_row.add_child(_calib_btn)
-
-	var bar_row := HBoxContainer.new()
-	bar_row.add_theme_constant_override("separation", 8)
-	vb.add_child(bar_row)
-	bar_row.add_child(_make_step_btn("-", -0.05))
-
-	_sens_bar = Control.new()
-	_sens_bar.custom_minimum_size = Vector2(0.0, 22.0)
-	_sens_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_sens_bar.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	var controls := SlideMenuKit.build_sensitivity_row(parent, _styles, _on_calibrate_pressed)
+	_sens_slot = controls["slot"]
+	_sens_card = controls["card"]
+	_sens_val_label = controls["value"]
+	_calib_btn = controls["calibrate"]
+	_sens_bar = controls["bar"]
 	_sens_bar.draw.connect(_draw_sens_bar)
 	_sens_bar.gui_input.connect(_on_sens_bar_input)
-	bar_row.add_child(_sens_bar)
-	bar_row.add_child(_make_step_btn("+", 0.05))
-
-
-func _make_step_btn(glyph: String, delta_val: float) -> Button:
-	var btn := Button.new()
-	btn.text = glyph
-	btn.custom_minimum_size = Vector2(28.0, 22.0)
-	var sb_h := _styles["step_hover"] as StyleBox
-	SlideMenuKit.style_btn(btn, _styles["step"] as StyleBox, sb_h, sb_h)
-	btn.add_theme_font_override("font", SlideMenuKit.BODY_FONT)
-	btn.add_theme_font_size_override("font_size", 14)
-	btn.add_theme_color_override("font_color", SlideMenuKit.COLOR_SLATE_DARK)
-	btn.add_theme_color_override("font_hover_color", Color.WHITE)
-	btn.add_theme_color_override("font_pressed_color", Color.WHITE)
-	btn.pressed.connect(
-		func() -> void:
-			AudioManager.play_ui_click()
-			GameState.set_tilt_sensitivity(GameState.tilt_sensitivity + delta_val)
-	)
-	return btn
 
 
 func _draw_sens_bar() -> void:

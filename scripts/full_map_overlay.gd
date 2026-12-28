@@ -8,6 +8,8 @@ signal landmark_selected(lm_idx: int)
 const IslandMap = preload("res://scripts/island_map.gd")
 const TITLE := SlideMenuKit.TITLE_FONT
 const BODY := SlideMenuKit.BODY_FONT
+const SIDEBAR_WIDTH := 488.0
+const MAP_BUTTON_SIZE := 68.0
 const CYAN := IslandMap.ROUTE
 const MUTED := Color("#a3bdd0")
 
@@ -63,6 +65,7 @@ func open(from_pause: bool) -> void:
 	if _is_open:
 		return
 	_is_open = true
+	GameState.set_fps_overlay_temporarily_hidden(true)
 	_back.text = "返回暂停菜单" if from_pause else "返回驾驶"
 	AudioManager.play_ui_click()
 	_root.show()
@@ -90,6 +93,7 @@ func close(teleported := false) -> void:
 	_anim.tween_callback(
 		func() -> void:
 			_root.hide()
+			GameState.set_fps_overlay_temporarily_hidden(false)
 			closed.emit(teleported)
 	)
 
@@ -159,39 +163,43 @@ func _build_sidebar() -> void:
 	var panel := ColorRect.new()
 	panel.color = Color("#0d1b2b")
 	panel.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
-	panel.offset_right = 420
+	panel.offset_right = SIDEBAR_WIDTH
 	_root.add_child(panel)
 	_sidebar = VBoxContainer.new()
 	_sidebar.name = "MapSidebar"
 	_sidebar.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
-	_sidebar.offset_top = 32
+	_sidebar.offset_top = 14
+	_sidebar.offset_bottom = -14
 	_sidebar.offset_left = 52
-	_sidebar.offset_right = 382
+	_sidebar.offset_right = SIDEBAR_WIDTH - 28
 	_sidebar.alignment = BoxContainer.ALIGNMENT_CENTER
-	_sidebar.add_theme_constant_override("separation", 12)
+	_sidebar.add_theme_constant_override("separation", 8)
 	_root.add_child(_sidebar)
-	_sidebar.add_child(SlideMenuKit.make_label("XIAMEN   /   厦门岛", SlideMenuKit.SUB_FONT, 15, CYAN))
-	_sidebar.add_child(SlideMenuKit.make_label("全岛地图", TITLE, 48, Color.WHITE))
+	var heading := HBoxContainer.new()
+	heading.add_theme_constant_override("separation", 16)
+	_sidebar.add_child(heading)
+	heading.add_child(SlideMenuKit.make_label("全岛地图", TITLE, 46, Color.WHITE))
+	heading.add_child(SlideMenuKit.make_label("XIAMEN", SlideMenuKit.SUB_FONT, 21, CYAN))
 
 	_tabs = HBoxContainer.new()
 	_sidebar.add_child(_tabs)
 	for caption in ["分段传送", "赛事路线"]:
-		var btn := _button(caption, 44)
+		var btn := _button(caption, 60)
 		btn.toggle_mode = true
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		btn.pressed.connect(_show_routes.bind(caption == "赛事路线"))
 		_tabs.add_child(btn)
 
 	_waypoints = VBoxContainer.new()
-	_waypoints.custom_minimum_size.y = 8 * 47 + 7 * 5
 	_stages = VBoxContainer.new()
 	for list in [_waypoints, _stages]:
-		list.add_theme_constant_override("separation", 12 if list == _waypoints else 5)
+		list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		list.add_theme_constant_override("separation", 6)
 		_sidebar.add_child(list)
-	_hint = SlideMenuKit.make_label("", BODY, 15, MUTED)
+	_hint = SlideMenuKit.make_label("", BODY, 22, MUTED)
 	_hint.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_sidebar.add_child(_hint)
-	_back = _button("", 48)
+	_back = _button("", 64)
 	_back.name = "BackFromMap"
 	_back.pressed.connect(close)
 	_sidebar.add_child(_back)
@@ -207,14 +215,15 @@ func _button(caption: String, height: float) -> Button:
 	SlideMenuKit.style_btn(btn, normal, hover, active)
 	btn.add_theme_stylebox_override("hover_pressed", active)
 	btn.add_theme_font_override("font", TITLE)
-	btn.add_theme_font_size_override("font_size", 18)
+	btn.add_theme_font_size_override("font_size", 27)
 	btn.add_theme_color_override("font_color", Color("#e8f3ff"))
 	btn.add_theme_color_override("font_pressed_color", CYAN)
 	return btn
 
 
 func _row(parent: VBoxContainer, index: int, caption: String, suffix: String) -> Button:
-	var btn := _button("", 47)
+	var btn := _button("", 54)
+	btn.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	parent.add_child(btn)
 	var margin := SlideMenuKit.make_margin(16, 14, 0, 0)
 	btn.add_child(margin)
@@ -222,11 +231,11 @@ func _row(parent: VBoxContainer, index: int, caption: String, suffix: String) ->
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_theme_constant_override("separation", 14)
 	margin.add_child(row)
-	row.add_child(SlideMenuKit.make_label("%02d" % (index + 1), BODY, 16, CYAN))
-	var label := SlideMenuKit.make_label(caption, TITLE, 19, Color.WHITE)
+	row.add_child(SlideMenuKit.make_label("%02d" % (index + 1), BODY, 22, CYAN))
+	var label := SlideMenuKit.make_label(caption, TITLE, 25, Color.WHITE)
 	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(label)
-	row.add_child(SlideMenuKit.make_label(suffix, BODY, 15, MUTED))
+	row.add_child(SlideMenuKit.make_label(suffix, BODY, 21, MUTED))
 	return btn
 
 
@@ -234,31 +243,32 @@ func _build_map() -> void:
 	_map = IslandMap.new()
 	_map.name = "IslandMap"
 	_map.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_map.offset_left = 420
+	_map.offset_left = SIDEBAR_WIDTH
 	_map.landmark_selected.connect(_jump_to_landmark)
 	_root.add_child(_map)
 
-	var close_btn := _button("×", 48)
+	var close_btn := _button("×", MAP_BUTTON_SIZE)
 	close_btn.name = "CloseMapBtn"
 	close_btn.add_theme_font_override("font", BODY)
-	close_btn.add_theme_font_size_override("font_size", 30)
+	close_btn.add_theme_font_size_override("font_size", 42)
 	close_btn.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	close_btn.position = Vector2(-100, 36)
+	close_btn.position = Vector2(-52 - MAP_BUTTON_SIZE, 34)
 	close_btn.pressed.connect(close)
 	_root.add_child(close_btn)
 
 	var zoom := VBoxContainer.new()
 	zoom.set_anchors_and_offsets_preset(Control.PRESET_CENTER_RIGHT)
-	zoom.offset_left = -100
-	zoom.offset_top = -90
+	zoom.offset_left = -52 - MAP_BUTTON_SIZE
+	zoom.offset_top = -118
 	zoom.offset_right = -52
-	zoom.offset_bottom = 90
+	zoom.offset_bottom = 118
+	zoom.add_theme_constant_override("separation", 10)
 	zoom.alignment = BoxContainer.ALIGNMENT_CENTER
 	_root.add_child(zoom)
 	for caption in ["+", "−", "全岛"]:
-		var btn := _button(caption, 48)
+		var btn := _button(caption, MAP_BUTTON_SIZE)
 		btn.add_theme_font_override("font", BODY)
-		btn.add_theme_font_size_override("font_size", 15 if caption == "全岛" else 25)
+		btn.add_theme_font_size_override("font_size", 23 if caption == "全岛" else 36)
 		if caption == "全岛":
 			btn.pressed.connect(_map.reset_view)
 		else:
@@ -267,8 +277,8 @@ func _build_map() -> void:
 
 	var plate := PanelContainer.new()
 	plate.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
-	plate.offset_left = -174
-	plate.offset_top = -184
+	plate.offset_left = -194
+	plate.offset_top = -212
 	plate.offset_bottom = -58
 	plate.offset_right = -36
 	plate.add_theme_stylebox_override("panel", SlideMenuKit.make_flat(Color(IslandMap.SEA, 0.93)))
@@ -292,17 +302,17 @@ func _build_map() -> void:
 		line.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		line.color = entry[0]
 		row.add_child(line)
-		var label := SlideMenuKit.make_label(entry[1], BODY, 14, Color("#d3e4f1"))
+		var label := SlideMenuKit.make_label(entry[1], BODY, 21, Color("#d3e4f1"))
 		row.add_child(label)
 		if entry[0] == CYAN:
 			_route_key = line
 			_route_label = label
 
-	var credit := SlideMenuKit.make_label("© OpenStreetMap contributors", BODY, 12, MUTED)
+	var credit := SlideMenuKit.make_label("© OpenStreetMap contributors", BODY, 16, MUTED)
 	credit.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
-	credit.offset_left = -230
+	credit.offset_left = -320
 	credit.offset_right = -40
-	credit.offset_top = -41
+	credit.offset_top = -48
 	credit.offset_bottom = -20
 	credit.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_root.add_child(credit)

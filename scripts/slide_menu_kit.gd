@@ -5,8 +5,10 @@ const TITLE_FONT: Font = preload("res://resources/lobby_title_font.tres")
 const SUB_FONT: Font = preload("res://resources/hud_cjk_font.tres")
 const BODY_FONT: Font = preload("res://resources/racing_font.tres")
 
-const PANEL_WIDTH: float = 424.0
-const SLIDE_OFF_X: float = -560.0
+const PANEL_WIDTH: float = 600.0
+const SLIDE_OFF_X: float = -740.0
+const SETTINGS_ROW_H := 64.0
+const SETTINGS_HEADER_H := 94.0
 
 const COLOR_CARD_BG := Color(1.0, 1.0, 1.0, 0.985)
 const COLOR_CARD_HOVER := Color(0.98, 0.995, 1.0, 1.0)
@@ -147,7 +149,7 @@ static func build_header(
 	var vb := VBoxContainer.new()
 	vb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_theme_constant_override("separation", 6)
+	vb.add_theme_constant_override("separation", 2)
 	card.add_child(vb)
 
 	var accent := ColorRect.new()
@@ -157,12 +159,110 @@ static func build_header(
 	accent.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vb.add_child(accent)
 
-	var title := make_label(h_title, TITLE_FONT, 52, Color.WHITE)
+	var title := make_label(h_title, TITLE_FONT, 46 if slot_h == SETTINGS_HEADER_H else 52, Color.WHITE)
 	title.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.44))
 	title.add_theme_constant_override("shadow_offset_y", 3)
 	vb.add_child(title)
-	vb.add_child(make_label(h_sub, SUB_FONT, 13, Color(0.84, 0.88, 0.94, 0.88)))
+	vb.add_child(make_label(h_sub, SUB_FONT, 19, Color(0.84, 0.88, 0.94, 0.88)))
 	return card
+
+
+# Both settings screens use the same height budget, including the optional tilt row.
+static func build_setting_row(
+	parent: VBoxContainer, title: String, detail: String, styles: Dictionary, on_press: Callable
+) -> Dictionary:
+	var slot := make_slot(SETTINGS_ROW_H)
+	parent.add_child(slot)
+	var btn := Button.new()
+	btn.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	style_btn(btn, styles["card"], styles["card_hover"], styles["card_pressed"])
+	btn.pressed.connect(on_press)
+	slot.add_child(btn)
+
+	var margin := make_margin(20, 16, 0, 0)
+	btn.add_child(margin)
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_theme_constant_override("separation", 12)
+	margin.add_child(row)
+	var labels := VBoxContainer.new()
+	labels.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	labels.alignment = BoxContainer.ALIGNMENT_CENTER
+	labels.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	labels.add_theme_constant_override("separation", 0)
+	row.add_child(labels)
+	labels.add_child(make_label(title, TITLE_FONT, 28, COLOR_INK_DARK))
+	var sub := make_label(detail, BODY_FONT, 19, COLOR_INK_SUB)
+	sub.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	labels.add_child(sub)
+
+	var badge := PanelContainer.new()
+	badge.custom_minimum_size = Vector2(142, 42)
+	badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(badge)
+	var value := make_label("", BODY_FONT, 24, Color.WHITE)
+	value.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	value.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	badge.add_child(value)
+	return {"button": btn, "sub_label": sub, "badge_panel": badge, "badge_label": value}
+
+
+static func build_sensitivity_row(
+	parent: VBoxContainer, styles: Dictionary, on_calibrate := Callable()
+) -> Dictionary:
+	var slot := make_slot(SETTINGS_ROW_H)
+	parent.add_child(slot)
+	var card := PanelContainer.new()
+	card.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var bg := make_flat(COLOR_CARD_BG, 4, 0, COLOR_CYAN)
+	bg.content_margin_left = 18
+	bg.content_margin_right = 12
+	bg.content_margin_top = 5
+	bg.content_margin_bottom = 5
+	card.add_theme_stylebox_override("panel", bg)
+	slot.add_child(card)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	card.add_child(row)
+	row.add_child(make_label("倾斜灵敏度", TITLE_FONT, 24, COLOR_INK_DARK))
+	var value := make_label("100%", BODY_FONT, 22, COLOR_SLATE_DARK)
+	value.custom_minimum_size.x = 64
+	value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	row.add_child(value)
+	var bar := Control.new()
+	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	for delta in [-0.05, 0.05]:
+		var step := Button.new()
+		step.text = "-" if delta < 0 else "+"
+		step.custom_minimum_size = Vector2(56, 54)
+		style_btn(step, styles["step"], styles["step_hover"], styles["step_hover"])
+		step.add_theme_font_override("font", BODY_FONT)
+		step.add_theme_font_size_override("font_size", 30)
+		step.add_theme_color_override("font_color", COLOR_SLATE_DARK)
+		step.add_theme_color_override("font_hover_color", Color.WHITE)
+		step.add_theme_color_override("font_pressed_color", Color.WHITE)
+		step.pressed.connect(
+			func() -> void:
+				AudioManager.play_ui_click()
+				GameState.set_tilt_sensitivity(GameState.tilt_sensitivity + delta)
+		)
+		row.add_child(step)
+		if delta < 0:
+			row.add_child(bar)
+	var calibrate: Button
+	if on_calibrate.is_valid():
+		calibrate = Button.new()
+		calibrate.text = "校准水平"
+		calibrate.custom_minimum_size.x = 112
+		style_btn(calibrate, styles["calib"], styles["calib_hover"], styles["calib_done"])
+		calibrate.add_theme_font_override("font", BODY_FONT)
+		calibrate.add_theme_font_size_override("font_size", 22)
+		calibrate.add_theme_color_override("font_color", Color.WHITE)
+		calibrate.pressed.connect(on_calibrate)
+		row.add_child(calibrate)
+	return {"slot": slot, "card": card, "bar": bar, "value": value, "calibrate": calibrate}
 
 
 static func build_footer_row(
@@ -209,19 +309,20 @@ static func build_footer_row(
 	)
 	row.add_child(arrow)
 
-	var lbl := make_label(label_text, TITLE_FONT, 20, Color.WHITE)
+	var lbl := make_label(label_text, TITLE_FONT, 28, Color.WHITE)
 	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(lbl)
 
 	var tag := PanelContainer.new()
-	tag.custom_minimum_size = Vector2(54.0, 24.0)
+	tag.custom_minimum_size = Vector2(78.0, 36.0)
 	tag.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	tag.visible = tag_text != "ESC" or not GameState.is_mobile_platform()
 	tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tag.add_theme_stylebox_override("panel", make_flat(Color(1.0, 1.0, 1.0, 0.12)))
 	row.add_child(tag)
 
-	var tag_lbl := make_label(tag_text, BODY_FONT, 11, Color(0.86, 0.90, 0.96, 0.92))
+	var tag_lbl := make_label(tag_text, BODY_FONT, 18, Color(0.86, 0.90, 0.96, 0.92))
 	tag_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	tag_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	tag.add_child(tag_lbl)
@@ -246,9 +347,9 @@ static func build_close_button(
 	btn.name = btn_name
 	btn.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
 	btn.offset_left = -120.0
-	btn.offset_top = 44.0
-	btn.offset_right = -72.0
-	btn.offset_bottom = 92.0
+	btn.offset_top = 34.0
+	btn.offset_right = -56.0
+	btn.offset_bottom = 98.0
 	btn.tooltip_text = tooltip
 	style_btn(
 		btn,
@@ -261,21 +362,21 @@ static func build_close_button(
 
 	var icon := Control.new()
 	icon.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	icon.offset_left = -12.0
-	icon.offset_top = -12.0
-	icon.offset_right = 12.0
-	icon.offset_bottom = 12.0
-	icon.pivot_offset = Vector2(12.0, 12.0)
+	icon.offset_left = -16.0
+	icon.offset_top = -16.0
+	icon.offset_right = 16.0
+	icon.offset_bottom = 16.0
+	icon.pivot_offset = Vector2(16.0, 16.0)
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	icon.draw.connect(
 		func() -> void:
-			var pad := 5.0
+			var pad := 4.0
 			var sz := icon.size
 			icon.draw_line(
-				Vector2(pad, pad), Vector2(sz.x - pad, sz.y - pad), COLOR_INK_ICON, 2.2, true
+				Vector2(pad, pad), Vector2(sz.x - pad, sz.y - pad), COLOR_INK_ICON, 3.0, true
 			)
 			icon.draw_line(
-				Vector2(sz.x - pad, pad), Vector2(pad, sz.y - pad), COLOR_INK_ICON, 2.2, true
+				Vector2(sz.x - pad, pad), Vector2(pad, sz.y - pad), COLOR_INK_ICON, 3.0, true
 			)
 	)
 	btn.add_child(icon)
@@ -306,6 +407,7 @@ static func build_close_button(
 static func build_shortcuts_strip(parent: Control) -> Dictionary:
 	var anchor := Control.new()
 	anchor.name = "ShortcutsAnchor"
+	anchor.visible = not GameState.is_mobile_platform()
 	anchor.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	anchor.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(anchor)

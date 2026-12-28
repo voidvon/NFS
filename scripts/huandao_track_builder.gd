@@ -1,6 +1,8 @@
 class_name HuandaoTrackBuilder
 extends Node3D
 
+const RoadPotholes := preload("res://scripts/road_potholes.gd")
+
 const TRACK_JSON_PATH: String = "res://resources/xiamen/huandao_main_track.json"
 const STAGE_NETWORK_JSON_PATH: String = "res://resources/xiamen/xiamen_track_network.json"
 const DRIVE_AREA_PATH := "res://resources/xiamen/xiamen_drive_area.bin"
@@ -48,6 +50,7 @@ var has_drive_area := false
 var _stage_chevrons: Array = []
 var lamp_indices := PackedInt32Array()
 var _race_blocks := PackedByteArray()
+var potholes := RoadPotholes.new()
 
 var _mats: Dictionary = {}
 var _prop_protos: Dictionary = {}  # id -> Array[Dictionary{mesh, xform, mat}]
@@ -1057,6 +1060,7 @@ func _roam_asphalt() -> ShaderMaterial:
 
 
 func _init_materials() -> void:
+	potholes = RoadPotholes.new()
 	_road_materials.clear()
 	_light_origins.resize(MAX_LIGHT_CARS)
 	_light_axes.resize(MAX_LIGHT_CARS)
@@ -1251,6 +1255,7 @@ func _build_drive_area(
 	deck.index()
 	var mesh := deck.commit()
 	var asphalt := _roam_asphalt()
+	_mats["roam_asphalt"] = asphalt
 	_road_materials.append(asphalt)
 	mesh.surface_set_material(0, asphalt)
 	var surface := MeshInstance3D.new()
@@ -1386,13 +1391,59 @@ func _stage_details(blocks: PackedByteArray) -> Dictionary:
 func _ring_details() -> Dictionary:
 	var details := {}
 	var last_joint := -INF
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7819
+	var next_pit := 300.0
 	for i in range(1, samples.size() - 1):
+		var s := get_sample_distance(i)
 		if str(samples[i].get("kind", "")) == "bridge":
-			var s := get_sample_distance(i)
 			if s - last_joint >= 48.0:
 				details[i] = RoadDetail.JOINT
 				last_joint = s
+		elif s >= next_pit and samples[i].kind == "open" and samples[i + 1].kind == "open":
+			potholes.place(get_sample_pos(i), get_sample_right(i), get_sample_half_width(i), rng, _mats.asphalt)
+			next_pit = s + rng.randf_range(300.0, 495.0)
 	return details
+
+
+# Both modes use the timed splines. Only seed each shared road once on the open deck.
+func _place_stage_potholes(stage: Dictionary, details: Dictionary, used_edges: Dictionary) -> void:
+	var mat: ShaderMaterial = _mats.asphalt if is_stage_track else _mats.roam_asphalt
+	var rng := RandomNumberGenerator.new()
+	var points: Array = stage.pts
+	for k in mini(stage.label_spans.size(), stage.edges.size()):
+		var edge: String = stage.edges[k].id
+		if used_edges.has(edge) or edge == "S4":  # Zhonggushan tunnel corridor
+			continue
+		used_edges[edge] = true
+		var span: Array = stage.label_spans[k]
+		var first := maxi(int(span[0]), int(stage.start_idx)) + 12
+		var end := mini(int(span[1]), int(stage.finish_idx)) - 10
+		var mountain := edge.begins_with("M") or edge in ["S6", "F2", "F3", "F4"]
+		rng.seed = edge.hash()
+		var i := first + rng.randi_range(3, 12)
+		while i < end:
+			var p: Array = points[i]
+			if int(p[3]) != 0 or details.has(i) or has_roadblock(i, -1) or has_roadblock(i, 1):
+				i += 1
+				continue
+			var a: Array = points[i - 1]
+			var b: Array = points[i + 1]
+			var right := Vector3(a[2] - b[2], 0, b[0] - a[0]).normalized()
+			var pos := Vector3(p[0], p[1] + TRACK_Y_OFFSET, p[2])
+			var hw := float(p[5]) if p.size() >= 6 else float(stage.width_m) * 0.5
+			# The open deck is cut out around the ring, including its kerbs.
+			# Allow for half a coarse sample step and the lateral wheel offset.
+			var clearance := hw + road_half_width + 2.0
+			if is_stage_track or _scan_samples(pos, 0, samples.size(), -1, clearance * clearance + 144.0) < 0:
+				potholes.place(pos, right, hw, rng, mat)
+			# 5 m per sample. Keep the wider arterials cleaner than mountain passes.
+			if mountain:
+				i += rng.randi_range(20, 40)
+			elif hw >= 7.5:
+				i += rng.randi_range(60, 100)
+			else:
+				i += rng.randi_range(30, 60)
 
 
 func _build_road_curbs_and_colliders() -> void:
@@ -1439,8 +1490,9 @@ func _build_road_curbs_and_colliders() -> void:
 					_race_blocks[int(slot)] = 1
 		else:
 			has_drive_area = _build_drive_area(file, rail_st, wall_col_st, block_st, magic == "XDA3")
+	var open_stages: Array = []
 	if has_drive_area:
-		get_map_stages()
+		open_stages = _read_stage_network().get("stages", [])
 	else:
 		if not is_stage_track:
 			push_error("Missing drive area. Rebuild with tools/xiamen/build_drive_area.py")
@@ -1456,6 +1508,12 @@ func _build_road_curbs_and_colliders() -> void:
 	var details := _stage_details(_race_blocks) if not _race_blocks.is_empty() else (
 		_ring_details() if not is_stage_track else {}
 	)
+	if is_stage_track:
+		_place_stage_potholes(stage_meta, details, {})
+	elif has_drive_area:
+		var used_edges := {}
+		for stage in open_stages:
+			_place_stage_potholes(stage, {}, used_edges)
 	for i in range(samples.size() - 1):
 		var a: Dictionary = samples[i]
 		var b: Dictionary = samples[i + 1]
@@ -1975,13 +2033,14 @@ func update_road_lights() -> void:
 
 func _process(_delta: float) -> void:
 	update_road_lights()
-	if _tunnel_light_positions.is_empty() or _tunnel_omni_pool.is_empty():
-		return
 	var vp := get_viewport()
 	if vp == null:
 		return
 	var cam := vp.get_camera_3d()
 	if cam == null:
+		return
+	potholes.update_view(cam.global_position)
+	if _tunnel_light_positions.is_empty() or _tunnel_omni_pool.is_empty():
 		return
 	var focus := cam.global_position - cam.global_basis.z * 14.0
 	update_tunnel_lights(focus)

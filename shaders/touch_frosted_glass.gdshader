@@ -114,9 +114,9 @@ void fragment() {
 
 	// Live frosted-glass background blur
 	vec3 bg = sample_frosted_bg(SCREEN_UV, SCREEN_PIXEL_SIZE);
-	// Airy translucent frosted-glass tint + soft top-down specular sheen (1:1 reference look)
+	// Keep white icons readable over bright pavement while preserving the glass sheen.
 	float v_grad = clamp(0.5 - UV.y, -0.5, 0.5) + 0.5; // 1 at top, 0 at bottom
-	vec3 frosted = mix(bg, vec3(0.82, 0.85, 0.88), 0.13 + 0.06 * v_grad);
+	vec3 frosted = mix(bg, vec3(0.09, 0.14, 0.20), 0.50 - 0.10 * v_grad);
 	// Delicate inner rim refraction glow near edges
 	float inner_glow = smoothstep(-14.0, 0.0, sdf) * fill_mask;
 	frosted += vec3(0.08, 0.09, 0.10) * inner_glow * (0.35 + 0.65 * v_grad);

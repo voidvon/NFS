@@ -1,5 +1,6 @@
 shader_type spatial;
 #include "res://shaders/road_lighting.gdshaderinc"
+#include "res://shaders/road_pothole.gdshaderinc"
 
 // Read the two unmarked asphalt tiles as data. Their mid-grey level is ~0.23.
 uniform sampler2D aggregate : repeat_enable, filter_linear_mipmap_anisotropic;
@@ -101,6 +102,7 @@ void fragment() {
 			road *= 1.0 - 0.21 * fill - 0.32 * stripe(cut, 0.04, max(pixel.x, pixel.y));
 		}
 	}
+	float pit = asphalt_pothole(road, road_position, VERTEX, grit, streaks, max(pixel.x, pixel.y));
 	float wear_paint = clamp(0.77 + 3.6 * grit + 2.9 * streaks + 2.0 * patches - rubber, 0.24, 1.0);
 	white_paint *= wear_paint;
 	yellow_paint *= wear_paint;
@@ -118,7 +120,7 @@ void fragment() {
 	if (wet > 0.001) {
 		// Natural mottled puddles pool along wheel ruts, low aggregate patches, and curb gutters.
 		float puddle_field = -patches * 2.55 + streaks * 0.95 + polish * 0.22 + verge * 0.14 - grit * 0.45;
-		puddle = smoothstep(0.08, 0.48, puddle_field) * wet;
+		puddle = max(pit, smoothstep(0.08, 0.48, puddle_field)) * wet;
 		// Wet asphalt darkens due to internal water-film light absorption while lane markings stay legible.
 		float darken = mix(0.60, 0.86, any_paint);
 		col *= mix(1.0, darken, wet * (0.72 + 0.28 * puddle));

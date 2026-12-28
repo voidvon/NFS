@@ -1,5 +1,6 @@
 shader_type spatial;
 #include "res://shaders/road_lighting.gdshaderinc"
+#include "res://shaders/road_pothole.gdshaderinc"
 
 // Read the two unmarked asphalt tiles as linear data (mid-grey ~0.23), matching stage_asphalt.gdshader.
 uniform sampler2D aggregate : repeat_enable, filter_linear_mipmap_anisotropic;
@@ -66,6 +67,7 @@ void fragment() {
 	) * w6;
 	float white_paint = clamp(inner_dash * dash + stripe(abs(x) - outer, 0.16, pixel.x), 0.0, 1.0);
 
+	float pit = asphalt_pothole(road, road_position, VERTEX, grit, streaks, max(pixel.x, pixel.y));
 	float wear_paint = clamp(0.77 + 3.6 * grit + 2.9 * streaks + 2.0 * patches - rubber, 0.24, 1.0);
 	white_paint *= wear_paint * mask;
 	yellow_paint *= wear_paint * mask;
@@ -80,7 +82,7 @@ void fragment() {
 	float puddle = 0.0;
 	if (wet > 0.001) {
 		float puddle_field = -patches * 2.55 + streaks * 0.95 + polish * 0.22 + verge * 0.14 - grit * 0.45;
-		puddle = smoothstep(0.08, 0.48, puddle_field) * wet;
+		puddle = max(pit, smoothstep(0.08, 0.48, puddle_field)) * wet;
 		float darken = mix(0.60, 0.86, any_paint);
 		col *= mix(1.0, darken, wet * (0.72 + 0.28 * puddle));
 

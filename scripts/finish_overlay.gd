@@ -473,12 +473,12 @@ func _build_finish_banner_ui() -> void:
 	_banner_card.add_child(vb)
 
 	_banner_eyebrow = SlideMenuKit.make_label(
-		"RACE FINISHED", SlideMenuKit.SUB_FONT, 12, SlideMenuKit.COLOR_CYAN
+		"RACE FINISHED", SlideMenuKit.SUB_FONT, 19, SlideMenuKit.COLOR_CYAN
 	)
 	_banner_eyebrow.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vb.add_child(_banner_eyebrow)
 
-	_banner_title = SlideMenuKit.make_label("冲线完成", SlideMenuKit.TITLE_FONT, 34, Color.WHITE)
+	_banner_title = SlideMenuKit.make_label("冲线完成", SlideMenuKit.TITLE_FONT, 44, Color.WHITE)
 	_banner_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_banner_title.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.48))
 	_banner_title.add_theme_constant_override("shadow_offset_y", 2)
@@ -487,7 +487,7 @@ func _build_finish_banner_ui() -> void:
 	_banner_sub = SlideMenuKit.make_label(
 		"第 1 名 / 6  ·  用时 00:00.0",
 		SlideMenuKit.BODY_FONT,
-		13,
+		23,
 		Color(0.86, 0.90, 0.96, 0.92)
 	)
 	_banner_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -536,7 +536,7 @@ func _build_left_stack() -> void:
 
 	vbox.add_child(SlideMenuKit.make_spacer(16.0))
 	var home_btn := SlideMenuKit.build_footer_row(
-		vbox, "返回大厅", "HOME", 52.0, _styles, _on_home, _wire_row_hover
+		vbox, "返回大厅", "HOME", 68.0, _styles, _on_home, _wire_row_hover
 	)
 	_slide_nodes = [_header_card, _result_card, retry_btn, stages_btn, home_btn]
 	_action_buttons = [retry_btn, stages_btn, home_btn]
@@ -570,13 +570,13 @@ func _build_header_slot(parent: VBoxContainer) -> void:
 	vb.add_child(_header_title)
 
 	_header_sub = SlideMenuKit.make_label(
-		"RACE FINISHED", SlideMenuKit.SUB_FONT, 13, Color(0.84, 0.88, 0.94, 0.88)
+		"RACE FINISHED", SlideMenuKit.SUB_FONT, 19, Color(0.84, 0.88, 0.94, 0.88)
 	)
 	vb.add_child(_header_sub)
 
 
 func _build_result_card(parent: VBoxContainer) -> void:
-	var slot := SlideMenuKit.make_slot(186.0)
+	var slot := SlideMenuKit.make_slot(228.0)
 	parent.add_child(slot)
 
 	_result_card = PanelContainer.new()
@@ -597,11 +597,11 @@ func _build_result_card(parent: VBoxContainer) -> void:
 	_badge_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top_row.add_child(_badge_panel)
 
-	_badge_label = SlideMenuKit.make_label("目标达成", SlideMenuKit.BODY_FONT, 12, Color.WHITE)
+	_badge_label = SlideMenuKit.make_label("目标达成", SlideMenuKit.BODY_FONT, 22, Color.WHITE)
 	_badge_panel.add_child(_badge_label)
 
 	_dist_label = SlideMenuKit.make_label(
-		"0.00 KM", SlideMenuKit.BODY_FONT, 12, SlideMenuKit.COLOR_INK_SUB
+		"0.00 KM", SlideMenuKit.BODY_FONT, 22, SlideMenuKit.COLOR_INK_SUB
 	)
 	_dist_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_dist_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -619,7 +619,7 @@ func _build_result_card(parent: VBoxContainer) -> void:
 	rank_row.add_child(_rank_main_label)
 
 	_rank_total_label = SlideMenuKit.make_label(
-		"/ 6", SlideMenuKit.TITLE_FONT, 22, SlideMenuKit.COLOR_INK_SUB
+		"/ 6", SlideMenuKit.TITLE_FONT, 30, SlideMenuKit.COLOR_INK_SUB
 	)
 	_rank_total_label.size_flags_vertical = Control.SIZE_SHRINK_END
 	rank_row.add_child(_rank_total_label)
@@ -636,16 +636,16 @@ func _build_result_card(parent: VBoxContainer) -> void:
 	vb.add_child(meta_row)
 
 	var time_vb := VBoxContainer.new()
-	time_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	time_vb.custom_minimum_size.x = 180
 	time_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	time_vb.add_theme_constant_override("separation", 2)
 	meta_row.add_child(time_vb)
 	_time_title_label = SlideMenuKit.make_label(
-		"总用时 / TIME", SlideMenuKit.BODY_FONT, 10, SlideMenuKit.COLOR_INK_SUB
+		"总用时 / TIME", SlideMenuKit.BODY_FONT, 18, SlideMenuKit.COLOR_INK_SUB
 	)
 	time_vb.add_child(_time_title_label)
 	_time_val_label = SlideMenuKit.make_label(
-		"00:00.0", SlideMenuKit.TITLE_FONT, 20, SlideMenuKit.COLOR_INK_DARK
+		"00:00.0", SlideMenuKit.TITLE_FONT, 30, SlideMenuKit.COLOR_INK_DARK
 	)
 	time_vb.add_child(_time_val_label)
 
@@ -656,11 +656,11 @@ func _build_result_card(parent: VBoxContainer) -> void:
 	meta_row.add_child(car_vb)
 	car_vb.add_child(
 		SlideMenuKit.make_label(
-			"座驾 / VEHICLE", SlideMenuKit.BODY_FONT, 10, SlideMenuKit.COLOR_INK_SUB
+			"座驾 / VEHICLE", SlideMenuKit.BODY_FONT, 18, SlideMenuKit.COLOR_INK_SUB
 		)
 	)
 	_car_val_label = SlideMenuKit.make_label(
-		"AMG GT", SlideMenuKit.BODY_FONT, 13, SlideMenuKit.COLOR_SLATE_DARK
+		"AMG GT", SlideMenuKit.BODY_FONT, 22, SlideMenuKit.COLOR_SLATE_DARK
 	)
 	_car_val_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	car_vb.add_child(_car_val_label)
@@ -674,7 +674,7 @@ func _add_action_row(
 	is_primary: bool,
 	on_press: Callable
 ) -> Button:
-	var slot := SlideMenuKit.make_slot(64.0)
+	var slot := SlideMenuKit.make_slot(84.0)
 	parent.add_child(slot)
 
 	var btn := Button.new()
@@ -686,7 +686,7 @@ func _add_action_row(
 	btn.pressed.connect(on_press)
 	slot.add_child(btn)
 
-	var m := SlideMenuKit.make_margin(22, 20, 9, 9)
+	var m := SlideMenuKit.make_margin(22, 20, 6, 6)
 	btn.add_child(m)
 	var row := HBoxContainer.new()
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -700,10 +700,10 @@ func _add_action_row(
 	text_vb.add_theme_constant_override("separation", 2)
 	row.add_child(text_vb)
 	text_vb.add_child(
-		SlideMenuKit.make_label(row_title, SlideMenuKit.TITLE_FONT, 23, SlideMenuKit.COLOR_INK_DARK)
+		SlideMenuKit.make_label(row_title, SlideMenuKit.TITLE_FONT, 32, SlideMenuKit.COLOR_INK_DARK)
 	)
 	text_vb.add_child(
-		SlideMenuKit.make_label(row_sub, SlideMenuKit.BODY_FONT, 11, SlideMenuKit.COLOR_INK_SUB)
+		SlideMenuKit.make_label(row_sub, SlideMenuKit.BODY_FONT, 20, SlideMenuKit.COLOR_INK_SUB)
 	)
 
 	var right_vb := VBoxContainer.new()
