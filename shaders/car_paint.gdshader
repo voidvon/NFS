@@ -30,6 +30,15 @@ uniform float tail_spill = 0.0;
 
 varying vec3 v_local_pos;
 
+// Metres in the grounded car frame. Keep the same program for intact,
+// scratched and wrecked cars so the first contact needs no shader swap.
+uniform mat4 damage_frame;
+uniform vec4 hit_front = vec4(0.0);
+uniform vec4 hit_rear = vec4(0.0);
+uniform vec4 hit_left = vec4(0.0);
+uniform vec4 hit_right = vec4(0.0);
+varying vec3 v_body_pos;
+
 float hash31(vec3 p) {
 	p = fract(p * vec3(443.8975, 397.2973, 491.1871));
 	p += dot(p.zxy, p.yxz + 19.19);
@@ -78,8 +87,27 @@ vec3 sample_virtual_reflection(vec3 r, float is_studio) {
 	return mix(out_env, studio_env, is_studio);
 }
 
+float bruise(vec3 p, vec4 hit, vec3 scale) {
+	vec3 d = (p - hit.xyz) * scale;
+	return hit.w * max(0.0, 1.0 - dot(d, d));
+}
+
+// Interpolate sparse chips into continuous, tapered scratches. Noise is
+// evaluated only on scuffed paint, never in screen space.
+float scuff_noise(vec2 p) {
+	vec2 cell = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	vec4 h = fract(vec4(0.0, 0.1031, 0.11369, 0.21679) + dot(cell, vec2(0.1031, 0.11369)));
+	h *= h + 31.32;
+	h = fract(h * (h + h));
+	return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y);
+}
+
 void vertex() {
 	v_local_pos = VERTEX;
+	// Shape keys have already crushed the trim, panels and lights together.
+	v_body_pos = (damage_frame * vec4(VERTEX, 1.0)).xyz;
 }
 
 void fragment() {
@@ -141,6 +169,36 @@ void fragment() {
 	CLEARCOAT = clearcoat_amount;
 	CLEARCOAT_ROUGHNESS = mix(clearcoat_rough, 0.018, outdoor_wet);
 	EMISSION = clearcoat_glint;
+	if (hit_front.w + hit_rear.w + hit_left.w + hit_right.w > 0.0) {
+		// Work per pixel so thin raised stripes and the coarser body below
+		// them share the same chips, even after a change in mesh detail.
+		vec3 p = v_body_pos;
+		vec3 ends = vec3(0.99, 2.15, 1.23);
+		vec3 sides = vec3(1.55, 2.34, 0.61);
+		float bumper = max(bruise(p, hit_front, ends), bruise(p, hit_rear, ends));
+		float door = max(bruise(p, hit_left, sides), bruise(p, hit_right, sides));
+		float damage = max(bumper, door);
+		if (damage > 0.015) {
+			vec2 uv = door > bumper ? vec2(p.z, p.y) : vec2(p.x, p.y - 0.58 * abs(p.z));
+			float torn = scuff_noise(uv * vec2(9.0, 17.0));
+			uv.y += 0.083 * uv.x + 0.009 * torn;
+			float grooves = scuff_noise(uv * vec2(2.8, 55.0));
+			float grain = scuff_noise(uv * vec2(38.0, 103.0));
+			float cuts = scuff_noise(vec2(uv.x * 5.6, (uv.y - 0.075 * uv.x) * 122.0));
+			float depth = 0.35 * grooves + 0.18 * cuts + 0.28 * torn + 0.19 * grain;
+			float mask = smoothstep(0.025, 0.30, damage);
+			depth += min(damage, 0.85) * 0.18;
+			float wear = smoothstep(0.53, 0.73, depth) * mask;
+			float scrape = smoothstep(0.72, 0.81, depth) * mask;
+			float glint = smoothstep(0.76, 0.93, cuts) * wear;
+			ALBEDO = mix(ALBEDO, vec3(0.044, 0.039, 0.035), wear);
+			ALBEDO = mix(ALBEDO, vec3(0.24, 0.26, 0.28) + grain * 0.3, max(scrape, glint));
+			METALLIC = mix(METALLIC, 0.16 + 0.5 * scrape, wear);
+			ROUGHNESS = mix(ROUGHNESS, 0.89 - 0.39 * scrape, wear);
+			CLEARCOAT *= 1.0 - wear;
+			EMISSION = EMISSION * (1.0 - wear) + vec3(0.08) * glint;
+		}
+	}
 	if (tail_spill > 0.0) {
 		vec3 delta = (vec3(v_local_pos.xy, abs(v_local_pos.z)) - tail_centre) * tail_inv_radius;
 		float falloff = max(1.0 - dot(delta, delta), 0.0);

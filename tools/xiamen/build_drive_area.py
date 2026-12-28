@@ -137,9 +137,12 @@ def race_blocks(course, city):
 
 def end_blocks(area, ring, coast, stages):
     mouths = []
-    # Cover both physical ends of the main road and cul-de-sacs of the race network.
-    for pt in (coast[0], coast[-1]):
-        mouths.append(sh.Point(pt[:2]).buffer(14))
+    # Cover physical ends of the main road (only when no open branch continues past them)
+    # and cul-de-sacs of the race network.
+    for pt, prev in ((coast[0], coast[3]), (coast[-1], coast[-4])):
+        direction = pt[:2] - prev[:2]
+        if not area.covers(sh.Point(pt[:2] + direction * 14.0 / np.linalg.norm(direction))):
+            mouths.append(sh.Point(pt[:2]).buffer(14))
     for pts in stages:
         for pt, prev in ((pts[0], pts[3]), (pts[-1], pts[-4])):
             if sh.Point(pt[:2]).distance(area.boundary) < 9 and not ring.contains(sh.Point(pt[:2])):

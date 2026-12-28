@@ -124,6 +124,32 @@ static func _material_samples(
 	var root := Node3D.new()
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.35, 0.35)
+	# Exercise a nonzero shape weight under the overlay. Keep both the
+	# scratch shader and the morph on a preview instance off the real grid.
+	var damage := player._damage
+	if not damage._panels.is_empty() and not damage._paints.is_empty():
+		var panel := MeshInstance3D.new()
+		panel.mesh = damage._panels[0].mesh
+		panel.set_blend_shape_value(0, 0.5)
+		var paint := damage._paints[0].duplicate() as ShaderMaterial
+		paint.set_shader_parameter(&"hit_front", Vector4(0.0, 0.6, -2.0, 0.8))
+		panel.material_override = paint
+		panel.position = Vector3(-1, 0, -8)
+		panel.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(panel)
+	# Warm the instanced fragments and the mask for a lost plate.
+	var chips := MultiMeshInstance3D.new()
+	chips.multimesh = MultiMesh.new()
+	chips.multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	chips.multimesh.use_colors = true
+	chips.multimesh.mesh = player._damage.multimesh.mesh
+	chips.multimesh.instance_count = 1
+	chips.multimesh.set_instance_transform(0, Transform3D.IDENTITY)
+	chips.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	chips.position = Vector3(0, -1, -5)
+	root.add_child(chips)
+	if ArcadeCar.CarDamage._hidden_plate:
+		_sample_mesh(root, quad, ArcadeCar.CarDamage._hidden_plate, Vector3(0, -1, -6))
 	# Cover first boost (including AI) and buildings entering the headlight cone.
 	if player._jet_material:
 		_sample_mesh(root, quad, player._jet_material, Vector3(0, -1, -16))

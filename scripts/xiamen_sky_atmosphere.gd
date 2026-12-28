@@ -3,6 +3,8 @@ extends Node3D
 
 const ENV_MODEL_DIR: String = "res://assets/models/env"
 const SEA_Y: float = -1.6
+# Local underside of the forward cabin in sky_helicopter.glb.
+const HELI_SEARCHLIGHT_MOUNT := Vector3(0.24, 0.10, -6.4)
 const SKY_ASSET_IDS: Array[String] = [
 	"sky_balloons_a",
 	"sky_balloons_b",
@@ -27,6 +29,7 @@ var _heli_root: Node3D
 var _heli_rotor_top: Node3D
 var _heli_rotor_tail: Node3D
 var _heli_night_fx: Node3D
+var _heli_searchlight_mat: ShaderMaterial
 var _heli_phase: float = 0.25  # Starts right over Yanwu Bridge / Baicheng Bay ahead of start line!
 var _balloons_root: Node3D
 var _paragliders_root: Node3D
@@ -132,6 +135,8 @@ func apply_time_of_day(state: Dictionary) -> void:
 	var show_heli_fx := lf > 0.15
 	if _heli_night_fx != null and is_instance_valid(_heli_night_fx):
 		_heli_night_fx.visible = show_heli_fx
+	if _heli_searchlight_mat != null:
+		_heli_searchlight_mat.set_shader_parameter("intensity", lf)
 	for entry in _heli_fx_entries:
 		var m := entry["mat"] as StandardMaterial3D
 		var bc := entry["base_color"] as Color
@@ -487,28 +492,19 @@ func _build_heli_night_fx() -> void:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_heli_night_fx.add_child(mi)
 
-	# Soft downward night coastal patrol searchlight cone
-	var cone_m := CylinderMesh.new()
-	cone_m.top_radius = 0.25
-	cone_m.bottom_radius = 6.5
-	cone_m.height = 42.0
-	cone_m.radial_segments = 12
-	cone_m.cap_top = false
-	cone_m.cap_bottom = false
-	var cone_mat := StandardMaterial3D.new()
-	cone_mat.albedo_color = Color(0.18, 0.22, 0.30, 1.0)
-	cone_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	cone_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	cone_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	cone_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_heli_fx_entries.append({"mat": cone_mat, "base_color": Color(0.18, 0.22, 0.30, 1.0)})
-	cone_m.material = cone_mat
-	var cone_mi := MeshInstance3D.new()
-	cone_mi.mesh = cone_m
-	cone_mi.position = Vector3(0.0, -21.0, -8.5)
-	cone_mi.rotation_degrees = Vector3(-22.0, 0.0, 0.0)
-	cone_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_heli_night_fx.add_child(cone_mi)
+	_heli_searchlight_mat = ShaderMaterial.new()
+	_heli_searchlight_mat.shader = preload("res://shaders/heli_searchlight.gdshader")
+	_heli_searchlight_mat.set_shader_parameter("sea_y", SEA_Y)
+	var quad := QuadMesh.new()
+	quad.material = _heli_searchlight_mat
+	var beam := MeshInstance3D.new()
+	beam.name = "Searchlight"
+	beam.mesh = quad
+	beam.position = HELI_SEARCHLIGHT_MOUNT
+	beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# The shader expands the quad down to sea level even as the aircraft banks.
+	beam.custom_aabb = AABB(Vector3(-16, -48, -16), Vector3(32, 49, 32))
+	_heli_night_fx.add_child(beam)
 
 	_heli_root.add_child(_heli_night_fx)
 

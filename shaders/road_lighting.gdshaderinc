@@ -9,6 +9,7 @@ uniform vec3 rain_sky_horizon : source_color = vec3(0.46, 0.44, 0.50);
 uniform int light_count = 0;
 uniform vec4 light_origins[6]; // world position, distance to bumper
 uniform vec4 light_axes[6];    // forward XZ, brightness, brake
+uniform vec2 car_half_extents[6]; // half width and half length in meters
 varying vec3 road_position;
 
 void vertex() {
@@ -84,16 +85,31 @@ float street_light(float lateral, vec2 sides) {
 	return dot(across, smoothstep(vec2(0.0), vec2(1.0), sides));
 }
 
-vec3 road_light_ex(vec3 albedo, float street, float puddle, float wet) {
+vec3 road_light_ex(vec3 albedo, float street, float puddle, float wet, float outdoors, out float visibility) {
 	float street_wet_boost = 1.0 + wet * (0.22 + 0.72 * puddle);
-	vec3 light = vec3(1.0, 0.59, 0.27) * street * 1.02 * street_wet_boost;
-	vec3 specular_glint = vec3(1.0, 0.62, 0.30) * (street * wet * puddle * 0.28);
+	// Keep unlit junctions readable, especially where the wet film darkens the asphalt.
+	vec3 light = vec3(0.68, 0.80, 1.0) * (outdoors * (0.12 + wet * 0.20));
+	light += vec3(1.0, 0.73, 0.45) * street * street_wet_boost;
+	vec3 specular_glint = vec3(1.0, 0.76, 0.50) * (street * wet * puddle * 0.22);
+	float contact = 0.0;
 	for (int i = 0; i < light_count; i++) {
 		vec3 offset = road_position - light_origins[i].xyz;
 		vec4 axis = light_axes[i];
 		float z = dot(offset.xz, axis.xy);
 		float x = abs(dot(offset.xz, vec2(-axis.y, axis.x)));
 		float d = abs(z) - light_origins[i].w;
+		// Test before rejecting pixels behind the bumpers. Fade across height
+		// changes and at the AI draw limit, without dimming nearby AI shadows.
+		vec2 radii = car_half_extents[i] + vec2(0.58, 0.50);
+		if (abs(z) < radii.y && x < radii.x) {
+			// A cubic profile covers the tires and tapers at both bumpers.
+			// The shadow fades continuously from one dark center.
+			vec2 p = vec2(x, abs(z)) / radii;
+			float radius3 = dot(p * p, p);
+			float shadow = 0.87 * (1.0 - smoothstep(0.04, 1.0, radius3));
+			float fade = (1.0 - smoothstep(0.50, 1.20, abs(offset.y))) * smoothstep(0.0, 0.56, axis.z);
+			contact = max(contact, shadow * fade);
+		}
 		if (d < -0.45 || d > 48.0 || x > 10.5) { continue; }
 		// Allow for gradients, but reject decks above/below the car.
 		float height = abs(offset.y) - 0.085 * max(d, 0.0);
@@ -127,6 +143,9 @@ vec3 road_light_ex(vec3 albedo, float street, float puddle, float wet) {
 			}
 		}
 	}
+	// Apply after all light contributions, including other cars and wet reflections.
+	visibility = 1.0 - contact * smoothstep(0.02, 0.42, lamps);
+	if (OUTPUT_IS_SRGB) { visibility = sqrt(visibility); }
 	// Keep painted lines legible and prevent whiteout when multiple wet car beams overlap.
 	float srgb_scale = OUTPUT_IS_SRGB ? 0.47 : 1.0;
 	vec3 diffuse_em = min(albedo, vec3(OUTPUT_IS_SRGB ? 0.49 : 0.24)) * min(light, vec3(3.6))
@@ -134,8 +153,4 @@ vec3 road_light_ex(vec3 albedo, float street, float puddle, float wet) {
 	vec3 soft_spec = specular_glint / (vec3(1.0) + specular_glint * 0.68);
 	vec3 spec_em = soft_spec * (lamps * srgb_scale * 1.15);
 	return diffuse_em + spec_em;
-}
-
-vec3 road_light(vec3 albedo, float street) {
-	return road_light_ex(albedo, street, 0.0, 0.0);
 }

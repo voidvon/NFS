@@ -101,9 +101,14 @@ void fragment() {
 	ROUGHNESS = mix(dry_rough, wet_rough, wet);
 	float base_spec = mix(asphalt_specular(), 0.10, any_paint);
 	SPECULAR = mix(base_spec, mix(0.58, 0.88, puddle), wet);
-	vec3 em = road_light_ex(ALBEDO, 0.0, puddle, wet);
+	// Red holds the distance falloff from the nearest physical lamp on the deck.
+	float pool = smoothstep(0.0, 1.0, COLOR.r);
+	float visibility;
+	vec3 em = road_light_ex(ALBEDO, pool, puddle, wet, 1.0, visibility);
 	if (wet > 0.001) {
 		em += rain_sky_reflection(normalize(VIEW), normalize(NORMAL), INV_VIEW_MATRIX, puddle, wet);
 	}
-	EMISSION = em;
+	ALBEDO *= visibility;
+	SPECULAR *= visibility;
+	EMISSION = em * visibility;
 }

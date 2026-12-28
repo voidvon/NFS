@@ -13,20 +13,20 @@
   "counts": {
     "coast_pts": 473,
     "islets": 4,
-    "roads": 1641,
-    "buildings": 4066,
+    "roads": 1639,
+    "buildings": 4064,
     "land_polys": 250,
     "chunks": 160
   },
   "building_styles": {
-    "brick_warm": 461,
+    "brick_warm": 459,
     "modern_light": 2017,
     "concrete_port": 646,
     "modern_glass": 479,
     "hangar": 401,
     "coastal_stucco": 62
   },
-  "total_chunk_bytes": 1836629,
+  "total_chunk_bytes": 1834817,
   "overview_file": "res://resources/xiamen/xiamen_overview.json",
   "chunks": [
     {
@@ -81,16 +81,16 @@
       "roads": 13,
       "buildings": 66,
       "land": 2,
-      "bytes": 24241
+      "bytes": 24237
     },
     {
       "cx": -6,
       "cz": 4,
       "file": "res://resources/xiamen/chunks/chunk_-6_4.json",
-      "roads": 8,
-      "buildings": 14,
+      "roads": 7,
+      "buildings": 11,
       "land": 0,
-      "bytes": 9328
+      "bytes": 8083
     },
     {
       "cx": -5,
@@ -177,10 +177,10 @@
       "cx": -5,
       "cz": 5,
       "file": "res://resources/xiamen/chunks/chunk_-5_5.json",
-      "roads": 16,
+      "roads": 15,
       "buildings": 15,
       "land": 1,
-      "bytes": 14588
+      "bytes": 13838
     },
     {
       "cx": -5,
@@ -277,9 +277,9 @@
       "cz": 2,
       "file": "res://resources/xiamen/chunks/chunk_-4_2.json",
       "roads": 9,
-      "buildings": 23,
+      "buildings": 24,
       "land": 4,
-      "bytes": 9589
+      "bytes": 9776
     },
     {
       "cx": -4,

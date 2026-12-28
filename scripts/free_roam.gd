@@ -129,6 +129,7 @@ func _ready() -> void:
 	_touch_controls = TouchControls.new()
 	add_child(_touch_controls)
 	_touch_controls.bind_car(_player_car)
+	_player_car.wreck_state_changed.connect(_sync_touch_controls)
 	if not GameState.mobile_controls_changed.is_connected(_sync_touch_controls):
 		GameState.mobile_controls_changed.connect(_sync_touch_controls)
 	_sync_touch_controls()
@@ -270,6 +271,7 @@ func _toggle_touch_controls() -> void:
 func _sync_touch_controls() -> void:
 	var show_touch := (
 		_touch_user_enabled
+		and _player_car != null and _player_car.wreck == null
 		and (_pause_overlay == null or not _pause_overlay.is_open())
 	)
 	if _player_car != null and _touch_user_enabled:
@@ -387,6 +389,7 @@ func _update_hud(delta: float = 0.08) -> void:
 		else:
 			_last_hud_zone = _world.get_zone_name(_player_car.global_position)
 
+	_hud.update_condition(_player_car, delta)
 	_hud.update_telemetry(
 		_player_car.displayed_kmh, _player_car.nitro_amount, _player_car.is_boosting, _last_hud_zone
 	)

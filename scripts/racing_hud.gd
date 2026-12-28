@@ -68,6 +68,10 @@ var _start_launch_rpm := 0.0
 var _start_launch_charge := 0.0
 var _start_manual_hint := false
 var _start_launch_boosted := false
+var _health_ratio := 1.0
+var _damage_time := 0.0
+var _wreck_progress := -1.0
+var _protected := false
 
 
 func _ready() -> void:
@@ -171,6 +175,24 @@ func set_pause_button_enabled(enabled: bool) -> void:
 		queue_redraw()
 
 
+func update_condition(car: ArcadeCar, delta: float) -> void:
+	var progress := car.wreck.elapsed / ArcadeCar.CarWreck.DURATION if car.wreck != null else -1.0
+	var protected := car.wreck_protection > 0.0
+	if _health_ratio != car.health_ratio:
+		_damage_time = 1.6 if car.health_ratio < _health_ratio else 0.0
+		_health_ratio = car.health_ratio
+		queue_redraw()
+	if _boost_alpha > 0.0 and (progress >= 0.0 or car.finish_auto_braking):
+		_boost_alpha = 0.0
+		_update_boost_effect(0.0)
+	if progress != _wreck_progress or protected != _protected or _damage_time > 0.0:
+		_wreck_progress = progress
+		_protected = protected
+		_damage_time = maxf(0.0, _damage_time - delta)
+		minimap.visible = progress < 0.0
+		queue_redraw()
+
+
 func update_telemetry(
 	p_speed_kmh: float,
 	p_nitro_ratio: float,
@@ -260,23 +282,25 @@ func _update_boost_effect(delta: float) -> void:
 		var center := camera.get_motion_center_uv()
 		_boost_center = center if _boost_time == 0.0 else _boost_center.lerp(center, 1.0 - exp(-12.0 * delta))
 
-	# Integrate speed so changing gear doesn't jump the streaks. The initial
-	# wave lasts a third of a second and freezes with the game when paused.
+	# Drive the light front and refraction with the same pause-safe clock.
 	_boost_time += delta
 	var speed := clampf(speed_kmh / 240.0, 0.0, 1.0)
 	var wave := minf(_boost_time * 3.0, 1.0)
 	var burst := 1.0 - smoothstep(0.2, 1.0, wave)
+	var front := 0.20 + wave * (0.8 + 0.8 * wave)
 	_boost_travel += delta * (1.15 + 1.25 * speed + 0.85 * burst)
 	_boost_streaks.modulate.a = _boost_alpha
 	var streaks := _boost_streaks.material as ShaderMaterial
 	streaks.set_shader_parameter("focus", _boost_center)
 	streaks.set_shader_parameter("travel", _boost_travel)
-	streaks.set_shader_parameter("wave", wave)
+	streaks.set_shader_parameter("front", front)
+	streaks.set_shader_parameter("burst", burst)
 	streaks.set_shader_parameter("speed", speed)
 	if _boost_blur.visible:
 		var blur := _boost_blur.material as ShaderMaterial
 		blur.set_shader_parameter("focus", _boost_center)
-		blur.set_shader_parameter("strength", _boost_alpha * (0.35 + 0.45 * speed + 0.35 * burst))
+		blur.set_shader_parameter("front", front)
+		blur.set_shader_parameter("strength", _boost_alpha * (0.40 + 0.57 * speed + 0.36 * burst))
 
 
 func update_start_lights(
@@ -651,8 +675,20 @@ func _draw() -> void:
 	var w := size.x
 	var cx := w * 0.5
 
+	if _wreck_progress >= 0.0:
+		_draw_wreck(cx, s)
+		_draw_pause_icon(w, s)
+		return
+
 	_draw_top_atmosphere_strip(w, s)
 	_draw_speed_and_nitro(cx, s)
+	if _protected or _damage_time > 0.0:
+		var status := "复位保护" if _protected else "车况  %d%%" % maxi(1, floori(_health_ratio * 100.0))
+		var font_size := maxi(12, roundi(22.0 * s))
+		var width := _hud_font.get_string_size(status, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+		var tint := Color("82e7ff") if _protected else Color("ffbf72")
+		# Leave the area below the nitro gauge for the touch reverse control.
+		_draw_shadow_string(_hud_font, Vector2(cx - 100.0 * s - width, 72.0 * s), status, font_size, tint)
 	if show_rank:
 		_draw_rank_and_lap(s)
 	if show_countdown:
@@ -663,6 +699,23 @@ func _draw() -> void:
 	_draw_minimap_area_label(s)
 	if _start_seconds > START_GO_END_SEC:
 		_draw_start_lights(s)
+
+
+func _draw_wreck(cx: float, s: float) -> void:
+	var band := 64.0 * s
+	var ink := Color(0.015, 0.023, 0.035, 0.87)
+	draw_rect(Rect2(0.0, 0.0, size.x, band), ink)
+	draw_rect(Rect2(0.0, size.y - band, size.x, band), ink)
+	var title := "车辆撞毁"
+	var font_size := maxi(20, roundi(44.0 * s))
+	var width := _hud_font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	var base := size.y - band - 56.0 * s
+	_draw_shadow_string(_hud_font, Vector2(cx - width * 0.5, base), title, font_size, Color.WHITE)
+	var bar := Rect2(cx - 96.0 * s, base + 16.0 * s, 192.0 * s, 4.0 * s)
+	draw_rect(bar, Color(0, 0, 0, 0.6))
+	bar.size.x *= _wreck_progress
+	draw_rect(bar, Color("ff633f"))
+	draw_rect(Rect2(Vector2.ZERO, size), Color(0.01, 0.015, 0.022, smoothstep(0.94, 1.0, _wreck_progress)))
 
 
 func _draw_top_atmosphere_strip(w: float, s: float) -> void:

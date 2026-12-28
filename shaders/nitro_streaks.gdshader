@@ -3,7 +3,8 @@ render_mode unshaded;
 
 uniform vec2 focus = vec2(0.5, 0.45);
 uniform float travel = 0.0;
-uniform float wave = 1.0;
+uniform float front = 1.8;
+uniform float burst = 0.0;
 uniform float speed = 0.0;
 
 // Each angular cell has its own offset, speed and width. Only evaluate the
@@ -36,26 +37,30 @@ void fragment() {
 	vec2 dir = UV - focus;
 	float slope = dir.y / max(2.0 * abs(dir.x), 0.2);
 	float pixel = fwidth(slope);
-	if (side < 0.36) {
+	if (side < 0.24) {
 		discard;
 	}
 	float radius = length(dir * vec2(2.0, 0.86));
 	float lane = slope + (dir.x > 0.0 ? 13.5 : 4.0);
-	float burst = 1.0 - smoothstep(0.2, 1.0, wave);
-	float span = 0.30 + speed * 0.22 + burst * 0.15;
-	vec2 rays = streak(lane * 30.0, pixel * 30.0, radius, travel, span);
-	rays += 0.62 * streak(lane * 57.0, pixel * 57.0, radius, travel * 1.38, span * 0.65);
+	float span = 0.38 + speed * 0.28 + burst * 0.26;
+	vec2 rays = streak(lane * 23.0, pixel * 23.0, radius, travel, span);
+	rays += 0.75 * streak(lane * 61.0, pixel * 61.0, radius, travel * 1.38, span * 0.42);
 
-	// A single soft front runs out to the edges as the lens opens.
-	float front = 1.0 - smoothstep(0.0, 0.22, abs(radius - (0.34 + wave * 1.16)));
-	float mask = smoothstep(0.36, 0.78, side) * smoothstep(0.38, 0.95, radius);
-	mask *= mix(0.56, 1.0, smoothstep(0.06, 0.44, UV.y));
-	float rim = smoothstep(0.50, 1.0, side);
-	float haze = rim * (0.32 + 0.13 * burst) + front * 0.38;
-	float halo = rays.y * (0.44 + burst * 0.25);
-	float core = rays.x * (0.90 + burst * 0.35);
-	vec3 blue = mix(vec3(0.02, 0.42, 1.0), vec3(0.16, 0.22, 0.95), rim);
-	vec3 tint = mix(blue, vec3(0.12, 0.86, 1.0), min(halo * 2.4 + front * 0.7, 1.0));
-	tint = mix(tint, vec3(0.91, 1.0, 1.0), min(core * 1.65, 1.0));
+	// A narrow refracting crest with a blue wake. The same ellipse drives
+	// the lens pass, but the crest also works without it at low quality.
+	float offset = length(dir * vec2(2.0, 1.55)) - front;
+	float crest = 1.0 - smoothstep(0.0, 0.011, abs(offset));
+	crest *= 1.0 - 0.75 * smoothstep(0.16, 0.55, abs(dir.y));
+	float wake = 1.0 - smoothstep(0.0, 0.19, abs(offset + 0.065));
+	float mask = smoothstep(0.24, 0.56, side);
+	mask *= mix(0.40, 1.0, smoothstep(0.06, 0.42, UV.y));
+	float rim = smoothstep(0.48, 1.0, side);
+	rays *= smoothstep(0.30, 0.82, radius);
+	float haze = rim * (0.29 + 0.10 * burst) + wake * 0.35;
+	float halo = rays.y * (0.52 + burst * 0.24) + 0.28 * (1.0 - smoothstep(0.0, 0.053, abs(offset)));
+	float core = rays.x * (1.12 + burst * 0.32) + crest * 0.45;
+	vec3 blue = mix(vec3(0.01, 0.36, 1.0), vec3(0.12, 0.15, 0.85), rim);
+	vec3 tint = mix(blue, vec3(0.06, 0.84, 1.0), min(halo * 2.2 + wake * 0.62, 1.0));
+	tint = mix(tint, vec3(0.92, 1.0, 1.0), min(core * 1.55, 1.0));
 	COLOR = vec4(tint, COLOR.a * mask * min(haze + halo + core, 1.0));
 }

@@ -258,6 +258,7 @@ func _ready() -> void:
 	_pause_overlay.bind_touch_controls(_touch_controls)
 	if _player_car != null:
 		_touch_controls.bind_car(_player_car)
+		_player_car.wreck_state_changed.connect(_sync_touch_controls)
 	if not GameState.mobile_controls_changed.is_connected(_sync_touch_controls):
 		GameState.mobile_controls_changed.connect(_sync_touch_controls)
 	_sync_touch_controls()
@@ -423,7 +424,7 @@ func _process(delta: float) -> void:
 	if _player_car != null:
 		if _world != null:
 			_world.update_streaming(_player_car.global_position, _player_car.velocity)
-		if not _race_finished:
+		if not _race_finished and _player_car.wreck == null:
 			var p_track_y := _get_racer_track_y(true)
 			if _player_car.global_position.y < p_track_y - 14.0:
 				_reset_player_to_track()
@@ -508,6 +509,10 @@ func _physics_process(delta: float) -> void:
 
 	for r in _racers:
 		var car: ArcadeCar = r["car"] as ArcadeCar
+		if car.wreck != null:
+			r["stuck_t"] = 0.0
+			r["nitro_burst_t"] = 0.0
+			continue
 		var prev_wp := int(r["wp"])
 		var cur_wp := _huandao.get_closest_sample_index(car.global_position, prev_wp, 36)
 		r["wp"] = cur_wp
@@ -678,7 +683,7 @@ func _drive_ai(r: Dictionary, player_progress: float) -> void:
 	var road_right := _huandao.get_sample_right(wp)
 	for other_r in _racers:
 		var other_car := other_r["car"] as ArcadeCar
-		if other_car == car:
+		if other_car == car or other_car.ignores_car_contacts():
 			continue
 		var rel := other_car.global_position - car_pos
 		var fwd_d := rel.dot(road_fwd)
@@ -1029,6 +1034,7 @@ func _toggle_touch_controls() -> void:
 func _sync_touch_controls() -> void:
 	var show_touch := (
 		_touch_user_enabled
+		and _player_car != null and _player_car.wreck == null
 		and not _race_finished
 		and (_pause_overlay == null or not _pause_overlay.is_open())
 	)
@@ -1233,6 +1239,7 @@ func _update_hud(delta: float) -> void:
 	if _player_car == null or _hud == null:
 		return
 	var rank := _compute_player_rank()
+	_hud.update_condition(_player_car, delta)
 	_hud.update_race_info(rank, _racers.size(), 1, 1)
 
 	var p_wp := _start_idx

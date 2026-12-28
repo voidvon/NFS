@@ -29,6 +29,9 @@ var _smooth_lat: float = 0.0
 var _smooth_long_z: float = 0.0
 var _target_long_z: float = 0.0
 var _smooth_nitro_z: float = 0.0
+var _airflow := MultiMeshInstance3D.new()
+var _airflow_material := ShaderMaterial.new()
+var _airflow_travel := 0.0
 var _smooth_roll: float = 0.0
 var _smooth_speed_frac_sq: float = 0.0
 var _smooth_fov: float = 50.0
@@ -43,6 +46,7 @@ var _shake_from: Vector2 = Vector2.ZERO
 var _shake_to: Vector2 = Vector2.ZERO
 var _shake_rng := RandomNumberGenerator.new()
 var _initialized: bool = false
+var _wreck_mode := false
 
 # Post-race hero close-up orbit state
 var _finish_mode: bool = false
@@ -67,12 +71,55 @@ func _ready() -> void:
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_ON
 	_probe_ray.collision_mask = 1
 	_shake_rng.seed = 0x17A5F017
+	_setup_airflow()
 	_build_presets()
 	view_mode = clampi(GameState.camera_view_mode, 0, maxi(_presets.size() - 1, 0))
 	fov = float(_presets[view_mode]["fov_low"])
 	_smooth_fov = fov
 	near = 0.35
 	far = 900.0
+
+
+func _setup_airflow() -> void:
+	# One subdivided strip per stream, all six in a single instanced draw.
+	var strip := PlaneMesh.new()
+	strip.subdivide_depth = 35
+	var streams := MultiMesh.new()
+	streams.transform_format = MultiMesh.TRANSFORM_3D
+	streams.mesh = strip
+	streams.instance_count = 6
+	for i in streams.instance_count:
+		streams.set_instance_transform(i, Transform3D.IDENTITY)
+	streams.custom_aabb = AABB(Vector3(-5.0, -1.0, -5.0), Vector3(10.0, 3.0, 11.0))
+	_airflow_material.shader = preload("res://shaders/nitro_airflow.gdshader")
+	_airflow.name = "NitroAirflow"
+	_airflow.multimesh = streams
+	_airflow.material_override = _airflow_material
+	_airflow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_airflow.top_level = true
+	_airflow.hide()
+	add_child(_airflow)
+
+
+func _update_airflow(delta: float, is_hood: bool, speed: float, lateral_speed: float) -> void:
+	if is_hood or target.boost_power <= 0.0:
+		_airflow.hide()
+		return
+	# Follow the road, independent of camera shake and suspension bounce.
+	_airflow.global_transform = Transform3D(
+		Basis.from_euler(Vector3(target.get_road_pitch_rad(), target.get_heading_rad(), 0.0)),
+		target.global_position
+	)
+	if not _airflow.visible:
+		_airflow_travel = 0.0
+		_airflow_material.set_shader_parameter("half_width", target.get_obb_half_extents().x)
+		_airflow.show()
+		_airflow.reset_physics_interpolation()
+	_airflow_travel += delta * (8.0 + speed * 0.36)
+	var intensity := 0.55 + 0.45 * smoothstep(0.0, 55.0, speed) + 0.6 * target.boost_kick
+	_airflow_material.set_shader_parameter("travel", _airflow_travel)
+	_airflow_material.set_shader_parameter("slip", clampf(lateral_speed * 0.025, -0.35, 0.35))
+	_airflow_material.set_shader_parameter("power", target.boost_power * intensity)
 
 
 func _build_presets() -> void:
@@ -165,12 +212,14 @@ func set_target(car: ArcadeCar) -> void:
 
 
 func cycle_view() -> int:
-	if _finish_mode:
+	if _finish_mode or (is_instance_valid(target) and target.wreck != null):
 		return view_mode
 	view_mode = (view_mode + 1) % _presets.size()
 	GameState.set_camera_view_mode(view_mode)
 	if _initialized and target != null and is_instance_valid(target):
 		var preset: Dictionary = _presets[view_mode]
+		if bool(preset["is_hood"]):
+			_airflow.hide()
 		_smooth_pitch = _compute_goal_pitch(target.get_local_velocity_si().length(), bool(preset["is_hood"]))
 		var pose := _compute_pose(preset, _cam_yaw, _smooth_lat, _smooth_long_z + _smooth_nitro_z, _smooth_speed_frac_sq)
 		look_at_from_position(pose["pos"], pose["look"], Vector3.UP)
@@ -200,8 +249,10 @@ func get_motion_center_uv() -> Vector2:
 
 
 func snap_immediately() -> void:
+	_airflow.hide()
 	if target == null or not is_instance_valid(target):
 		return
+	_wreck_mode = false
 	if _presets.is_empty():
 		_build_presets()
 	var preset: Dictionary = _presets[view_mode]
@@ -231,11 +282,13 @@ func snap_immediately() -> void:
 
 
 func enter_finish_closeup(preferred_side: float = 1.0) -> void:
+	_airflow.hide()
 	if target == null or not is_instance_valid(target):
 		return
 	if _presets.is_empty():
 		_build_presets()
 	var preset: Dictionary = _presets[view_mode]
+	_wreck_mode = false
 	_finish_from_hood = bool(preset.get("is_hood", false))
 	_finish_side = 1.0 if preferred_side >= 0.0 else -1.0
 	_finish_mode = true
@@ -486,6 +539,7 @@ func _enforce_camera_ground_clearance(cam_pos: Vector3, back_dist: float) -> Vec
 
 func _physics_process(delta: float) -> void:
 	if target == null or not is_instance_valid(target):
+		_airflow.hide()
 		return
 	if _presets.is_empty():
 		_build_presets()
@@ -495,6 +549,13 @@ func _physics_process(delta: float) -> void:
 	if _finish_mode:
 		_update_finish_closeup(delta)
 		return
+	if target.wreck != null:
+		_airflow.hide()
+		_update_wreck_camera()
+		return
+	if _wreck_mode:
+		snap_immediately()
+		return
 
 	var preset: Dictionary = _presets[view_mode]
 	var is_hood := bool(preset["is_hood"])
@@ -502,6 +563,7 @@ func _physics_process(delta: float) -> void:
 	var v_lat := local_v.x
 	var v_fwd := local_v.y
 	var spd_mag := local_v.length()
+	_update_airflow(delta, is_hood, spd_mag, v_lat)
 	var max_kph := maxf(target.get_max_speed_kmh(), 240.0)
 	var fov_max_frac := float(_cfg.get("fov_max_speed_fraction", 0.85))
 	var norm_spd := clampf(target.displayed_kmh / max_kph, 0.0, 1.0)
@@ -525,13 +587,15 @@ func _physics_process(delta: float) -> void:
 	var grid_rate := 4.5 if grid_goal > _smooth_grid_tension else 10.5
 	_smooth_grid_tension = lerpf(_smooth_grid_tension, grid_goal, 1.0 - exp(-grid_rate * delta))
 
-	var kick := target.launch_pulse * 0.52 + target.boost_kick
+	var launch_kick := target.launch_pulse * 0.52
 	var shake_vec := _sample_nfs17_shake(delta, is_hood)
-	var extra_fov := float(preset["fov_nitro"]) * target.boost_power + kick * 3.8 - 1.8 * _smooth_grid_tension
+	var extra_fov := float(preset["fov_nitro"]) * target.boost_power - 1.8 * _smooth_grid_tension
+	extra_fov += (launch_kick + target.boost_kick) * 3.8
 	# Widen quickly on ignition, then settle into the preset's sustained FOV.
 	# Keep the lower views gentler and leave the normal release filter intact.
-	var surge := target.boost_kick * target.boost_power
-	extra_fov += surge * (1.5 if is_hood else 3.5)
+	# Cap rapid re-presses at the normal peak of a full-power ignition.
+	var surge := minf(target.boost_kick * target.boost_power, 0.62)
+	extra_fov += surge * (2.5 if is_hood else 10.0)
 	var fov_rate := 7.5 if is_hood else clampf(float(_cfg.get("fov_filter", 10.0)) * 0.65, 3.0, 12.0)
 	fov_rate += surge * (20.0 if is_hood else 32.0)
 	var fov_weight := 1.0 - exp(-fov_rate * delta)
@@ -624,7 +688,8 @@ func _physics_process(delta: float) -> void:
 	var goal_roll := deg_to_rad(float(preset["tilt_deg"])) * roll_src
 	_smooth_roll = lerpf(_smooth_roll, goal_roll, 1.0 - exp(-6.5 * delta))
 
-	var extra_back := _smooth_long_z + _smooth_nitro_z + 0.22 * kick - 0.30 * _smooth_grid_tension
+	# Peak with the FOV impulse instead of snapping backwards on the first tick.
+	var extra_back := _smooth_long_z + _smooth_nitro_z + 0.22 * launch_kick + 0.52 * surge - 0.30 * _smooth_grid_tension
 	var pose := _compute_pose(preset, _cam_yaw, _smooth_lat, extra_back, _smooth_speed_frac_sq)
 	var raw_pos: Vector3 = (pose["pos"] as Vector3) - Vector3(0.0, 0.065 * _smooth_grid_tension, 0.0)
 	var final_pos: Vector3 = _enforce_camera_ground_clearance(
@@ -690,7 +755,31 @@ func _compute_pose(
 	return {"pos": pos, "look": look, "back": back}
 
 
-func _resolve_finish_camera_clearance(car_origin: Vector3, desired_pos: Vector3) -> Vector3:
+func _update_wreck_camera() -> void:
+	var body := target.wreck
+	var t := body.elapsed
+	# Frame from the open side of the hit. Keep the horizon independent of
+	# chassis rotation and follow the physical center, even when inverted.
+	var focus := body.global_position
+	var outward := body.normal.rotated(Vector3.UP, 0.54 + 0.14 * t)
+	var distance := lerpf(10.0, 9.0, smoothstep(0.2, 3.5, t))
+	var desired := focus + outward * distance + Vector3.UP * (1.4 + 0.25 * t)
+	var pos := _resolve_camera_clearance(focus - Vector3.UP * 0.78, desired)
+	# A vertical car can occupy nearly its full length in screen height.
+	# Keep the lower caption clear even when a wall pushes the lens inward.
+	var extent := target.get_obb_half_extents().y
+	var framing := 2.0 * rad_to_deg(atan(1.78 * extent / maxf(pos.distance_to(focus), 0.1)))
+	focus.y -= extent * 0.22
+	var wobble := exp(-4.0 * t) * 0.12
+	focus += Vector3(sin(41.0 * t), cos(34.0 * t), 0.0) * wobble
+	fov = clampf(framing, 40.0, 85.0) + 5.0 * exp(-6.0 * t)
+	look_at_from_position(pos, focus, Vector3.UP)
+	if not _wreck_mode:
+		_wreck_mode = true
+		reset_physics_interpolation()
+
+
+func _resolve_camera_clearance(car_origin: Vector3, desired_pos: Vector3) -> Vector3:
 	var out := desired_pos
 	if target == null or target.get_world_3d() == null:
 		return out
@@ -756,7 +845,7 @@ func _compute_finish_pose(t_sec: float, orbit_phase: float, panel_blend: float) 
 	var slope_dy := offset_dir.dot(car_fwd) * sin(slope_rad) * radius
 
 	var desired_pos := origin + offset_dir * radius + Vector3(0.0, height + slope_dy, 0.0)
-	var safe_pos := _resolve_finish_camera_clearance(origin, desired_pos)
+	var safe_pos := _resolve_camera_clearance(origin, desired_pos)
 
 	var look_y := lerpf(0.64, 0.58, ease_sweep)
 	var base_look := origin + car_fwd * (0.16 * ease_sweep) + Vector3(0.0, look_y, 0.0)
@@ -804,7 +893,7 @@ func _update_finish_closeup(delta: float) -> void:
 		var entry_look_now := origin + _finish_entry_look_rel
 		var cur_pos := entry_pos_now.lerp(goal_pos, e_in)
 		var cur_look := entry_look_now.lerp(goal_look, e_in)
-		_finish_smooth_pos = _resolve_finish_camera_clearance(origin, cur_pos)
+		_finish_smooth_pos = _resolve_camera_clearance(origin, cur_pos)
 		_finish_smooth_look = cur_look
 	else:
 		var pos_k := 1.0 - exp(-9.5 * delta)

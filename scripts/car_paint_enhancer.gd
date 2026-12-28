@@ -90,6 +90,8 @@ static func _walk_and_enhance(node: Node, paint_shader: Shader, is_studio: bool)
 				var is_carbon_livery := (
 					mname == "wing_carbon_livery" or mname.contains("carbonfiber")
 				)
+				# The 488's stripes and numbers are separate raised surfaces.
+				var is_trim := mname == "livery_white" or mname == "livery_number"
 				if is_paint and std.albedo_texture != null:
 					var sm := ShaderMaterial.new()
 					sm.shader = paint_shader
@@ -104,13 +106,13 @@ static func _walk_and_enhance(node: Node, paint_shader: Shader, is_studio: bool)
 					sm.set_shader_parameter("flop_strength", 0.34)
 					sm.set_shader_parameter("flake_strength", 0.015)
 					mi.set_surface_override_material(s, sm)
-				elif is_carbon_livery and std.albedo_texture != null:
+				elif (is_carbon_livery or is_trim) and std.albedo_texture != null:
 					var csm := ShaderMaterial.new()
 					csm.shader = paint_shader
 					csm.set_shader_parameter("albedo_tex", std.albedo_texture)
 					csm.set_shader_parameter("albedo_tint", Color(1.0, 1.0, 1.0, 1.0))
-					csm.set_shader_parameter("metallic_base", 0.32)
-					csm.set_shader_parameter("roughness_base", 0.24)
+					csm.set_shader_parameter("metallic_base", std.metallic if is_trim else 0.32)
+					csm.set_shader_parameter("roughness_base", std.roughness if is_trim else 0.24)
 					csm.set_shader_parameter("clearcoat_amount", 0.92)
 					csm.set_shader_parameter("clearcoat_rough", 0.07)
 					csm.set_shader_parameter("studio_mode", 1.0 if is_studio else 0.0)

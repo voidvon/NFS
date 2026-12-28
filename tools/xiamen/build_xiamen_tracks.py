@@ -752,11 +752,13 @@ def main() -> None:
             ln_i, wd_i = classify_osm_segment(way_tags.get(wid_i, {}), edge_id, sy_i)
             raw_lanes[i] = ln_i
             raw_widths[i] = wd_i
-        return raw_xy, wids, raw_lanes, raw_widths
+        return raw_xy, wids, raw_lanes, raw_widths, seg_wids
 
     nodes = {
         "TWIN":        nearest_nid(-2174.0, 3011.0),
-        "SHAPOWEI":    nearest_nid(-2370.0, 2560.0, {"trunk"}),
+        # Exact OSM north landing of Yanwu Bridge (w127162581) meeting Lujiangdao (w183328702),
+        # flush with HuandaoMainTrack sample[0] (-2519.3, 2429.3) — avoids snapping onto Minzu Rd cul-de-sac.
+        "SHAPOWEI":    1408154510,
         "LUJIANG":     nearest_nid(-2770.0, 1910.0, {"trunk"}),
         "BAILUZHOU":   nearest_nid(-1990.0, 980.0, {"trunk"}),
         "HUWEI":       nearest_nid(-2415.0, 160.0, {"trunk"}),
@@ -772,9 +774,9 @@ def main() -> None:
 
     edge_specs = {
         "S1": ("TWIN", "SHAPOWEI", "演武大桥 · 沙坡尾", "city", 14.0,
-               ["演武大桥", "演武路", "大学路", "民族路"], None, None, None, False),
+               ["演武大桥"], None, None, None, False),
         "S2": ("SHAPOWEI", "LUJIANG", "鹭江道 · 鼓浪屿岸线", "city", 14.0,
-               ["民族路", "鹭江道", "思明南路"], None, None, {"trunk"}, False),
+               ["鹭江道", "升平路"], ["民族路"], None, {"trunk"}, False),
         "S3": ("LUJIANG", "ZHENHAI", "思明老城 · 镇海路", "city", 14.0,
                ["开元路", "大同路", "镇海路", "思明南路", "公园东路"], None, None, {"trunk"}, False),
         "S4": ("ZHENHAI", "WENPING_IC", "虎园路 · 钟鼓山隧道", "city", 14.0,
@@ -814,8 +816,22 @@ def main() -> None:
 
     print("=== EXTRACTING 15 SHARED ATOMIC EDGES (REAL 2/4/6-LANE ALIGNED) ===")
     for eid, (a, b, label, rkind, _legacy_w, pref, av, phw, ahw, phill) in edge_specs.items():
-        raw_xy, wids, raw_ln, raw_wd = trace_path(nodes[a], nodes[b], eid, pref, av, phw, ahw, phill)
+        raw_xy, wids, raw_ln, raw_wd, seg_wids = trace_path(nodes[a], nodes[b], eid, pref, av, phw, ahw, phill)
         osm_paths[eid] = raw_xy
+        if eid == "S2":
+            # S2 steps 7m across the Zhenhai Rd median (w1336352380) between seaward Lujiangdao (w183328702)
+            # and landward Lujiangdao (w183328696). Collapse that 1-segment perpendicular hop into its
+            # intersection midpoint, keep Zhenhai Rd (220m cross-street) visible in chunks/barriers,
+            # and also exclude the parallel opposite carriageway of Lujiangdao (w72239230).
+            wids.discard(1336352380)
+            wids.add(72239230)
+            hop_idxs = [idx for idx, sw in enumerate(seg_wids) if sw == 1336352380]
+            if len(hop_idxs) == 1:
+                hi = hop_idxs[0]
+                mid_pt = 0.5 * (raw_xy[hi] + raw_xy[hi + 1])
+                raw_xy = np.vstack([raw_xy[:hi], mid_pt[None, :], raw_xy[hi + 2:]])
+                raw_ln = np.concatenate([raw_ln[:hi], [6], raw_ln[hi + 2:]])
+                raw_wd = np.concatenate([raw_wd[:hi], [WIDTH_6L], raw_wd[hi + 2:]])
         res_xy, res_ln, res_wd = resample_profile(raw_xy, raw_ln, raw_wd, SAMPLE_STEP)
         edges_raw_xy[eid] = res_xy
         edges_raw_lanes[eid] = res_ln

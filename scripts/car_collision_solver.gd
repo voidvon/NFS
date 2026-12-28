@@ -60,6 +60,8 @@ func _physics_process(_delta: float) -> void:
 
 
 func _resolve_pair(car_a: ArcadeCar, car_b: ArcadeCar) -> bool:
+	if car_a.ignores_car_contacts() or car_b.ignores_car_contacts():
+		return false
 	var pos_a := car_a.global_position
 	var pos_b := car_b.global_position
 	if absf(pos_a.y - pos_b.y) > VERTICAL_OVERLAP_MAX:
@@ -151,7 +153,31 @@ func _resolve_pair(car_a: ArcadeCar, car_b: ArcadeCar) -> bool:
 		var rel_t := (vel_a - vel_b).dot(tangent)
 		var j_t := clampf(-rel_t / eff_inv_sum, -TANGENT_FRICTION * j_n, TANGENT_FRICTION * j_n)
 		var impulse := normal * j_n + tangent * j_t
-		car_a.apply_car_collision_impulse(-impulse * eff_inv_a, closing, true)
-		car_b.apply_car_collision_impulse(impulse * eff_inv_b, closing, true)
+		var contact := Vector3.INF
+		if closing > 2.2:
+			# Midpoint of the overlapping faces. At an angle one face reduces
+			# to the striking corner. Work relative to A to retain precision.
+			var offset := pos_b - pos_a
+			var edge_a := _contact_edge(right_a, fwd_a, ext_a, normal, tangent)
+			var edge_b := _contact_edge(right_b, fwd_b, ext_b, -normal, tangent)
+			edge_b += Vector2.ONE * offset.dot(tangent)
+			var along := (maxf(edge_a.x, edge_b.x) + minf(edge_a.y, edge_b.y)) * 0.5
+			var depth := absf(normal.dot(right_a)) * ext_a.x + absf(normal.dot(fwd_a)) * ext_a.y
+			contact = pos_a + normal * (depth - min_overlap * 0.5) + tangent * along
+		car_a.apply_car_collision_impulse(-impulse * eff_inv_a, closing, true, contact)
+		car_b.apply_car_collision_impulse(impulse * eff_inv_b, closing, true, contact)
 
 	return true
+
+
+func _contact_edge(
+	right: Vector3, forward: Vector3, ext: Vector2, outward: Vector3, tangent: Vector3
+) -> Vector2:
+	var x := right.dot(outward)
+	var z := forward.dot(outward)
+	if absf(x) < 0.025:
+		return Vector2(-ext.x, ext.x)
+	if absf(z) < 0.025:
+		return Vector2(-ext.y, ext.y)
+	var corner := right * (signf(x) * ext.x) + forward * (signf(z) * ext.y)
+	return Vector2.ONE * corner.dot(tangent)

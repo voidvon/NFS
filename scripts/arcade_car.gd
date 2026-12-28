@@ -12,6 +12,14 @@ extends CharacterBody3D
 # - Engine (`0xe65d0`) & Nitro (`0xef600`) with strict drift-only nitro recharge
 const TireSprayTrailScript := preload("res://scripts/tire_spray_trail.gd")
 const TireSmokeTrailScript := preload("res://scripts/tire_smoke_trail.gd")
+const CarWreck := preload("res://scripts/car_wreck.gd")
+const CarDamage := preload("res://scripts/car_damage.gd")
+# Local arcade rule using MinimumCrashSpeed as a direct hit threshold.
+# Both solvers provide closing speed along the contact normal in SI units.
+const WRECK_IMPACT_KMH := 165.0
+const WRECK_PROTECTION_SEC := 1.5
+const PLAYER_HEALTH := 1000.0
+const AI_HEALTH := 100.0
 const WORLD_SPEED_DIVISOR: float = 1.45
 const TIRE_SUBSTEPS: int = 4
 const GRAVITY: float = 28.0
@@ -49,6 +57,7 @@ const SURFACE_PARAMS: Dictionary = {
 }
 
 signal impact_occurred(intensity: float)
+signal wreck_state_changed
 signal shifted_gear(new_gear: int)
 signal backfire_popped(strength: float)
 
@@ -213,6 +222,12 @@ var _smooth_accel_si: float = 0.0
 var _tw_chassis_pitch_damping: float = 0.70
 var _impact_cooldown := 0.0
 var impact_pulse := 0.0
+var wreck: CarWreck
+var _damage: CarDamage
+var wreck_protection := 0.0
+var health_ratio := 1.0
+var _safe_pose := Transform3D.IDENTITY
+var _last_ground_pose := Transform3D.IDENTITY
 var launch_pulse := 0.0
 var on_start_grid := false
 var start_countdown_sec: float = -1.0
@@ -349,14 +364,15 @@ func set_track_builder(tb: HuandaoTrackBuilder) -> void:
 			tb.light_cars.append(self)
 
 
-func road_light_origin() -> Vector4:
-	var p := global_position
+func road_light_origin(p: Vector3) -> Vector4:
 	return Vector4(p.x, p.y, p.z, _car_half_len)
 
 
-func road_light_axis() -> Vector4:
-	var fwd := get_forward_dir()
-	return Vector4(fwd.x, fwd.z, 1.0 if is_player else 0.56, float(_brake_active_state))
+func road_light_axis(forward: Vector3) -> Vector4:
+	if wreck != null:
+		return Vector4.ZERO
+	var dir := Vector2(forward.x, forward.z).normalized()
+	return Vector4(dir.x, dir.y, 1.0 if is_player else 0.56, float(_brake_active_state))
 
 
 func get_accent_color() -> Color:
@@ -449,6 +465,8 @@ func set_controls(throttle: float, brake: float, steer: float, drift: bool, nitr
 
 
 func set_finish_auto_brake(enabled: bool, brake_scale: float = 1.0) -> void:
+	if enabled and wreck != null:
+		recover_from_wreck()
 	finish_auto_braking = enabled
 	finish_brake_scale = clampf(brake_scale, 0.5, 4.0) if enabled else 1.0
 	if enabled:
@@ -550,6 +568,17 @@ func set_launch_smoke_enabled(enabled: bool) -> void:
 
 
 func reset_to_transform(xf: Transform3D) -> void:
+	var was_wrecked := wreck != null
+	if was_wrecked:
+		wreck.restore_clock()
+		wreck.queue_free()
+		wreck = null
+	wreck_protection = 0.0
+	health_ratio = 1.0
+	if _damage:
+		_damage.repair()
+	_safe_pose = xf
+	_last_ground_pose = xf
 	global_transform = xf
 	_heading_rad = xf.basis.get_euler().y
 	_v_long = 0.0
@@ -657,6 +686,8 @@ func reset_to_transform(xf: Transform3D) -> void:
 	_in_tunnel_spray_dry = _in_tunnel and _rain_wetness > 0.05
 	_sync_car_lights(maxf(_ambient_lights_factor, _tunnel_light_factor), false, false, true)
 	reset_physics_interpolation()
+	if was_wrecked:
+		wreck_state_changed.emit()
 
 
 func get_forward_dir() -> Vector3:
@@ -737,6 +768,9 @@ func _setup_car() -> void:
 	add_child(road_skid)
 
 	_add_lights_and_fx(bsize)
+	_damage = CarDamage.new()
+	add_child(_damage)
+	_damage.setup(_car_visual, bsize)
 	_skid_marks = SkidMarkTrail.new()
 	_skid_marks.name = "SkidMarks"
 	add_child(_skid_marks)
@@ -1220,6 +1254,13 @@ func _begin_drift_fade_out(fast: bool) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if wreck != null:
+		if wreck.advance(delta):
+			recover_from_wreck()
+		else:
+			_visual_pivot.global_transform = wreck.global_transform.translated_local(-wreck.center)
+		return
+	wreck_protection = maxf(0.0, wreck_protection - delta)
 	_impact_cooldown = maxf(0.0, _impact_cooldown - delta)
 	impact_pulse *= exp(-12.0 * delta)
 	launch_pulse *= exp(-5.5 * delta)
@@ -1648,6 +1689,14 @@ func _physics_process(delta: float) -> void:
 
 	# 11. Smooth continuous guardrail glide solver (zero bounce-rehit chatter, rate-capped alignment)
 	_resolve_contacts(delta, fwd, pre_vel_si)
+	if wreck != null:
+		return
+	# Keep a grounded point one interval behind us, including on side roads
+	# that have no race sample. Never record a roll, jump or rail scrape.
+	if is_on_floor() and _wall_contact_timer <= 0.0 and not is_drifting and _v_long > 0.0:
+		if global_position.distance_squared_to(_last_ground_pose.origin) >= 36.0:
+			_safe_pose = _last_ground_pose
+			_last_ground_pose = global_transform.translated(Vector3.UP * 0.14)
 
 	rotation.y = _heading_rad
 	var speed_si_end := sqrt(_v_long * _v_long + _v_lat * _v_lat)
@@ -2105,7 +2154,99 @@ func apply_horizontal_separation(delta_xz: Vector3) -> Vector3:
 	return total_xz
 
 
-func apply_car_collision_impulse(dv: Vector3, closing: float, emit_feedback: bool = true) -> void:
+func ignores_car_contacts() -> bool:
+	return wreck != null or wreck_protection > 0.0
+
+
+func _take_impact(
+	speed_si: float, normal: Vector3, wall: bool, fresh: bool, contact := Vector3.INF,
+	slide_si := 0.0
+) -> void:
+	if controls_locked or on_start_grid or finish_auto_braking or ignores_car_contacts():
+		return
+	var kmh := speed_si * 3.6
+	var direct_hit := kmh >= WRECK_IMPACT_KMH
+	# NFS17 wall and car damage curves (0xe8d04, 0xe8e28). A sustained
+	# scrape or another solver pass must not spend health every tick.
+	if not direct_hit and not fresh:
+		return
+	if kmh < (25.0 if wall else 5.0):
+		if wall and (kmh >= 8.0 or slide_si > 6.0):
+			_damage.hit(global_transform, normal, contact, 0.0, velocity, false, slide_si * 3.6)
+		return
+	var damage := (
+		lerpf(1.0, 50.0, clampf((kmh - 25.0) / 225.0, 0.0, 1.0)) if wall
+		else lerpf(15.0, 100.0, clampf((kmh - 5.0) / 175.0, 0.0, 1.0))
+	)
+	var remaining := health_ratio - damage / (PLAYER_HEALTH if is_player else AI_HEALTH)
+	if not direct_hit and remaining <= 0.0 and not is_player and damage < 35.0:
+		return
+	var fatal := direct_hit or remaining <= 0.0
+	_damage.hit(global_transform, normal, contact, kmh, velocity, fatal, slide_si * 3.6)
+	if fatal:
+		_start_wreck(speed_si, normal)
+	else:
+		health_ratio = remaining
+
+
+func _start_wreck(speed_si: float, normal: Vector3) -> void:
+	health_ratio = 0.0
+	wreck = CarWreck.new()
+	add_child(wreck)
+	var size: Vector3 = _car_visual.get_meta("bounds_size", Vector3(2.0, 1.3, 4.5))
+	wreck.launch(_visual_pivot.global_transform, size, normal, velocity, speed_si, is_player)
+	velocity = Vector3.ZERO
+	_v_long = 0.0
+	_v_lat = 0.0
+	_yaw_rate = 0.0
+	current_speed_mps = 0.0
+	displayed_kmh = 0.0
+	current_throttle = 0.0
+	current_rpm = _idle_rpm
+	rpm_ratio = 0.0
+	is_shifting = false
+	is_boosting = false
+	is_braking = false
+	is_drifting = false
+	drift_factor = 0.0
+	boost_power = 0.0
+	boost_kick = 0.0
+	launch_wheelspin = 0.0
+	for flame in _nitro_flames:
+		flame.visible = false
+	_skid_marks.break_trail()
+	_sync_car_lights(0.0, false, false, true)
+	impact_pulse = 1.0
+	wreck_state_changed.emit()
+	impact_occurred.emit(1.0)
+
+
+func recover_from_wreck() -> void:
+	if wreck == null:
+		return
+	var xf := _safe_pose
+	if _track_builder != null and not _track_builder.samples.is_empty():
+		var idx := _track_builder.get_closest_sample_index(global_position, _track_hint_idx)
+		if _track_builder.is_stage_track:
+			xf = _track_builder.get_sample_transform(idx - 1)
+		else:
+			# On the main road, face along it instead of pointing back into
+			# the guardrail. Keep the saved pose for side roads and underpasses.
+			var offset := global_position - _track_builder.get_sample_pos(idx)
+			if absf(offset.y) < 1.5 and offset.length() <= _track_builder.get_sample_half_width(idx) + 2.0:
+				var reverse := _track_builder.get_sample_fwd(idx).dot(-_safe_pose.basis.z) < -0.1
+				xf = _track_builder.get_sample_transform(idx + 1 if reverse else idx - 1)
+				if reverse:
+					xf.basis = xf.basis.rotated(Vector3.UP, PI)
+	reset_to_transform(xf)
+	wreck_protection = WRECK_PROTECTION_SEC
+
+
+func apply_car_collision_impulse(
+	dv: Vector3, closing: float, emit_feedback: bool = true, contact := Vector3.INF
+) -> void:
+	if ignores_car_contacts():
+		return
 	var fwd := get_forward_dir()
 	var right := get_right_dir()
 	var longitudinal := dv.dot(fwd)
@@ -2118,6 +2259,10 @@ func apply_car_collision_impulse(dv: Vector3, closing: float, emit_feedback: boo
 	var speed_si := sqrt(_v_long * _v_long + _v_lat * _v_lat)
 	current_speed_mps = speed_si / WORLD_SPEED_DIVISOR
 	displayed_kmh = speed_si * 3.6
+	if emit_feedback and closing > 2.2 and not dv.is_zero_approx():
+		_take_impact(closing, dv.normalized(), false, _impact_cooldown <= 0.0, contact)
+		if wreck != null:
+			return
 	if emit_feedback and closing > 2.2 and _impact_cooldown <= 0.0:
 		_impact_cooldown = 0.16
 		impact_pulse = clampf(closing / 24.0, 0.10, 0.95)
@@ -2133,6 +2278,7 @@ func _resolve_contacts(delta: float, fwd: Vector3, pre_vel_si: Vector3) -> void:
 	var n_cols := get_slide_collision_count()
 	var avg_n := Vector3.ZERO
 	var best_n := Vector3.ZERO
+	var best_contact := Vector3.INF
 	var best_approach := 0.0
 	var wall_hits := 0
 	for ci in range(n_cols):
@@ -2154,6 +2300,7 @@ func _resolve_contacts(delta: float, fwd: Vector3, pre_vel_si: Vector3) -> void:
 				if approach > best_approach:
 					best_approach = approach
 					best_n = cn
+					best_contact = c.get_position(hit)
 
 	var pre_speed_si := pre_vel_si.length()
 	if wall_hits <= 0 or pre_speed_si <= 0.2:
@@ -2205,6 +2352,14 @@ func _resolve_contacts(delta: float, fwd: Vector3, pre_vel_si: Vector3) -> void:
 	# Trigger impact audio/camera feedback only on fresh hits or sharp high-energy slams,
 	# never repeatedly during continuous smooth rail gliding.
 	var fresh_hit := not continuing_rail
+	# A flat wall can return either corner of the contact face. Centre a
+	# square-on hit so it compresses both sides of the nose or tail.
+	if absf(best_n.dot(fwd)) > 0.99:
+		best_contact -= get_right_dir() * get_right_dir().dot(best_contact - global_position)
+	_take_impact(best_approach, best_n, true, fresh_hit and _wall_impact_cooldown <= 0.0,
+			best_contact, absf(v_tan))
+	if wreck != null:
+		return
 	if _wall_impact_cooldown <= 0.0 and approach_si > 3.6 and (fresh_hit or approach_si > 11.0):
 		var wall_intensity := clampf(approach_si / 26.0, 0.14, 1.0)
 		impact_occurred.emit(wall_intensity)

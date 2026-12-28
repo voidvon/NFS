@@ -143,7 +143,8 @@ void fragment() {
 	SPECULAR = mix(base_spec, mix(0.58, 0.88, puddle), wet);
 	float nx = x / hw;
 	float pool = ring_road ? street_light(nx, COLOR.rg) : street_light(nx, COLOR.bb);
-	vec3 em = road_light_ex(ALBEDO, pool, puddle, wet);
+	float visibility;
+	vec3 em = road_light_ex(ALBEDO, pool, puddle, wet, 1.0 - tunnel_dry, visibility);
 	if (wet > 0.001) {
 		em += rain_sky_reflection(normalize(VIEW), normalize(NORMAL), INV_VIEW_MATRIX, puddle, wet);
 	}
@@ -153,5 +154,7 @@ void fragment() {
 		em += ALBEDO * vec3(1.0, 0.78, 0.53) * led * (0.42 + 0.53 * lamps)
 			* (OUTPUT_IS_SRGB ? 0.47 : 1.0);
 	}
-	EMISSION = em;
+	ALBEDO *= visibility;
+	SPECULAR *= visibility;
+	EMISSION = em * visibility;
 }

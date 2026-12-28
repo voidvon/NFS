@@ -1830,13 +1830,20 @@ func _instantiate_chunk(key: Vector2i, deadline := 0) -> void:
 				# with the active stage highway deck; sink overlapping vertices cleanly below deck.
 				var max_clamp_r := _track_builder.stage_clear_hw + width * 0.5 + 3.5
 				var overlap_cnt := 0
+				var inside_deck_cnt := 0
 				for vi in range(pts.size()):
 					var hit := _nearest_stage_sample(pts[vi].x, pts[vi].y, max_clamp_r)
 					if hit.x < hit.z + width * 0.5 + 3.5:
 						overlap_cnt += 1
+						if hit.x < hit.z - 0.25:
+							inside_deck_cnt += 1
 						var cap_y := hit.y - y_base - (0.9 if _track_builder.has_drive_area else 0.52)
 						if ys[vi] > cap_y:
 							ys[vi] = cap_y
+				# Skip chunk roads completely enclosed inside the seamless Free Roam deck (e.g. parallel
+				# opposite carriageways) so sunken ribbons never poke out beside coastal bridges or beaches.
+				if _track_builder.has_drive_area and inside_deck_cnt == pts.size():
+					continue
 				# If a synthetic Free Roam stage-network road is fully covered by the active stage, skip duplicating it
 				if bool(r.get("stage_network", false)) and overlap_cnt >= maxi(2, pts.size() - 1):
 					continue

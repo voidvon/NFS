@@ -40,7 +40,6 @@ const MODEL_IDS: Array[String] = [
 	"rock_mountain_big",
 	"rock_mountain_med",
 	"rock_mountain_small",
-	"streetlamp_modern",
 	"park_lamp",
 	"bus_stop",
 	"flowerbed",

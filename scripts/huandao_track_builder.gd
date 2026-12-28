@@ -2,6 +2,7 @@ class_name HuandaoTrackBuilder
 extends Node3D
 
 const RoadPotholes := preload("res://scripts/road_potholes.gd")
+const RoadLamps := preload("res://scripts/road_lamps.gd")
 
 const TRACK_JSON_PATH: String = "res://resources/xiamen/huandao_main_track.json"
 const STAGE_NETWORK_JSON_PATH: String = "res://resources/xiamen/xiamen_track_network.json"
@@ -9,13 +10,15 @@ const DRIVE_AREA_PATH := "res://resources/xiamen/xiamen_drive_area.bin"
 const ENV_TEX_DIR: String = "res://assets/textures/env"
 const ENV_MODEL_DIR: String = "res://assets/models/env"
 const TRACK_PROP_IDS: Array[String] = [
-	"streetlamp_modern",
 	"race_barrier_concrete",
 	"race_barrier_fence",
 	"race_banner_chn",
 ]
 const SEA_Y: float = -1.6
 const TRACK_Y_OFFSET: float = 0.18  # Keeps main corridor cleanly above all city road layers
+const CURB_WIDTH := 1.4
+const CHEVRON_SIZE := Vector3(5.4, 2.65, 0.16)
+const CHEVRON_HEIGHT := 2.95
 const START_SAMPLE_IDX: int = 46  # Yanwu Bridge scenic start (full Twin Towers view ahead)
 const TWIN_TOWERS_GANTRY_IDX: int = 114  # Twin Towers plaza gantry & race furniture (clear of overpass)
 const FINISH_SAMPLE_IDX_OFFSET: int = 16
@@ -47,7 +50,6 @@ var stage_clear_hw := 0.0
 var stage_edges: Dictionary = {}  # Canonical direction, independent of race start and reversal.
 var is_stage_track: bool = false
 var has_drive_area := false
-var _stage_chevrons: Array = []
 var lamp_indices := PackedInt32Array()
 var _race_blocks := PackedByteArray()
 var potholes := RoadPotholes.new()
@@ -55,14 +57,12 @@ var potholes := RoadPotholes.new()
 var _mats: Dictionary = {}
 var _prop_protos: Dictionary = {}  # id -> Array[Dictionary{mesh, xform, mat}]
 var _pending_prop_loads: Dictionary = {}
-var _night_flare_mm: MultiMeshInstance3D
+var _night_flares: Array[MultiMeshInstance3D] = []
 var _night_flare_mat: StandardMaterial3D
 var _tunnel_flare_mat: StandardMaterial3D
 var _tunnel_guide_mat: StandardMaterial3D
-var _chevron_glow_mats: Array[StandardMaterial3D] = []
 var _tunnel_light_positions: PackedVector3Array = PackedVector3Array()
 var _tunnel_omni_pool: Array[OmniLight3D] = []
-var _is_night_mode: bool = false
 var _lights_factor: float = 0.0
 var _rain_wetness: float = 0.0
 var _rain_ripple_strength: float = 0.55
@@ -72,6 +72,7 @@ const MAX_LIGHT_CARS := 6
 var light_cars: Array[ArcadeCar] = []
 var _light_origins := PackedVector4Array()
 var _light_axes := PackedVector4Array()
+var _car_half_extents := PackedVector2Array()
 var _road_materials: Array[ShaderMaterial] = []
 var _light_count := 0
 
@@ -160,9 +161,6 @@ func _collect_prop_parts(
 						dup.alpha_scissor_threshold = 0.42
 						dup.cull_mode = BaseMaterial3D.CULL_DISABLED
 						dup.roughness = 0.78
-					elif pid == "streetlamp_modern":
-						dup.roughness = 0.44
-						dup.metallic = 0.42
 					else:
 						dup.roughness = maxf(dup.roughness, 0.58)
 					mat = dup
@@ -173,11 +171,7 @@ func _collect_prop_parts(
 		_collect_prop_parts(child, cur_xf, pid, out)
 
 
-func _emit_prop_multimesh(
-	node_name: String, pid: String, xforms: Array[Transform3D], cast_shadow: bool
-) -> bool:
-	if xforms.is_empty() or not _prop_protos.has(pid):
-		return false
+func _prop_cells(xforms: Array[Transform3D]) -> Dictionary:
 	# A single route-wide MultiMesh always intersects the camera. Group nearby
 	# props in world space so even folded routes and parallel roads cull well.
 	var cells := {}
@@ -186,18 +180,21 @@ func _emit_prop_multimesh(
 		if not cells.has(key):
 			cells[key] = [] as Array[Transform3D]
 		cells[key].append(xf)
+	return cells
+
+
+func _emit_prop_multimesh(
+	node_name: String, pid: String, xforms: Array[Transform3D], cast_shadow: bool
+) -> bool:
+	if xforms.is_empty() or not _prop_protos.has(pid):
+		return false
+	var cells := _prop_cells(xforms)
 	var distance := 640.0 if GameState.get_scatter_quality() == "low" else 850.0
 	var parts: Array = _prop_protos[pid]
 	for pi in range(parts.size()):
 		var p: Dictionary = parts[pi]
 		var part_xf: Transform3D = p["xform"]
 		var mat: Material = p["mat"]
-		if pid == "streetlamp_modern" and p["mat"] is StandardMaterial3D:
-			var lamp := ShaderMaterial.new()
-			lamp.shader = preload("res://shaders/stage_lamp.gdshader")
-			lamp.set_shader_parameter("atlas", p["mat"].albedo_texture)
-			_mats["streetlamp"] = lamp
-			mat = lamp
 		for key: Vector2i in cells:
 			var group: Array[Transform3D] = cells[key]
 			var mm := MultiMesh.new()
@@ -212,8 +209,6 @@ func _emit_prop_multimesh(
 			mmi.material_override = mat
 			mmi.visibility_range_end = distance
 			mmi.visibility_range_end_margin = 35.0
-			if pid == "streetlamp_modern":
-				mmi.lod_bias = 0.12
 			if not cast_shadow:
 				mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(mmi)
@@ -224,7 +219,6 @@ func build_track() -> void:
 	is_stage_track = false
 	stage_meta = {}
 	stage_edges.clear()
-	_stage_chevrons.clear()
 	_bg_tunnel_samples.clear()
 	_bg_tunnels.clear()
 	start_sample_idx = START_SAMPLE_IDX
@@ -237,9 +231,11 @@ func build_track() -> void:
 	finish_sample_idx = clampi(samples.size() - FINISH_SAMPLE_IDX_OFFSET, 0, samples.size() - 1)
 	_init_materials()
 	_ensure_track_props_loaded()
+	var barriers := _race_barrier_samples()
+	lamp_indices = _collect_lamp_indices(barriers)
 	_build_road_curbs_and_colliders()
 	_build_bridge_piers()
-	_build_race_furniture()
+	_build_race_furniture(barriers)
 	_build_start_and_finish_gantries()
 
 
@@ -250,7 +246,6 @@ func build_stage_track(stage_id: String, road_only: bool = false) -> bool:
 	_bg_tunnels.clear()
 	waypoints.clear()
 	excluded_way_ids.clear()
-	_stage_chevrons.clear()
 	if not _load_stage_data(stage_id):
 		push_warning("HuandaoTrackBuilder: failed to load stage %s, falling back" % stage_id)
 		build_track()
@@ -261,6 +256,8 @@ func build_stage_track(stage_id: String, road_only: bool = false) -> bool:
 	_load_background_tunnels()
 	_init_materials()
 	_ensure_track_props_loaded()
+	stage_meta["chevrons"] = _collect_stage_chevrons()
+	lamp_indices = _collect_lamp_indices({})
 	_build_road_curbs_and_colliders()
 	_build_background_mountain_tunnels()
 	_build_bridge_piers()
@@ -915,7 +912,6 @@ func _load_stage_data(stage_id: String) -> bool:
 	finish_sample_idx = int(chosen.get("finish_idx", 0))
 	start_gantry_title = str(chosen.get("start_title", "起点"))
 	finish_gantry_title = str(chosen.get("finish_title", "终点"))
-	_stage_chevrons = chosen.get("chevrons", [])
 	for wid in chosen.get("excluded_way_ids", []):
 		excluded_way_ids[int(wid)] = true
 
@@ -1064,6 +1060,7 @@ func _init_materials() -> void:
 	_road_materials.clear()
 	_light_origins.resize(MAX_LIGHT_CARS)
 	_light_axes.resize(MAX_LIGHT_CARS)
+	_car_half_extents.resize(MAX_LIGHT_CARS)
 	_light_count = 0
 	var asphalt := ShaderMaterial.new()
 	asphalt.shader = preload("res://shaders/stage_asphalt.gdshader")
@@ -1166,13 +1163,6 @@ func _init_materials() -> void:
 	finish_mat.metallic = 0.15
 	_mats["finish_banner"] = finish_mat
 
-	var bulb_mat := StandardMaterial3D.new()
-	bulb_mat.albedo_color = Color(1.0, 0.98, 0.90, 1.0)
-	bulb_mat.emission_enabled = true
-	bulb_mat.emission = Color(1.0, 0.95, 0.82, 1.0)
-	bulb_mat.emission_energy_multiplier = 1.6
-	_mats["lamp_bulb"] = bulb_mat
-
 
 # The same closed perimeter runs through loaded and unloaded city chunks. At a
 # junction only its outer edge gets a wall, never the seam between the two roads.
@@ -1200,10 +1190,12 @@ func _append_boundary(
 
 func _build_drive_area(
 	file: FileAccess,
+	curbs: SurfaceTool,
 	rail: SurfaceTool,
 	walls: SurfaceTool,
 	blocks: SurfaceTool,
-	has_markings: bool
+	has_markings: bool,
+	lamps: RoadLamps
 ) -> bool:
 	var length := file.get_32()
 	var payload := file.get_buffer(file.get_length() - file.get_position())
@@ -1227,12 +1219,26 @@ func _build_drive_area(
 	var hw_off := 0
 	var ls_off := 0
 	var mk_off := 0
+	var pools := PackedFloat32Array()
 	if has_markings:
 		mark_s = data.slice(marks_off, marks_off + vertices * 4).to_float32_array()
 		vn_off = marks_off + vertices * 4
 		hw_off = vn_off + vertices * 2
 		ls_off = hw_off + vertices
 		mk_off = ls_off + vertices
+		pools = lamps.bake_branches(points, data.slice(flags, indices), data.slice(mk_off))
+		# The branch deck has no side beam. Return its edge down to each
+		# bracket, following the slope, in the existing opaque curb batch.
+		curbs.set_color(Color(0.38, 0.40, 0.44))
+		for i in lamps.branch_mounts:
+			var span := points[i + 1] - points[i]
+			var mid := points[i] + span * 0.5
+			var half := span * (0.34 / span.length())
+			var down := Vector3.DOWN * 0.56
+			_push_inward_wall_quad_uv(
+				curbs, mid - half, mid + half, mid + half + down, mid - half + down,
+				span.cross(Vector3.UP), Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN
+			)
 	var deck := SurfaceTool.new()
 	deck.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for i in range(indices, marks_off, 2):
@@ -1245,7 +1251,7 @@ func _build_drive_area(
 			var v_mk := float(data[mk_off + vi]) / 255.0
 			deck.set_uv(Vector2(mark_s[vi], v_n))
 			deck.set_uv2(Vector2(v_hw, v_ls))
-			deck.set_color(Color(0.0, 0.0, 0.0, v_mk))
+			deck.set_color(Color(pools[vi], 0.0, 0.0, v_mk))
 		else:
 			deck.set_uv(Vector2(point.x, point.z) * 0.15)
 			deck.set_uv2(Vector2(6.5, 0.0))
@@ -1265,6 +1271,7 @@ func _build_drive_area(
 	add_child(surface)
 	_add_track_collider("OpenStageCollider", mesh, "track_asphalt")
 
+	_build_roam_chevrons(points, data.slice(flags, indices))
 	(_mats["guardrail"] as StandardMaterial3D).cull_mode = BaseMaterial3D.CULL_DISABLED
 	var u := 0.0
 	for i in range(spans - 1):
@@ -1298,12 +1305,23 @@ func _add_track_collider(body_name: String, mesh: ArrayMesh, surface: String) ->
 	add_child(body)
 
 
-func _collect_lamp_indices() -> PackedInt32Array:
+func _collect_lamp_indices(barriers: Dictionary) -> PackedInt32Array:
+	# Advance a pair to the next clear sample, keeping the light pools and
+	# street-name sign exclusions tied to the final positions.
+	var occupied := barriers.duplicate()
+	var start := get_start_sample_index() if is_stage_track else TWIN_TOWERS_GANTRY_IDX
+	for gate: int in [start, get_finish_sample_index()]:
+		occupied[gate] = true
+		if is_stage_track:
+			occupied[gate - 3] = true
+			occupied[gate + 3] = true
+	for sign in stage_meta.get("chevrons", []):
+		occupied[int(sign[0])] = true
 	var indices := PackedInt32Array()
 	var last_s := -999.0
 	for i in samples.size():
 		var s: Dictionary = samples[i]
-		if s.get("kind", "") in ["tunnel", "ramp"] or float(s.s) - last_s < 42.0:
+		if float(s.s) - last_s < 42.0 or occupied.has(i) or s.get("kind", "") in ["tunnel", "ramp"]:
 			continue
 		last_s = float(s.s)
 		indices.append(i)
@@ -1312,7 +1330,7 @@ func _collect_lamp_indices() -> PackedInt32Array:
 
 # RGB: stage = braking, cornering, both lanterns; ring road = left lantern,
 # right lantern, tunnel LED. Bake at the actual fixtures, after junction cuts.
-func _build_road_lighting() -> PackedColorArray:
+func _build_road_lighting(lamps: RoadLamps) -> PackedColorArray:
 	var data := PackedColorArray()
 	data.resize(samples.size())
 	data.fill(Color.BLACK)
@@ -1324,7 +1342,7 @@ func _build_road_lighting() -> PackedColorArray:
 			data[i] = Color(braking, clampf(0.5 + turn * 0.48, 0.0, 1.0), 0.0)
 	else:
 		_build_tunnels(data)
-	_build_streetlamps(data)
+	_build_streetlamps(data, lamps)
 	return data
 
 
@@ -1447,7 +1465,7 @@ func _place_stage_potholes(stage: Dictionary, details: Dictionary, used_edges: D
 
 
 func _build_road_curbs_and_colliders() -> void:
-	lamp_indices = _collect_lamp_indices()
+	var lamps := RoadLamps.new()
 	var road_st := SurfaceTool.new()
 	road_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
@@ -1469,9 +1487,6 @@ func _build_road_curbs_and_colliders() -> void:
 	var deck_skirt_st := SurfaceTool.new()
 	deck_skirt_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	var curb_w := 1.4
-	var wall_offset := road_half_width + curb_w
-
 	var block_st := SurfaceTool.new()
 	block_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var block_mat := ShaderMaterial.new()
@@ -1489,7 +1504,9 @@ func _build_road_curbs_and_colliders() -> void:
 				if int(slot) >= 0 and int(slot) < _race_blocks.size():
 					_race_blocks[int(slot)] = 1
 		else:
-			has_drive_area = _build_drive_area(file, rail_st, wall_col_st, block_st, magic == "XDA3")
+			has_drive_area = _build_drive_area(
+				file, curb_st, rail_st, wall_col_st, block_st, magic == "XDA3", lamps
+			)
 	var open_stages: Array = []
 	if has_drive_area:
 		open_stages = _read_stage_network().get("stages", [])
@@ -1499,10 +1516,10 @@ func _build_road_curbs_and_colliders() -> void:
 		# Close the absolute ends only, leaving all six grid slots and the full runoff.
 		for idx in [0, samples.size() - 1]:
 			var p := get_sample_pos(idx)
-			var end_woff := get_sample_half_width(idx) + curb_w
+			var end_woff := get_sample_half_width(idx) + CURB_WIDTH
 			var side := get_sample_right(idx) * end_woff * (1.0 if idx == 0 else -1.0)
 			_append_boundary(block_st, wall_col_st, p - side, p + side, -end_woff, true)
-	var surface_data := _build_road_lighting()
+	var surface_data := _build_road_lighting(lamps)
 	var wall_col_h := 5.0
 	var bridge_section := 0
 	var details := _stage_details(_race_blocks) if not _race_blocks.is_empty() else (
@@ -1525,8 +1542,8 @@ func _build_road_curbs_and_colliders() -> void:
 		var sb := float(b["s"])
 		var hw_a := get_sample_half_width(i)
 		var hw_b := get_sample_half_width(i + 1)
-		var wall_off_a := hw_a + curb_w
-		var wall_off_b := hw_b + curb_w
+		var wall_off_a := hw_a + CURB_WIDTH
+		var wall_off_b := hw_b + CURB_WIDTH
 		var uv2_a := Vector2(hw_a, get_sample_lane_sig(i))
 		var uv2_b := Vector2(hw_b, get_sample_lane_sig(i + 1))
 		# Only the underside casts shadows. Keep it local to each shadow cascade
@@ -2011,14 +2028,17 @@ func update_road_lights() -> void:
 		for car in light_cars:
 			if not is_instance_valid(car) or not car.is_visible_in_tree():
 				continue
-			var axis := car.road_light_axis()
+			# Match the rendered car between physics ticks, especially at racing speed.
+			var xf := car.get_global_transform_interpolated()
+			var axis := car.road_light_axis(-xf.basis.z)
 			if not car.is_player and camera != null:
-				var dist := car.global_position.distance_to(camera.global_position)
+				var dist := xf.origin.distance_to(camera.global_position)
 				if dist >= 110.0:
 					continue
 				axis.z *= 1.0 - smoothstep(75.0, 110.0, dist)
-			_light_origins[count] = car.road_light_origin()
+			_light_origins[count] = car.road_light_origin(xf.origin)
 			_light_axes[count] = axis
+			_car_half_extents[count] = car.get_obb_half_extents()
 			count += 1
 			if count == MAX_LIGHT_CARS:
 				break
@@ -2028,6 +2048,7 @@ func update_road_lights() -> void:
 		if count > 0:
 			mat.set_shader_parameter("light_origins", _light_origins)
 			mat.set_shader_parameter("light_axes", _light_axes)
+			mat.set_shader_parameter("car_half_extents", _car_half_extents)
 	_light_count = count
 
 
@@ -2972,92 +2993,65 @@ func _add_tunnel_portal(
 	add_child(portal)
 
 
-func _build_streetlamps(data: PackedColorArray) -> void:
-	var lamp_xforms: Array[Transform3D] = []
-	var bulb_xforms: Array[Transform3D] = []
-	var flare_xforms: Array[Transform3D] = []
-	var use_a8_lamp := _prop_protos.has("streetlamp_modern")
+func _build_streetlamps(data: PackedColorArray, lamps: RoadLamps) -> void:
 	for i in lamp_indices:
-		var s: Dictionary = samples[i]
-		var p := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET, float(s["z"]))
-		var r := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
-		var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
-		var b_fwd := Basis.looking_at(fwd, Vector3.UP)
-		var b_perp := Basis.looking_at(r, Vector3.UP)
-		var hw_i := get_sample_half_width(i)
-		for side_v in [-1.0, 1.0]:
-			var side: float = float(side_v)
-			var base: Vector3 = p + r * (side * (hw_i + 1.52))
-			if at_open_junction(base, 1.0):
+		var pos := get_sample_pos(i)
+		var right := get_sample_right(i)
+		for side: int in [-1, 1]:
+			var inward := -right * side
+			var edge := pos - inward * (get_sample_half_width(i) + CURB_WIDTH)
+			# Keep the entire mounting bracket out of open junctions.
+			var base := edge - inward * RoadLamps.SETBACK
+			if has_drive_area and is_within_stage_corridor(base.x, base.z, 0.8 + RoadLamps.SETBACK, 2.55):
 				continue
-			if use_a8_lamp:
-				# streetlamp_modern.glb arms span +-Z; b_perp aligns +-Z across the road
-				lamp_xforms.append(Transform3D(b_perp.scaled(Vector3.ONE * 0.92), base))
-				var h_in := base - r * (side * 1.475) + Vector3(0.0, 7.18, 0.0)
-				var h_out := base + r * (side * 1.475) + Vector3(0.0, 7.18, 0.0)
-				flare_xforms.append(Transform3D(Basis.IDENTITY, h_in))
-				flare_xforms.append(Transform3D(Basis.IDENTITY, h_out))
-			else:
-				lamp_xforms.append(Transform3D(b_fwd, base + Vector3(0.0, 4.1, 0.0)))
-				var bpos := base - r * (side * 1.6) + Vector3(0.0, 8.15, 0.0)
-				bulb_xforms.append(Transform3D(b_fwd, bpos))
-				flare_xforms.append(Transform3D(Basis.IDENTITY, bpos))
+			lamps.place(edge, inward)
 			if not is_stage_track:
-				_bake_pool(data, i, 0 if side < 0.0 else 1, 23.0)
+				_bake_pool(data, i, 0 if side < 0 else 1, RoadLamps.REACH)
 		if is_stage_track:
-			_bake_pool(data, i, 2, 23.0)
+			_bake_pool(data, i, 2, RoadLamps.REACH)
 
-	if use_a8_lamp:
-		_emit_prop_multimesh("HuandaoA8Streetlamps", "streetlamp_modern", lamp_xforms, false)
-	elif not lamp_xforms.is_empty():
-		var pole_m := CylinderMesh.new()
-		pole_m.top_radius = 0.11
-		pole_m.bottom_radius = 0.16
-		pole_m.height = 8.2
-		pole_m.radial_segments = 6
-		pole_m.material = _mats["steel"]
-		_add_multimesh("HuandaoLampPoles", pole_m, lamp_xforms, false)
+	if lamps.placements.is_empty():
+		return
+	var lamp_mat := ShaderMaterial.new()
+	lamp_mat.shader = preload("res://shaders/stage_lamp.gdshader")
+	_mats["streetlamp"] = lamp_mat
+	var mesh := lamps.make_mesh()
+	mesh.surface_set_material(0, lamp_mat)
+	var flare := _make_streetlamp_flare()
+	var low := GameState.get_scatter_quality() == "low"
+	var cells := _prop_cells(lamps.placements)
+	for key: Vector2i in cells:
+		var group: Array[Transform3D] = cells[key]
+		var poles := _add_multimesh("Streetlamps_%d_%d" % [key.x, key.y], mesh, group, false)
+		poles.visibility_range_end = 420.0 if low else 600.0
+		poles.visibility_range_end_margin = 35.0
+		poles.lod_bias = 0.5
+		# Off-screen and distant cells never submit transparent quads.
+		var heads: Array[Transform3D] = []
+		for xf in group:
+			heads.append(Transform3D(Basis.IDENTITY, xf * RoadLamps.LENS))
+		var glow := _add_multimesh("LampFlares_%d_%d" % [key.x, key.y], flare, heads, false)
+		glow.visibility_range_end = 270.0 if low else 380.0
+		glow.visibility_range_end_margin = 25.0
+		glow.visible = _lights_factor > 0.02
+		_night_flares.append(glow)
 
-		var bulb_m := BoxMesh.new()
-		bulb_m.size = Vector3(1.1, 0.22, 0.45)
-		bulb_m.material = _mats["lamp_bulb"]
-		_add_multimesh("HuandaoLampBulbs", bulb_m, bulb_xforms, false)
 
-	_build_night_streetlamp_fx(flare_xforms)
-
-
-func _build_night_streetlamp_fx(flare_xforms: Array[Transform3D]) -> void:
-	if not flare_xforms.is_empty():
-		var flare_mat := StandardMaterial3D.new()
-		var ftex_path := "%s/fx_night_flare.png" % ENV_TEX_DIR
-		if ResourceLoader.exists(ftex_path):
-			flare_mat.albedo_texture = load(ftex_path) as Texture2D
-		flare_mat.albedo_color = Color(1.16, 0.90, 0.54)
-		flare_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		flare_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		flare_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-		# Fog adds a non-black rectangle to the additive billboard at sunset.
-		flare_mat.disable_fog = true
-		flare_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-		flare_mat.no_depth_test = false
-		flare_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-		_night_flare_mat = flare_mat
-
-		var fm := QuadMesh.new()
-		fm.size = Vector2(3.65, 4.15)
-		fm.material = flare_mat
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = fm
-		mm.instance_count = flare_xforms.size()
-		for idx in range(flare_xforms.size()):
-			mm.set_instance_transform(idx, flare_xforms[idx])
-		_night_flare_mm = MultiMeshInstance3D.new()
-		_night_flare_mm.name = "HuandaoNightLampFlares"
-		_night_flare_mm.multimesh = mm
-		_night_flare_mm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_night_flare_mm.visible = _is_night_mode
-		add_child(_night_flare_mm)
+func _make_streetlamp_flare() -> QuadMesh:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = _load_tex("fx_night_flare.png")
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	# Fog adds a non-black rectangle to the additive billboard at sunset.
+	mat.disable_fog = true
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_night_flare_mat = mat
+	var quad := QuadMesh.new()
+	quad.size = Vector2(3.3, 2.6)
+	quad.material = mat
+	return quad
 
 
 func set_night_mode(is_night: bool) -> void:
@@ -3076,17 +3070,17 @@ func apply_time_of_day(state: Dictionary) -> void:
 	var wet := clampf(float(state.get("road_wetness", 0.0)), 0.0, 1.0)
 	var rain_zenith := state.get("rain_sky_zenith", Color(0.18, 0.22, 0.32)) as Color
 	var rain_horizon := state.get("rain_sky_horizon", Color(0.46, 0.44, 0.50)) as Color
+	var show_fx := lf > 0.02
+	if show_fx != (_lights_factor > 0.02):
+		for glow in _night_flares:
+			glow.visible = show_fx
 	_lights_factor = lf
 	_rain_wetness = wet
-	_is_night_mode = lf >= 0.5
-	var show_fx := lf > 0.02
 
 	if _mats.has("streetlamp"):
 		_mats["streetlamp"].set_shader_parameter("lights", lf)
-	if _night_flare_mm != null and is_instance_valid(_night_flare_mm):
-		_night_flare_mm.visible = show_fx
 	if _night_flare_mat != null:
-		_night_flare_mat.albedo_color = Color(1.16 * lf, 0.90 * lf, 0.54 * lf)
+		_night_flare_mat.albedo_color = Color(1.06 * lf, 0.89 * lf, 0.66 * lf)
 
 	for asphalt in _road_materials:
 		asphalt.set_shader_parameter("sheen", sheen)
@@ -3095,10 +3089,6 @@ func apply_time_of_day(state: Dictionary) -> void:
 		asphalt.set_shader_parameter("rain_ripple_strength", _rain_ripple_strength * wet)
 		asphalt.set_shader_parameter("rain_sky_zenith", rain_zenith)
 		asphalt.set_shader_parameter("rain_sky_horizon", rain_horizon)
-
-	var bulb := _mats.get("lamp_bulb") as StandardMaterial3D
-	if bulb != null:
-		bulb.emission_energy_multiplier = lerpf(1.6, 4.5, lf)
 
 	var start_b := _mats.get("start_banner") as StandardMaterial3D
 	if start_b != null:
@@ -3136,9 +3126,8 @@ func apply_time_of_day(state: Dictionary) -> void:
 	if _tunnel_guide_mat != null:
 		_tunnel_guide_mat.emission_energy_multiplier = lerpf(1.4, 2.8, lf)
 
-	for cmat in _chevron_glow_mats:
-		if cmat != null:
-			cmat.emission_energy_multiplier = lerpf(0.65, 2.5, lf)
+	if _mats.has("chevron"):
+		_mats["chevron"].set_shader_parameter("lights", lf)
 
 
 ## Adjusts near-camera puddle raindrop ripple detail per graphics quality profile (0 on low).
@@ -3162,96 +3151,114 @@ func is_position_in_tunnel(pos: Vector3, hint_idx: int = -1) -> bool:
 	return (dx * dx + dz * dz) <= (hw * hw)
 
 
-func _make_chevron_tex(turn_right: bool) -> ImageTexture:
-	var w := 64
-	var h := 32
-	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
-	var bg := Color(0.08, 0.09, 0.11, 1.0)
-	var fg := Color(1.0, 0.78, 0.10, 1.0)
-	var half_h := float(h - 1) * 0.5
-	for y in range(h):
-		var dy := absf(float(y) - half_h)
-		for x in range(w):
-			var ux := float(x) if turn_right else float(w - 1 - x)
-			var phase := fposmod(ux + dy * 1.05, 22.0)
-			img.set_pixel(x, y, fg if phase < 10.5 else bg)
-	return ImageTexture.create_from_image(img)
+# Stage points are spaced about 5 m apart. Measure a whole 30 m turn so a
+# single kink doesn't trigger a warning or flip the arrows in an S-bend.
+func _collect_stage_chevrons() -> Array:
+	var signs := []
+	var last_s := -INF
+	for i in range(start_sample_idx + 4, finish_sample_idx - 3):
+		var s := get_sample_distance(i)
+		if s - last_s < 9.0:
+			continue
+		var bend := get_sample_fwd(i - 3).signed_angle_to(get_sample_fwd(i + 3), Vector3.UP)
+		if absf(bend) < deg_to_rad(20.0):
+			continue
+		var side := int(signf(bend)) # positive yaw turns left, outside on the right
+		var local := get_sample_fwd(i - 1).signed_angle_to(get_sample_fwd(i + 1), Vector3.UP)
+		if local * side < deg_to_rad(2.0):
+			continue
+		signs.append([i, side])
+		last_s = s
+	return signs
 
 
 func _build_curve_chevrons() -> void:
-	_chevron_glow_mats.clear()
-	if _stage_chevrons.is_empty() or samples.is_empty():
-		return
-	var post_xforms: Array[Transform3D] = []
-	var board_xforms: Array[Transform3D] = []
-	var right_turn_xforms: Array[Transform3D] = []
-	var left_turn_xforms: Array[Transform3D] = []
+	var boards: Array[Transform3D] = []
+	for cv in stage_meta.get("chevrons", []):
+		var i := int(cv[0])
+		var side := int(cv[1])
+		var outward := get_sample_right(i) * side
+		var edge := get_sample_pos(i) + outward * (get_sample_half_width(i) + CURB_WIDTH)
+		# Toe the face towards the driving line so the next board stays visible.
+		var face := (-get_sample_fwd(i) - outward * 0.72).normalized()
+		boards.append(_chevron_transform(edge, outward, face, side > 0))
+	_build_chevron_meshes(boards)
 
-	for cv_var in _stage_chevrons:
-		var cv: Array = cv_var
-		if cv.size() < 2:
+
+# In free roam several routes share asphalt. Follow the actual perimeter once
+# so signs never straddle an open junction or double up on a shared section.
+func _build_roam_chevrons(points: PackedVector3Array, flags: PackedByteArray) -> void:
+	var boards: Array[Transform3D] = []
+	var distance := INF
+	var run := 0
+	for i in range(flags.size() - 1):
+		if flags[i] != 1:
+			run = 0
+			distance = INF
 			continue
-		var idx := clampi(int(cv[0]), 0, samples.size() - 1)
-		var side := float(cv[1])  # -1 left outer (turn right), +1 right outer (turn left)
-		var s: Dictionary = samples[idx]
-		var p := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET, float(s["z"]))
-		var r := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
-		var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
-		var base_pos := p + r * (side * (get_sample_half_width(idx) + 1.56))
-		# Face oncoming traffic (-fwd) angled slightly inward toward road center for crystal-clear reading
-		var face_dir := (-fwd - r * (side * 0.24)).normalized()
-		var b := Basis.looking_at(face_dir, Vector3.UP)
-		post_xforms.append(Transform3D(b, base_pos + Vector3(0.0, 1.15, 0.0)))
-		board_xforms.append(Transform3D(b, base_pos + Vector3(0.0, 1.78, 0.0)))
-		var plate_xf := Transform3D(b, base_pos + face_dir * 0.075 + Vector3(0.0, 1.78, 0.0))
-		if side < 0.0:
-			right_turn_xforms.append(plate_xf)
-		else:
-			left_turn_xforms.append(plate_xf)
-
-	if post_xforms.is_empty():
-		return
-
-	var post_m := BoxMesh.new()
-	post_m.size = Vector3(0.14, 2.3, 0.14)
-	post_m.material = _mats["steel"]
-	_add_multimesh("CurveChevronPosts", post_m, post_xforms, false)
-
-	var board_mat := StandardMaterial3D.new()
-	board_mat.albedo_color = Color(0.10, 0.12, 0.15, 1.0)
-	board_mat.roughness = 0.55
-	board_mat.metallic = 0.22
-	var board_m := BoxMesh.new()
-	board_m.size = Vector3(1.92, 1.06, 0.12)
-	board_m.material = board_mat
-	_add_multimesh("CurveChevronBoards", board_m, board_xforms, false)
-
-	for pair in [
-		["CurveChevronRight", right_turn_xforms, true],
-		["CurveChevronLeft", left_turn_xforms, false],
-	]:
-		var xfs: Array[Transform3D] = pair[1]
-		if xfs.is_empty():
+		run += 1
+		if run < 8:
 			continue
-		var tex := _make_chevron_tex(bool(pair[2]))
-		var glow_mat := StandardMaterial3D.new()
-		glow_mat.albedo_texture = tex
-		glow_mat.emission_enabled = true
-		glow_mat.emission_texture = tex
-		glow_mat.emission_energy_multiplier = 0.75
-		glow_mat.roughness = 0.35
-		glow_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-		_chevron_glow_mats.append(glow_mat)
-		var qm := QuadMesh.new()
-		qm.size = Vector2(1.74, 0.88)
-		qm.material = glow_mat
-		# QuadMesh faces +Z by default, while Basis.looking_at(face_dir) points -Z along face_dir; rotate 180° around Y.
-		var rot_y := Basis(Vector3.UP, PI)
-		var oriented: Array[Transform3D] = []
-		oriented.resize(xfs.size())
-		for i in range(xfs.size()):
-			oriented[i] = Transform3D(xfs[i].basis * rot_y, xfs[i].origin)
-		_add_multimesh(str(pair[0]), qm, oriented, false)
+		# Four uninterrupted rail segments on either side. The deck is to
+		# the left of each directed segment, so only left turns are outside.
+		var mid := i - 3
+		distance += points[mid - 1].distance_to(points[mid])
+		if distance < 10.0:
+			continue
+		var a := points[mid] - points[mid - 4]
+		var b := points[mid + 4] - points[mid]
+		a.y = 0.0
+		b.y = 0.0
+		var bend := a.signed_angle_to(b, Vector3.UP)
+		if bend < deg_to_rad(11.0) or bend > deg_to_rad(47.0):
+			continue
+		var prev := points[mid] - points[mid - 1]
+		var next := points[mid + 1] - points[mid]
+		prev.y = 0.0
+		next.y = 0.0
+		var local := prev.signed_angle_to(next, Vector3.UP)
+		if local < deg_to_rad(0.5) or local > deg_to_rad(24.0):
+			continue
+		var tangent := (prev.normalized() + next.normalized()).normalized()
+		boards.append(_chevron_transform(points[mid], tangent.cross(Vector3.UP), -tangent, true))
+		distance = 0.0
+	_build_chevron_meshes(boards)
+
+
+func _chevron_transform(edge: Vector3, outward: Vector3, face: Vector3, left: bool) -> Transform3D:
+	# The shader draws a right arrow along local +X. Roll the whole board for
+	# a left turn. Its reverse naturally reads the other way in free roam.
+	var basis := Basis.looking_at(face, Vector3.UP, true)
+	if left:
+		basis = Basis(-basis.x, -basis.y, basis.z)
+	var setback := 0.32 + CHEVRON_SIZE.x * 0.5 * absf(basis.x.dot(outward))
+	return Transform3D(basis, edge + outward * setback + Vector3.UP * CHEVRON_HEIGHT)
+
+
+func _build_chevron_meshes(boards: Array[Transform3D]) -> void:
+	if boards.is_empty():
+		return
+	var posts: Array[Transform3D] = []
+	var post_height := CHEVRON_HEIGHT - CHEVRON_SIZE.y * 0.5 + 0.15
+	for board in boards:
+		for side: int in [-1, 1]:
+			var pos := board.origin + board.basis.x * (side * CHEVRON_SIZE.x * 0.32)
+			pos.y += post_height * 0.5 - CHEVRON_HEIGHT
+			posts.append(Transform3D(board.basis, pos))
+	var post := BoxMesh.new()
+	post.size = Vector3(0.15, post_height, 0.13)
+	post.material = _mats["steel"]
+	_add_multimesh("CurveChevronPosts", post, posts, false)
+
+	var mat := ShaderMaterial.new()
+	mat.shader = preload("res://shaders/curve_chevron.gdshader")
+	mat.set_shader_parameter("board_size", Vector2(CHEVRON_SIZE.x, CHEVRON_SIZE.y))
+	mat.set_shader_parameter("two_way", not is_stage_track)
+	_mats["chevron"] = mat
+	var board := BoxMesh.new()
+	board.size = CHEVRON_SIZE
+	board.material = mat
+	_add_multimesh("CurveChevronBoards", board, boards, false)
 
 
 func _build_stage_start_finish_furniture() -> void:
@@ -3274,12 +3281,8 @@ func _build_stage_start_finish_furniture() -> void:
 	_emit_prop_multimesh("StageRaceBanners", "race_banner_chn", banner_xforms, false)
 
 
-func _build_race_furniture() -> void:
-	# Authentic A8 racing concrete barriers, metallic mesh fences & festive banners at iconic race zones.
-	var barrier_xforms: Array[Transform3D] = []
-	var fence_xforms: Array[Transform3D] = []
-	var banner_xforms: Array[Transform3D] = []
-
+func _race_barrier_samples() -> Dictionary:
+	var barriers := {}
 	var finish_idx := get_finish_sample_index()
 	# Concrete red/white chevron barriers along outer shoulders of key corners & start/finish corridors
 	var barrier_spans := [
@@ -3306,17 +3309,24 @@ func _build_race_furniture() -> void:
 			if cs - last_bs < spacing:
 				continue
 			last_bs = cs
-			var p := Vector3(float(s["x"]), float(s["y"]) + TRACK_Y_OFFSET, float(s["z"]))
-			var r := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
-			var fwd := Vector3(float(s["fx"]), 0.0, float(s["fz"])).normalized()
-			var b_mat := Basis.looking_at(fwd, Vector3.UP).scaled(Vector3(0.88, 0.88, 0.96))
-			var sides := [-1.0, 1.0] if side_mode == 0 else [float(side_mode)]
-			var hw_i := get_sample_half_width(i)
-			for sv in sides:
-				var sd: float = float(sv)
-				var pos := p + r * (sd * (hw_i + 2.08))
-				if not at_open_junction(pos, 6.0):
-					barrier_xforms.append(Transform3D(b_mat, pos))
+			barriers[i] = side_mode
+	return barriers
+
+
+func _build_race_furniture(barriers: Dictionary) -> void:
+	var barrier_xforms: Array[Transform3D] = []
+	var fence_xforms: Array[Transform3D] = []
+	var banner_xforms: Array[Transform3D] = []
+	var finish_idx := get_finish_sample_index()
+	for i: int in barriers:
+		var side_mode: int = barriers[i]
+		var b_mat := Basis.looking_at(get_sample_fwd(i), Vector3.UP).scaled(Vector3(0.88, 0.88, 0.96))
+		for side: int in [-1, 1]:
+			if side_mode != 0 and side_mode != side:
+				continue
+			var pos := get_sample_pos(i) + get_sample_right(i) * (side * (get_sample_half_width(i) + 2.08))
+			if not at_open_junction(pos, 6.0):
+				barrier_xforms.append(Transform3D(b_mat, pos))
 
 	# Metal spectator mesh fences flanking Start & Finish gantries
 	var fence_spans := [
@@ -3439,7 +3449,7 @@ func _add_gantry(idx: int, title: String, banner_mat: Material) -> void:
 
 func _add_multimesh(
 	node_name: String, mesh: Mesh, xforms: Array[Transform3D], cast_shadow: bool
-) -> void:
+) -> MultiMeshInstance3D:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.mesh = mesh
@@ -3455,6 +3465,7 @@ func _add_multimesh(
 		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	)
 	add_child(mmi)
+	return mmi
 
 
 func _push_up_quad_uv(
