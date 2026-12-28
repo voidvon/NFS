@@ -183,7 +183,7 @@ func _ready() -> void:
 	_on_time_mode_changed(GameState.time_of_day)
 
 	if OS.has_feature("web"):
-		await WebDriveWarmup.run(_world, _huandao, _player_car, _camera)
+		await WebDriveWarmup.run(_world, _huandao, _player_car, _camera, _hud)
 		if not is_inside_tree():
 			return
 

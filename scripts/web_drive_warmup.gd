@@ -7,7 +7,8 @@ const MAX_PREVIEW_DISTANCE := 1550.0
 
 
 static func run(
-	world: XiamenWorldManager, track: HuandaoTrackBuilder, player: ArcadeCar, camera: Camera3D
+	world: XiamenWorldManager, track: HuandaoTrackBuilder, player: ArcadeCar,
+	camera: ChaseCamera, hud: RacingHud
 ) -> void:
 	if not LoadingOverlay.is_showing() or track.samples.is_empty() or not player:
 		return
@@ -19,6 +20,14 @@ static func run(
 	preview.far = camera.far * 1.25
 	world.add_child(preview)
 	var samples := _material_samples(world, track, player)
+	# Airflow uses INSTANCE_ID, so a plain material quad misses its WebGL program.
+	var airflow := MultiMeshInstance3D.new()
+	airflow.multimesh = camera._airflow.multimesh
+	airflow.material_override = camera._airflow_material
+	airflow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	airflow.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	airflow.position = Vector3(0, -1, -10)
+	samples.add_child(airflow)
 	preview.add_child(samples)
 
 	# Keep the starting grid fixed, including free roam with auto-acceleration.
@@ -64,6 +73,8 @@ static func run(
 		for light in lights:
 			light.visible = at_grid and i % 2 == 0
 		track.update_tunnel_lights(preview.global_position - preview.global_basis.z * 14.0)
+		if i == 0:
+			hud.warmup_boost_layers()
 		await RenderingServer.frame_post_draw
 		await tree.process_frame
 

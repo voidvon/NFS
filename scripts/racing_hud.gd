@@ -270,9 +270,19 @@ func _make_boost_layer(layer_name: String, shader: Shader) -> ColorRect:
 	return layer
 
 
+func warmup_boost_layers() -> void:
+	# Draw once under the loading overlay without advancing the boost animation.
+	_set_boost_layers_visible(true)
+	RenderingServer.frame_post_draw.connect(_set_boost_layers_visible.bind(false), CONNECT_ONE_SHOT)
+
+
+func _set_boost_layers_visible(enabled: bool) -> void:
+	_boost_streaks.visible = enabled
+	_boost_blur.visible = enabled and GameState.graphics_quality != GameState.GRAPHICS_QUALITY_LOW
+
+
 func _update_boost_effect(delta: float) -> void:
-	_boost_streaks.visible = _boost_alpha > 0.0
-	_boost_blur.visible = _boost_streaks.visible and GameState.graphics_quality != GameState.GRAPHICS_QUALITY_LOW
+	_set_boost_layers_visible(_boost_alpha > 0.0)
 	if not _boost_streaks.visible:
 		_boost_travel = 0.0
 		return
