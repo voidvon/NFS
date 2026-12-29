@@ -1166,10 +1166,11 @@ func _sample_nfs17_accel_kph_s(v_kph_scaled: float) -> float:
 	return 0.0
 
 
-## Exact NFS17 DriftController (`0xf6060..0xf6e4e`):
+## Exact NFS17 DriftController (`0xf04cc..0xf1120`):
 ## - Press opens 0.75s steering window; enters drift immediately once steering & speed > 10 m/s
 ## - Hold keeps drift_factor = 1.0 (auto-exits only if straightened < 5 deg for 1.0s past 1.0s min hold)
-## - Release smoothly cubic-Hermite fades drift_factor -> 0.0 at CarRegainGripRate (0.9/s)
+## - All exits (release, straightened, low speed, airborne, collision > 15 m/s) smoothly cubic-Hermite
+##   fade drift_factor -> 0.0 at CarRegainGripRate (0.9/s -> 1.11s)
 func _update_drift_controller(delta: float, raw_drift_btn: bool, slip_abs_deg: float, steer_intent: float = 0.0) -> void:
 	var grounded := is_on_floor()
 	if grounded:
@@ -1177,8 +1178,9 @@ func _update_drift_controller(delta: float, raw_drift_btn: bool, slip_abs_deg: f
 	else:
 		_air_time += delta
 
-	var can_drift_speed := _v_long > _tw_drift_min_speed and not _is_reversing
-	var has_steer := absf(_steer_input) > 0.015 or absf(steer_intent) > 0.05
+	var speed_si_now := sqrt(_v_long * _v_long + _v_lat * _v_lat)
+	var can_drift_speed := _v_long > 0.0 and speed_si_now > _tw_drift_min_speed and not _is_reversing
+	var has_steer := absf(_steer_input) > 0.001 or absf(steer_intent) > 0.05
 	var pressed_now := raw_drift_btn and not _drift_btn_prev
 	var released_now := (not raw_drift_btn) and _drift_btn_prev
 	_drift_btn_prev = raw_drift_btn
@@ -1197,7 +1199,7 @@ func _update_drift_controller(delta: float, raw_drift_btn: bool, slip_abs_deg: f
 			_drift_steer_window_timer = maxf(0.0, _drift_steer_window_timer - delta)
 			if raw_drift_btn and has_steer and can_drift_speed and grounded:
 				_start_drift()
-		elif raw_drift_btn and (absf(_steer_input) > 0.03 or absf(steer_intent) > 0.05) and can_drift_speed and grounded and drift_factor < 0.25:
+		elif raw_drift_btn and has_steer and can_drift_speed and grounded and drift_factor < 0.25:
 			# Allows continuous hold into a bend to initiate drift seamlessly on turn-in.
 			_start_drift()
 
@@ -1211,18 +1213,16 @@ func _update_drift_controller(delta: float, raw_drift_btn: bool, slip_abs_deg: f
 				else:
 					_drift_continue_timer -= delta
 					if _drift_continue_timer <= 0.0:
-						_begin_drift_fade_out(true)
+						_begin_drift_fade_out(false)
 			else:
 				_drift_continue_timer = 0.0
 
 		if (not can_drift_speed) or (_air_time > _tw_drift_max_air_time) or _drift_collision_cancel:
-			_begin_drift_fade_out(true)
+			_begin_drift_fade_out(false)
 	elif _drift_fade_dur > 0.0:
-		# Speed up grip regain cleanly if player actively counter-steers or straightens out.
-		var speed_mult := 1.55 if (slip_abs_deg < 8.0 or absf(_steer_input) < 0.06) else 1.0
-		_drift_fade_t += delta * speed_mult
+		# Exact NFS17 CarRegainGripRate cubic Hermite fade (`0xf0a54..0xf0b28`: 2u^3 - 3u^2 + 1)
+		_drift_fade_t += delta
 		var u := clampf(_drift_fade_t / _drift_fade_dur, 0.0, 1.0)
-		# Cubic Hermite ease-out (matches `0xf65f9..0xf6695`: 2u^3 - 3u^2 + 1)
 		var h := (2.0 * u * u * u) - (3.0 * u * u) + 1.0
 		drift_factor = _drift_fade_start * h
 		if u >= 1.0:
@@ -1236,7 +1236,7 @@ func _start_drift() -> void:
 	_drift_active = true
 	drift_factor = 1.0
 	_drift_steer_window_timer = 0.0
-	_drift_min_hold_timer = 0.55
+	_drift_min_hold_timer = 1.0
 	_drift_continue_timer = 0.0
 	_drift_fade_dur = 0.0
 	_drift_collision_cancel = false
@@ -1305,50 +1305,25 @@ func _physics_process(delta: float) -> void:
 		# 1:1 NFS17 AccelerometerControlScheme (`0xf5726`): direct write, zero lag, zero double-mapping!
 		_steer_input = clampf(raw_steer, -1.0, 1.0)
 	else:
-		# Digital keyboard & touch buttons ONLY (mobile Tilt uses analog_steer_direct above):
-		# - Normal grip: exact NFS17 PointerControlScheme (Rise 2.0/s, Return 4.48/s, Low/High InputMap)
-		# - Initiating / holding same-side drift (Space + Arrow): snappy rise (3.2/s) + responsive drift curve
-		#   so even a brief simultaneous tap of Space + direction kicks the tail out effortlessly.
-		# - Counter-steering an active drift (e.g. Left drift + Right key): gentle concave curve (DriftDamping 0.80
-		#   + HighSpeed InputMap) & slower opposite climb so short taps trim the drift angle smoothly and only a
-		#   sustained hold transitions to an opposite-direction drift.
-		var cur_slip := get_slip_angle_deg()
-		var drift_intent := maxf(drift_factor, 1.0 if (raw_drift_btn and _v_long > _tw_drift_min_speed) else 0.0)
+		# Exact NFS17 PointerControlScheme (`0x132a44..0x132e00` + `0x133e58`) for digital keyboard & touch buttons:
+		# - Same-sign hold climbs at RiseRate (2.0/s); opposite-sign hold crosses zero at OppositeSignRiseRate (4.48/s);
+		#   release decays smoothly toward 0 at FallRate (1.0/s).
+		# - DriftDamping (0.80) scales raw steering unconditionally during drift before evaluating the
+		#   speed-blended LowSpeed/HighSpeed (32..64 km/h) piecewise steering map.
 		var target_dig := signf(raw_steer) if absf(raw_steer) > 0.02 else 0.0
-		var counter_target := (
-			drift_factor > 0.15
-			and absf(target_dig) > 0.01
-			and cur_slip * target_dig < -3.0
-		)
-		if absf(target_dig - _digital_steer_raw) > 0.0001:
-			var step_dir := signf(target_dig - _digital_steer_raw)
-			var moving_toward_zero := (_digital_steer_raw * step_dir < -0.0001)
-			var rate := _tw_ptr_opp_rise_rate if moving_toward_zero else _tw_ptr_rise_rate
-			if not moving_toward_zero:
-				if counter_target:
-					rate *= 0.65
-				elif drift_intent > 0.2:
-					rate = maxf(rate, 3.2)
+		if absf(target_dig) > 0.001:
+			var crossing_zero := (_digital_steer_raw * target_dig < -0.0001)
+			var rate := _tw_ptr_opp_rise_rate if crossing_zero else _tw_ptr_rise_rate
 			_digital_steer_raw = move_toward(_digital_steer_raw, target_dig, rate * delta)
+		elif absf(_digital_steer_raw) > 0.0001:
+			_digital_steer_raw = move_toward(_digital_steer_raw, 0.0, _tw_ptr_fall_rate * delta)
 
 		var spd_t := clampf((pre_speed_si - 8.89) / 8.89, 0.0, 1.0)
-		var dig_sign := signf(_digital_steer_raw)
-		var abs_dig := absf(_digital_steer_raw)
-		# Continuous 0..1 blend: 0 = grip or same-direction drift entry, 1 = actively counter-steering a drift
-		var opp_slip := (-cur_slip * dig_sign) if abs_dig > 0.001 else 0.0
-		var counter_t := clampf((opp_slip - 2.0) / 10.0, 0.0, 1.0) * clampf(drift_factor * 1.4, 0.0, 1.0)
-
-		# Gentle NFS17 PointerControlScheme curve (used in grip and when counter-steering a drift)
-		var drift_damp := lerpf(1.0, _tw_ptr_drift_damping, drift_factor * counter_t)
-		var mapped_in := abs_dig * drift_damp
+		var drift_damp := lerpf(1.0, _tw_ptr_drift_damping, drift_factor)
+		var mapped_in := clampf(absf(_digital_steer_raw) * drift_damp, 0.0, 1.0)
 		var lo_val := _eval_piecewise(_tw_ptr_low_curve, mapped_in)
 		var hi_val := _eval_piecewise(_tw_ptr_high_curve, mapped_in)
-		var gentle_steer := lerpf(lo_val, hi_val, spd_t)
-
-		# Responsive drift-entry curve (used ONLY when initiating/deepening same-direction drift)
-		var entry_steer := maxf(gentle_steer, abs_dig * 0.56)
-		var entry_blend := drift_intent * (1.0 - counter_t)
-		_steer_input = dig_sign * lerpf(gentle_steer, entry_steer, entry_blend)
+		_steer_input = signf(_digital_steer_raw) * lerpf(lo_val, hi_val, spd_t)
 
 	# 2. Longitudinal Pedal / Brake-to-Stop / Reverse State Machine
 	# - auto_accelerate == true: matches NFS17 Mobile PlayerCarController (`0xf4e30..0xf5195`,
@@ -1985,7 +1960,7 @@ func _step_nfs17_substep(
 		var af := lerpf(1.0, _tw_drift_ang_factor, drift_factor)
 		tau_tires = (-_cg_to_front * f_f_lat + _cg_to_rear * f_r_lat) * af
 
-		# Exact NFS17 SteeringCorrectionTorque (`0x112c60`)
+		# Exact NFS17 SteeringCorrectionTorque (`0x10cfc0..0x10d1f4`)
 		var abs_steer := absf(_steer_input)
 		var steer_sign := signf(_steer_input)
 		var normal_tq := _eval_piecewise(_tw_steer_corr_curve, abs_steer) * (eff_throttle if not _is_reversing else 0.0)
@@ -1998,10 +1973,6 @@ func _step_nfs17_substep(
 				1.0
 			)
 			var ang_sc := lerpf(_tw_drift_min_tq_scale, _tw_drift_max_tq_scale, t_a)
-			# Analog/Tilt mode retains crisp counter-steer floor; digital buttons use exact NFS17 curve (0x112d88)
-			# so brief opposite taps gently reduce drift angle instead of whipping into an opposite drift.
-			if (analog_steer_direct or use_external_input) and _steer_input * nfs17_slip_deg > 0.02:
-				ang_sc = maxf(ang_sc, 0.72)
 			var drift_tq := in_sc * _car_drift_steer_tq_scale * ang_sc
 			tq_scale = lerpf(normal_tq, drift_tq, drift_factor)
 		tau_steer = steer_sign * tq_scale * norm_scaled_load * _max_steer_corr_torque
@@ -2080,9 +2051,11 @@ func _apply_nfs17_drift_assist(delta: float) -> void:
 	var desired := road_tan * (s * spd)
 	var diff := desired - vel_w
 	var impulse := diff * (_tw_drift_assist_scale * _mass_kg * 30.0 * delta)
+	# Frame-rate invariant clamp matching NFS17's 30 Hz physics cap (655 N*s per 1/30s tick)
+	var max_imp := _tw_drift_assist_max_imp * (30.0 * delta)
 	var mag := impulse.length()
-	if mag > _tw_drift_assist_max_imp:
-		impulse *= (_tw_drift_assist_max_imp / mag)
+	if mag > max_imp and mag > 0.0001:
+		impulse *= (max_imp / mag)
 	impulse *= drift_factor
 	var dv_w := impulse / _mass_kg
 	_v_long += dv_w.dot(fwd)
@@ -2099,6 +2072,28 @@ func get_mass_kg() -> float:
 
 func get_world_velocity_si() -> Vector3:
 	return get_forward_dir() * _v_long + get_right_dir() * _v_lat
+
+
+## Tactile speed dip, chassis suspension jolt & light SFX when sweeping soft road obstacles.
+func apply_soft_obstacle_hit(
+	speed_keep: float, jolt: float, sfx_intensity: float, side_sign: float
+) -> void:
+	if wreck != null:
+		return
+	var speed_sq := _v_long * _v_long + _v_lat * _v_lat
+	if speed_sq > 16.0:
+		var keep := clampf(speed_keep, 0.85, 1.0)
+		_v_long *= keep
+		_v_lat *= lerpf(keep, 1.0, 0.45)
+		var out_si := get_forward_dir() * _v_long + get_right_dir() * _v_lat
+		velocity.x = out_si.x / WORLD_SPEED_DIVISOR
+		velocity.z = out_si.z / WORLD_SPEED_DIVISOR
+	var spd_scale := clampf(sqrt(speed_sq) / 45.0, 0.25, 1.0)
+	_body_rate.x -= jolt * 1.45 * spd_scale
+	_body_rate.y -= jolt * 0.55 * spd_scale
+	_body_rate.z += side_sign * jolt * 1.30 * spd_scale
+	if is_player and sfx_intensity > 0.01:
+		impact_occurred.emit(clampf(sfx_intensity * lerpf(0.65, 1.15, spd_scale), 0.05, 0.33))
 
 
 ## Translates the car horizontally along the current road plane while stopping cleanly at
@@ -2269,7 +2264,7 @@ func apply_car_collision_impulse(
 		_body_rate.x += clampf(longitudinal * 0.065, -0.55, 0.55)
 		_body_rate.z += clampf(lateral * 0.08, -0.60, 0.60)
 		impact_occurred.emit(impact_pulse)
-		if closing > _tw_drift_cancel_col:
+		if _drift_active and closing > _tw_drift_cancel_col:
 			_drift_collision_cancel = true
 
 
@@ -2309,10 +2304,11 @@ func _resolve_contacts(delta: float, fwd: Vector3, pre_vel_si: Vector3) -> void:
 			var grace_w := clampf(_wall_contact_timer / 0.14, 0.0, 1.0)
 			_wall_contact_timer = maxf(0.0, _wall_contact_timer - delta)
 			# Smoothly tapered follow-through alignment right after a rail brush so heading never
-			# freezes abruptly on micro-gaps between 5m curved wall segments. Skip if steering away.
+			# freezes abruptly on micro-gaps between 5m curved wall segments. Skip if steering away
+			# or actively drifting so light scrapes do not keep pulling the car straight.
 			var right_now := get_right_dir()
 			var steering_away := (-right_now * _steer_input).dot(_wall_last_n) > 0.12
-			if not steering_away and _v_long > 4.0 and _wall_last_tan.length_squared() > 0.5:
+			if not steering_away and not _drift_active and _v_long > 4.0 and _wall_last_tan.length_squared() > 0.5:
 				if fwd.dot(_wall_last_n) < -0.02 and fwd.dot(_wall_last_tan) > 0.25:
 					var tan_yaw_g := atan2(-_wall_last_tan.x, -_wall_last_tan.z)
 					var yaw_err_g := wrapf(tan_yaw_g - _heading_rad, -PI, PI)
@@ -2366,8 +2362,13 @@ func _resolve_contacts(delta: float, fwd: Vector3, pre_vel_si: Vector3) -> void:
 		if approach_si > 7.0:
 			impact_pulse = maxf(impact_pulse, clampf((approach_si - 4.0) / 24.0, 0.12, 0.80))
 		_wall_impact_cooldown = 0.22
-	if approach_si > _tw_drift_cancel_col:
+	# Exact NFS17 RaycastCar::OnCollision (`0x10f514..0x10f5d8`):
+	# Only fresh contact (`0x3e9`) while actively drifting (`car+0x140`) with normal closing
+	# speed > DriftCancelCollisionForce (15.0 m/s = 54 km/h) triggers drift exit; continuing
+	# guardrail scrapes do not cancel drift.
+	if fresh_hit and _drift_active and approach_si > _tw_drift_cancel_col:
 		_drift_collision_cancel = true
+	var keeping_drift := _drift_active and not _drift_collision_cancel
 	_wall_scraping_prev = true
 	_wall_contact_timer = 0.14
 
@@ -2382,22 +2383,29 @@ func _resolve_contacts(delta: float, fwd: Vector3, pre_vel_si: Vector3) -> void:
 	var bounce_si := clampf(approach_si * 0.14 * bounce_t, 0.0, 2.0)
 
 	# Smooth rate-limited heading alignment toward the smoothed wall tangent (no single-frame
-	# +5..7.5 deg snaps, zero spin-out kick). Accounts for yaw already integrated by substeps.
+	# +5..7.5 deg snaps, zero spin-out kick). While actively drifting through a light scrape
+	# (below DriftCancelCollisionForce), soften alignment & yaw damping so the rail guides the
+	# car without abruptly erasing slip angle.
 	if _v_long > 3.5 and sin_theta < 0.82 and fwd.dot(_wall_last_n) < -0.015 and fwd.dot(align_tan) > 0.20:
 		var tan_yaw := atan2(-align_tan.x, -align_tan.z)
 		var yaw_err := wrapf(tan_yaw - _heading_rad, -PI, PI)
 		var max_align_rad_s := lerpf(1.9, 2.9, clampf(sin_theta / 0.65, 0.0, 1.0))
-		var align_omega := clampf(yaw_err * 7.2, -max_align_rad_s, max_align_rad_s)
+		var align_gain := 4.0 if keeping_drift else 7.2
+		if keeping_drift:
+			max_align_rad_s *= 0.45
+		var align_omega := clampf(yaw_err * align_gain, -max_align_rad_s, max_align_rad_s)
 		var already_omega := _yaw_rate if (_yaw_rate * yaw_err > 0.0) else 0.0
 		var extra_omega := align_omega - already_omega
 		if extra_omega * yaw_err > 0.0:
 			_heading_rad = wrapf(_heading_rad + extra_omega * delta, -PI, PI)
 		# Keep angular velocity continuous with alignment while damping rotation into the wall.
 		if _yaw_rate * yaw_err < 0.0:
-			_yaw_rate *= 0.25
-		_yaw_rate = lerpf(_yaw_rate, align_omega * 0.72, 1.0 - exp(-18.0 * delta))
+			_yaw_rate *= 0.60 if keeping_drift else 0.25
+		var yaw_lerp_rate := 10.0 if keeping_drift else 18.0
+		_yaw_rate = lerpf(_yaw_rate, align_omega * 0.72, 1.0 - exp(-yaw_lerp_rate * delta))
 	else:
-		_yaw_rate *= exp(-12.0 * delta)
+		var rail_yaw_damp := 5.0 if keeping_drift else 12.0
+		_yaw_rate *= exp(-rail_yaw_damp * delta)
 
 	var out_vel_si := wall_tan * keep_speed + raw_wall_n * bounce_si
 	var post_fwd := get_forward_dir()

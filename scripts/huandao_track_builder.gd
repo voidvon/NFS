@@ -3,6 +3,7 @@ extends Node3D
 
 const RoadPotholes := preload("res://scripts/road_potholes.gd")
 const RoadLamps := preload("res://scripts/road_lamps.gd")
+const RoadObstacles := preload("res://scripts/road_obstacles.gd")
 
 const TRACK_JSON_PATH: String = "res://resources/xiamen/huandao_main_track.json"
 const STAGE_NETWORK_JSON_PATH: String = "res://resources/xiamen/xiamen_track_network.json"
@@ -17,6 +18,8 @@ const TRACK_PROP_IDS: Array[String] = [
 const SEA_Y: float = -1.6
 const TRACK_Y_OFFSET: float = 0.18  # Keeps main corridor cleanly above all city road layers
 const CURB_WIDTH := 1.4
+const CURB_HEIGHT := 0.06
+const GUARDRAIL_LAYER := 1 << 2
 const CHEVRON_SIZE := Vector3(5.4, 2.65, 0.16)
 const CHEVRON_HEIGHT := 2.95
 const START_SAMPLE_IDX: int = 46  # Yanwu Bridge scenic start (full Twin Towers view ahead)
@@ -53,6 +56,7 @@ var has_drive_area := false
 var lamp_indices := PackedInt32Array()
 var _race_blocks := PackedByteArray()
 var potholes := RoadPotholes.new()
+var obstacles: RoadObstacles = null
 
 var _mats: Dictionary = {}
 var _prop_protos: Dictionary = {}  # id -> Array[Dictionary{mesh, xform, mat}]
@@ -237,6 +241,7 @@ func build_track() -> void:
 	_build_bridge_piers()
 	_build_race_furniture(barriers)
 	_build_start_and_finish_gantries()
+	_build_road_obstacles()
 
 
 func build_stage_track(stage_id: String, road_only: bool = false) -> bool:
@@ -265,6 +270,7 @@ func build_stage_track(stage_id: String, road_only: bool = false) -> bool:
 	_build_start_and_finish_gantries()
 	if not road_only:
 		_build_stage_start_finish_furniture()
+		_build_road_obstacles()
 	return true
 
 
@@ -632,7 +638,7 @@ func _read_stage_network() -> Dictionary:
 	return parsed
 
 
-## Queries continuous road elevation slope ahead of `world_pos` along `heading_xz`.
+## Queries slope and signed horizontal bend ahead of `world_pos` along `heading_xz`.
 ## Works on the active track (`samples`) AND on all 8 open Free Roam mountain/branch routes.
 func query_road_slope_lookahead(
 	world_pos: Vector3,
@@ -690,6 +696,8 @@ func _query_samples_slope_lookahead(
 		"valid": true,
 		"near_slope_rad": near_slope,
 		"far_slope_rad": far_slope,
+		"bend_rad": _road_bend(start_p, near_res["pos"], far_res["pos"]),
+		"half_width": get_sample_half_width(idx),
 		"align_abs": absf(align),
 		"dist_sq": d2,
 		"cur_y": start_p.y,
@@ -843,6 +851,8 @@ func _query_free_roam_route_slope_lookahead(
 		"valid": true,
 		"near_slope_rad": near_slope,
 		"far_slope_rad": far_slope,
+		"bend_rad": _road_bend(start_p, near_res["pos"], far_res["pos"]),
+		"half_width": _free_roam_route_hws[best_r][best_i],
 		"align_abs": absf(best_align),
 		"dist_sq": best_d2,
 		"cur_y": start_p.y,
@@ -875,6 +885,19 @@ func _march_route_point(
 		var back_i := clampi(cur_i - dir_sign, 0, n - 1)
 		last_tan = route[cur_i] - route[back_i]
 	return {"pos": prev_p, "horiz": acc, "tan": last_tan}
+
+
+# Compare chords in travel order. Measuring from the projected road point
+# keeps a lane change on a straight from turning the camera. At an open
+# route's end the two points may coincide with the start.
+static func _road_bend(start: Vector3, near_point: Vector3, far_point: Vector3) -> float:
+	var a := near_point - start
+	var b := far_point - start
+	a.y = 0.0
+	b.y = 0.0
+	if a.length_squared() < 1.0 or b.length_squared() < 1.0:
+		return 0.0
+	return a.signed_angle_to(b, Vector3.UP)
 
 
 static func _calc_slope_rad(start_p: Vector3, end_p: Vector3, horiz: float, fallback_tan: Vector3) -> float:
@@ -1298,6 +1321,9 @@ func _build_drive_area(
 func _add_track_collider(body_name: String, mesh: ArrayMesh, surface: String) -> void:
 	var body := StaticBody3D.new()
 	body.name = body_name
+	if surface == "wall":
+		# Keep layer 1 for cars and cameras. Flying props query only vertical walls.
+		body.collision_layer |= GUARDRAIL_LAYER
 	body.set_meta("surface_type", surface)
 	var col := CollisionShape3D.new()
 	col.shape = mesh.create_trimesh_shape()
@@ -1614,7 +1640,7 @@ func _build_road_curbs_and_colliders() -> void:
 			var c_in_b: Vector3 = pb + rb * (side * hw_b)
 			var c_out_b: Vector3 = pb + rb * (side * wall_off_b)
 			var lift_in := Vector3.ZERO
-			var lift_out := Vector3(0.0, 0.06, 0.0)
+			var lift_out := Vector3.UP * CURB_HEIGHT
 			_push_up_quad_uv(
 				curb_st,
 				c_in_a + lift_in,
@@ -2043,13 +2069,30 @@ func update_road_lights() -> void:
 			if count == MAX_LIGHT_CARS:
 				break
 	for mat in _road_materials:
-		if count != _light_count:
-			mat.set_shader_parameter("light_count", count)
+		_update_headlight_uniforms(mat, count)
 		if count > 0:
-			mat.set_shader_parameter("light_origins", _light_origins)
-			mat.set_shader_parameter("light_axes", _light_axes)
 			mat.set_shader_parameter("car_half_extents", _car_half_extents)
+	if obstacles != null:
+		_update_headlight_uniforms(obstacles.material, count)
 	_light_count = count
+
+
+func _update_headlight_uniforms(mat: ShaderMaterial, count: int) -> void:
+	if count != _light_count:
+		mat.set_shader_parameter("light_count", count)
+	if count > 0:
+		mat.set_shader_parameter("light_origins", _light_origins)
+		mat.set_shader_parameter("light_axes", _light_axes)
+
+
+func _physics_process(delta: float) -> void:
+	if obstacles != null and not light_cars.is_empty():
+		obstacles.step_cars(light_cars, delta)
+
+
+func reset_obstacles() -> void:
+	if obstacles != null:
+		obstacles.reset_all()
 
 
 func _process(_delta: float) -> void:
@@ -3128,6 +3171,8 @@ func apply_time_of_day(state: Dictionary) -> void:
 
 	if _mats.has("chevron"):
 		_mats["chevron"].set_shader_parameter("lights", lf)
+	if obstacles != null:
+		obstacles.set_lighting(lf, wet)
 
 
 ## Adjusts near-camera puddle raindrop ripple detail per graphics quality profile (0 on low).
@@ -3379,6 +3424,315 @@ func _build_race_furniture(barriers: Dictionary) -> void:
 	_emit_prop_multimesh("HuandaoRaceBarriers", "race_barrier_concrete", barrier_xforms, false)
 	_emit_prop_multimesh("HuandaoRaceFences", "race_barrier_fence", fence_xforms, false)
 	_emit_prop_multimesh("HuandaoRaceBanners", "race_banner_chn", banner_xforms, false)
+
+
+func _build_road_obstacles() -> void:
+	if obstacles != null and is_instance_valid(obstacles):
+		obstacles.queue_free()
+		obstacles = null
+	if samples.size() < 12:
+		return
+
+	obstacles = RoadObstacles.new()
+	# Reuse the map's unmarked surface tiles as detail masks, not colour maps.
+	obstacles.material.set_shader_parameter("wear", _load_tex("road_asphalt_basic.png"))
+	obstacles.material.set_shader_parameter("patina", _load_tex("bridge_concrete.png"))
+	obstacles.material.set_shader_parameter("light_count", _light_count)
+	obstacles.set_allow_respawn(not is_stage_track)
+	add_child(obstacles)
+
+	var n := samples.size()
+	var s_idx := get_start_sample_index()
+	var f_idx := get_finish_sample_index()
+	var start_s := get_sample_distance(s_idx)
+	var finish_s := get_sample_distance(f_idx)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = str(stage_meta.get("id", "huandao_ring")).hash() ^ 0x51A3E1
+
+	# 1. Start / Finish & Twin Towers corridor framing (outer shoulders only).
+	if not is_stage_track:
+		# Yanwu Bridge scenic start: sea-side yellow-black reflective bollards leading to Twin Towers.
+		_place_obstacle_run(
+			start_s + 52.0,
+			start_s + 112.0,
+			6.0,
+			1,
+			0.48,
+			RoadObstacles.Kind.BOLLARD,
+			s_idx
+		)
+		# Twin Towers start gantry corridor: alternating red/white water barriers + crash drums.
+		var tt_s := get_sample_distance(TWIN_TOWERS_GANTRY_IDX)
+		for side: int in [-1, 1]:
+			_place_water_barrier_run(tt_s - 26.0, tt_s - 12.0, side, 0.56, TWIN_TOWERS_GANTRY_IDX - 6, true)
+			_place_water_barrier_run(tt_s + 12.0, tt_s + 26.0, side, 0.56, TWIN_TOWERS_GANTRY_IDX, false)
+	else:
+		# Stage launch & finish corridors: frame only when road is wide enough (>= 8.5m half-width).
+		if get_sample_half_width(s_idx) >= 8.5:
+			for side: int in [-1, 1]:
+				_place_water_barrier_run(start_s + 20.0, start_s + 36.0, side, 0.54, s_idx, true)
+		if get_sample_half_width(f_idx) >= 8.5:
+			for side: int in [-1, 1]:
+				_place_water_barrier_run(finish_s - 38.0, finish_s - 18.0, side, 0.54, maxi(f_idx - 12, 0), true)
+
+	# 2. Wide-straight municipal work / chicane taper zones (6-lane arterials only, hw >= 9.0m).
+	var taper_ranges: Array[Vector2] = []
+	var max_tapers := 3 if is_stage_track else 5
+	var last_taper_s := start_s + 220.0 - 720.0
+	var taper_side := 1 if (rng.randi() & 1) == 0 else -1
+	var scan_start := s_idx + 28 if is_stage_track else START_SAMPLE_IDX + 24
+	var scan_end := f_idx - 28 if is_stage_track else n - 32
+	var i := scan_start
+	while i < scan_end and taper_ranges.size() < max_tapers:
+		var cur_s := get_sample_distance(i)
+		if cur_s - last_taper_s < 720.0 or cur_s > finish_s - 200.0:
+			i += 2
+			continue
+		if _can_place_taper_zone(i, taper_side):
+			_place_taper_zone(cur_s, taper_side, i)
+			taper_ranges.append(Vector2(cur_s - 18.0, cur_s + 72.0))
+			last_taper_s = cur_s
+			taper_side = -taper_side
+			i += 24
+			continue
+		i += 2
+
+	# 3. Apex clip cones (inside curb) + outer-shoulder yellow-black reflective bollards on curves.
+	var last_apex_s := -INF
+	var last_bollard_s := -INF
+	var curve_start := maxi(s_idx + 14, 4)
+	var curve_end := mini(f_idx - 12, n - 5)
+	for ci in range(curve_start, curve_end):
+		if str(samples[ci].get("kind", "open")) == "tunnel":
+			continue
+		var cs := get_sample_distance(ci)
+		if _in_any_range(cs, taper_ranges):
+			continue
+		var bend := get_sample_fwd(ci - 3).signed_angle_to(get_sample_fwd(ci + 3), Vector3.UP)
+		var abs_bend := absf(bend)
+		if abs_bend < deg_to_rad(15.0):
+			continue
+		# Wait for local curvature peak so cones hug the true apex.
+		var prev_bend := absf(get_sample_fwd(ci - 4).signed_angle_to(get_sample_fwd(ci + 2), Vector3.UP))
+		var next_bend := absf(get_sample_fwd(ci - 2).signed_angle_to(get_sample_fwd(ci + 4), Vector3.UP))
+		if abs_bend < prev_bend or abs_bend < next_bend:
+			continue
+		var outside_side := 1 if bend > 0.0 else -1
+		var inside_side := -outside_side
+		var hw := get_sample_half_width(ci)
+
+		# Inside apex clip cones (4 cones spaced 3.8m) on medium-to-sharp bends.
+		if abs_bend >= deg_to_rad(18.0) and cs - last_apex_s >= 150.0:
+			var inset := 0.80 if hw >= 8.5 else 0.56
+			if _place_obstacle_run(
+				cs - 5.7, cs + 5.7, 3.8, inside_side, inset, RoadObstacles.Kind.CONE, ci
+			) > 0:
+				last_apex_s = cs
+
+		# Outside shoulder reflective yellow-black bollards (6 posts spaced 5.0m) + entry crash drums.
+		if cs - last_bollard_s >= 135.0:
+			if _place_obstacle_run(
+				cs - 12.5, cs + 12.5, 5.0, outside_side, 0.44, RoadObstacles.Kind.BOLLARD, ci
+			) > 0:
+				last_bollard_s = cs
+				if abs_bend >= deg_to_rad(28.0) and hw >= 6.0:
+					var drum_inset := 0.62 if hw >= 7.5 else 0.50
+					_place_single_at_s(
+						cs - 16.2, outside_side, drum_inset, RoadObstacles.Kind.DRUM, maxi(ci - 4, 0)
+					)
+					_place_single_at_s(
+						cs - 15.2, outside_side, drum_inset, RoadObstacles.Kind.DRUM, maxi(ci - 4, 0)
+					)
+
+	# 4. In Free Roam, line bridge ramp shoulders with crisp yellow-black delineator bollards.
+	if not is_stage_track:
+		var last_ramp_s := -INF
+		for ri in range(4, n - 4):
+			if str(samples[ri].get("kind", "open")) != "ramp":
+				continue
+			var rs := get_sample_distance(ri)
+			if rs - last_ramp_s < 7.0 or _in_any_range(rs, taper_ranges):
+				continue
+			if _place_single_at_s(rs, 1, 0.46, RoadObstacles.Kind.BOLLARD, ri):
+				last_ramp_s = rs
+
+	obstacles.set_lighting(_lights_factor, _rain_wetness)
+	obstacles.commit(GameState.get_scatter_quality() == "low")
+
+
+func _in_any_range(s_val: float, ranges: Array[Vector2]) -> bool:
+	for r in ranges:
+		if s_val >= r.x and s_val <= r.y:
+			return true
+	return false
+
+
+func _sample_pose_at_s(target_s: float, hint_i: int) -> Dictionary:
+	var n := samples.size()
+	if n < 2:
+		return {}
+	var i := clampi(hint_i, 0, n - 2)
+	while i > 0 and get_sample_distance(i) > target_s:
+		i -= 1
+	while i < n - 2 and get_sample_distance(i + 1) < target_s:
+		i += 1
+	var s0 := get_sample_distance(i)
+	var s1 := get_sample_distance(i + 1)
+	var t := clampf((target_s - s0) / maxf(s1 - s0, 0.001), 0.0, 1.0)
+	var p0 := get_sample_pos(i)
+	var p1 := get_sample_pos(i + 1)
+	var pos := p0.lerp(p1, t)
+	var right := get_sample_right(i).lerp(get_sample_right(i + 1), t)
+	right.y = 0.0
+	right = right.normalized() if right.length_squared() > 1e-6 else Vector3.RIGHT
+	var seg := (p1 - p0)
+	if seg.length_squared() < 1e-6:
+		seg = get_sample_fwd(i)
+	else:
+		seg = seg.normalized()
+	var up := right.cross(seg)
+	if up.length_squared() < 1e-6:
+		up = Vector3.UP
+	else:
+		up = up.normalized()
+		if up.y < 0.0:
+			up = -up
+	var z_axis := right.cross(up).normalized()
+	var basis := Basis(right, up, z_axis).orthonormalized()
+	var hw := lerpf(get_sample_half_width(i), get_sample_half_width(i + 1), t)
+	var kind_a := str(samples[i].get("kind", "open"))
+	var kind_b := str(samples[i + 1].get("kind", "open"))
+	return {
+		"idx": i,
+		"pos": pos,
+		"right": right,
+		"basis": basis,
+		"hw": hw,
+		"kind": kind_a,
+		"tunnel": kind_a == "tunnel" or kind_b == "tunnel",
+	}
+
+
+func _can_place_at(pose: Dictionary, side: int, _pos: Vector3) -> bool:
+	if pose.is_empty() or bool(pose.get("tunnel", false)):
+		return false
+	var idx: int = int(pose["idx"])
+	if is_stage_track:
+		if has_roadblock(idx, side) or has_roadblock(mini(idx + 1, samples.size() - 1), side):
+			return false
+	elif str(pose.get("kind", "open")) == "open":
+		# Probe 3.4m beyond the curb so parallel shared highways still allow shoulder props
+		# while perpendicular side-street junctions stay completely unobstructed.
+		var hw: float = float(pose["hw"])
+		var probe: Vector3 = (pose["pos"] as Vector3) + (pose["right"] as Vector3) * (float(side) * (hw + 3.4))
+		if at_open_junction(probe, 1.5):
+			return false
+	return true
+
+
+func _place_single_at_s(
+	target_s: float, side: int, inset_from_edge: float, kind: int, hint_i: int, yaw_offset: float = 0.0
+) -> bool:
+	var pose := _sample_pose_at_s(target_s, hint_i)
+	if pose.is_empty():
+		return false
+	var hw: float = float(pose["hw"])
+	var lat := float(side) * maxf(hw - inset_from_edge, 0.5)
+	var pos: Vector3 = (pose["pos"] as Vector3) + (pose["right"] as Vector3) * lat
+	if not _can_place_at(pose, side, pos):
+		return false
+	var basis: Basis = pose["basis"] as Basis
+	if absf(yaw_offset) > 0.001:
+		basis = basis.rotated(basis.y, yaw_offset)
+	obstacles.add_obstacle(kind, Transform3D(basis, pos), int(pose["idx"]))
+	return true
+
+
+func _place_obstacle_run(
+	s_start: float,
+	s_end: float,
+	spacing: float,
+	side: int,
+	inset_from_edge: float,
+	kind: int,
+	hint_i: int
+) -> int:
+	var placed := 0
+	var cur_s := s_start
+	while cur_s <= s_end + 0.05:
+		if _place_single_at_s(cur_s, side, inset_from_edge, kind, hint_i):
+			placed += 1
+		cur_s += spacing
+	return placed
+
+
+func _place_water_barrier_run(
+	s_start: float,
+	s_end: float,
+	side: int,
+	inset_from_edge: float,
+	hint_i: int,
+	with_lead_drum: bool
+) -> void:
+	if with_lead_drum:
+		_place_single_at_s(s_start - 1.35, side, inset_from_edge + 0.08, RoadObstacles.Kind.DRUM, hint_i)
+	var cur_s := s_start
+	var idx := 0
+	while cur_s <= s_end + 0.05:
+		var kind := (
+			RoadObstacles.Kind.WATER_RED if (idx % 2 == 0) else RoadObstacles.Kind.WATER_WHITE
+		)
+		_place_single_at_s(cur_s, side, inset_from_edge, kind, hint_i)
+		cur_s += 1.72
+		idx += 1
+
+
+func _can_place_taper_zone(start_i: int, side: int) -> bool:
+	var n := samples.size()
+	var s0 := get_sample_distance(start_i)
+	var total_bend := 0.0
+	var j := maxi(start_i - 3, 2)
+	while j < n - 3 and get_sample_distance(j) <= s0 + 72.0:
+		var kind := str(samples[j].get("kind", "open"))
+		if kind == "tunnel" or kind == "ramp":
+			return false
+		if get_sample_half_width(j) < 8.75:
+			return false
+		if is_stage_track and has_roadblock(j, side):
+			return false
+		if not is_stage_track and kind == "open":
+			var probe := get_sample_pos(j) + get_sample_right(j) * (float(side) * (get_sample_half_width(j) + 3.4))
+			if at_open_junction(probe, 1.5):
+				return false
+		var local := absf(get_sample_fwd(j - 1).signed_angle_to(get_sample_fwd(j + 1), Vector3.UP))
+		if local > deg_to_rad(5.0):
+			return false
+		total_bend += local
+		if total_bend > deg_to_rad(14.0):
+			return false
+		j += 1
+	return get_sample_distance(mini(j, n - 1)) >= s0 + 68.0
+
+
+func _place_taper_zone(s0: float, side: int, hint_i: int) -> void:
+	# 5-cone municipal lead-in taper easing 2.75m inward from the outer curb.
+	for k in range(5):
+		var u := float(k) / 4.0
+		var inset := lerpf(0.70, 2.75, u)
+		_place_single_at_s(s0 + u * 24.0, side, inset, RoadObstacles.Kind.CONE, hint_i)
+	# Two yellow-black crash drums buffering the work-zone nose.
+	_place_single_at_s(s0 + 26.2, side, 2.48, RoadObstacles.Kind.DRUM, hint_i)
+	_place_single_at_s(s0 + 26.6, side, 1.58, RoadObstacles.Kind.DRUM, hint_i)
+	# Six alternating red/white water-filled plastic barriers forming the shoulder corridor.
+	for b in range(6):
+		var b_kind := (
+			RoadObstacles.Kind.WATER_RED if (b % 2 == 0) else RoadObstacles.Kind.WATER_WHITE
+		)
+		_place_single_at_s(s0 + 29.2 + float(b) * 1.72, side, 2.55, b_kind, hint_i)
+	# Two exit cones guiding traffic back to the full highway width.
+	_place_single_at_s(s0 + 42.5, side, 1.65, RoadObstacles.Kind.CONE, hint_i)
+	_place_single_at_s(s0 + 47.5, side, 0.72, RoadObstacles.Kind.CONE, hint_i)
+	obstacles.register_taper_zone(s0, s0 + 48.0, side, 2.85)
 
 
 func _build_start_and_finish_gantries() -> void:

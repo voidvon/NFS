@@ -50,10 +50,36 @@ def godot_version(godot: Path) -> str:
     return match.group(1)
 
 
-def templates_dir(version: str) -> Path:
+def godot_data_dir() -> Path:
     if sys.platform == "darwin":
-        return Path.home() / "Library/Application Support/Godot/export_templates" / version
-    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "godot/export_templates" / version
+        return Path.home() / "Library/Application Support/Godot"
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "godot"
+
+
+def templates_dir(version: str) -> Path:
+    return godot_data_dir() / "export_templates" / version
+
+
+def configure_release_signing(env: dict[str, str]) -> None:
+    """只向 Godot 子进程传递签名信息，不在命令行或日志中输出密码。"""
+    local = godot_data_dir() / "keystores/nfs_release_local.keystore"
+    prefix = "GODOT_ANDROID_KEYSTORE_RELEASE_"
+    keystore = Path(env.get(prefix + "PATH") or local).expanduser().resolve()
+    if not keystore.is_file():
+        raise RuntimeError(f"找不到 Android Release 签名库：{keystore}")
+    env[prefix + "PATH"] = str(keystore)
+
+    # 外部指定的其他签名库不能混用本机的别名和密码。
+    if keystore == local.resolve():
+        env[prefix + "USER"] = env.get(prefix + "USER") or "nfs_xiamen_release"
+        if not env.get(prefix + "PASSWORD"):
+            password_file = local.with_suffix(".pass")
+            if not password_file.is_file():
+                raise RuntimeError(f"找不到 Android Release 签名密码文件：{password_file}")
+            env[prefix + "PASSWORD"] = password_file.read_text(encoding="utf-8").rstrip("\r\n")
+    for field in ("USER", "PASSWORD"):
+        if not env.get(prefix + field):
+            raise RuntimeError(f"缺少 Android Release 签名配置：{prefix}{field}")
 
 
 def ensure_build_gdignore() -> None:
@@ -147,6 +173,8 @@ def doctor(godot: Path) -> None:
         missing.append("ANDROID_SDK_ROOT")
     if missing:
         raise RuntimeError("环境检查未通过，缺少：" + "、".join(missing))
+    configure_release_signing(os.environ.copy())
+    print("Android Release 签名库和凭据已配置。")
     print("Godot Android / Web 构建环境检查通过。")
 
 
@@ -162,6 +190,8 @@ def build_apk(mode: str, godot: Path) -> None:
     log_path = LOG_DIR / f"apk-{mode}.log"
 
     env = os.environ.copy()
+    if mode == "release":
+        configure_release_signing(env)
     java_home = java_home_path()
     if java_home:
         env.setdefault("JAVA_HOME", str(java_home))

@@ -233,6 +233,13 @@ static func _material_samples(
 	for part in scatter._distant_trees.values():
 		if part.mat:
 			materials[part.mat] = true
+	if track.obstacles != null and track.obstacles.material != null:
+		var obs_mat: Material = track.obstacles.material
+		materials[obs_mat] = true
+		var obs_meshes := track.obstacles.get_warmup_meshes()
+		if not obs_meshes.is_empty():
+			# Warm up single-mesh flyer path as well as instanced MultiMesh path.
+			_sample_mesh(root, obs_meshes[0], obs_mat, Vector3(0.0, -1.0, -14.0))
 	var group := MultiMesh.new()
 	group.transform_format = MultiMesh.TRANSFORM_3D
 	group.mesh = quad

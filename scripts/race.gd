@@ -334,6 +334,8 @@ func _perform_in_place_restart() -> void:
 	if not _user_overrode_rain:
 		_rain_intensity = clampf(float(_stage.get("rain_intensity", 0.0)), 0.0, 1.0)
 	_apply_time_hours(_time_hours)
+	if _huandao != null:
+		_huandao.reset_obstacles()
 
 	for i in range(_racers.size()):
 		var r: Dictionary = _racers[i]
@@ -693,6 +695,15 @@ func _drive_ai(r: Dictionary, player_progress: float) -> void:
 				var dodge := -2.8 if lat_d >= 0.0 else 2.8
 				desired_lane += dodge * clampf(1.0 - absf(lat_d) / 3.0, 0.25, 1.0)
 	desired_lane = clampf(desired_lane, -safe_hw, safe_hw)
+	if _huandao.obstacles != null:
+		var taper := _huandao.obstacles.get_taper_avoid_limit(cur_s, local_hw)
+		if bool(taper.get("active", false)):
+			var t_side: int = int(taper["side"])
+			var t_lim: float = float(taper["limit"])
+			if t_side > 0:
+				desired_lane = minf(desired_lane, t_lim)
+			else:
+				desired_lane = maxf(desired_lane, -t_lim)
 	var dyn_lane := move_toward(float(r.get("dyn_lane", base_lane)), desired_lane, 4.6 * _physics_delta)
 	r["dyn_lane"] = dyn_lane
 

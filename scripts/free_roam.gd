@@ -136,6 +136,7 @@ func _ready() -> void:
 
 	_camera = ChaseCamera.new()
 	add_child(_camera)
+	_update_scenic_view()
 	_camera.set_target(_player_car)
 
 	_rain_fx = RainFxScript.new()
@@ -233,6 +234,15 @@ func _apply_graphics_quality() -> void:
 		_player_car.set_rain_spray_enabled(q != GameState.GRAPHICS_QUALITY_LOW)
 
 
+func _update_scenic_view() -> void:
+	# Keep the tower crowns in frame while parked at Yanwu. Fade to the
+	# driving lens as we move off, even if we stay near the start.
+	var start := _huandao.get_sample_pos(HuandaoTrackBuilder.START_SAMPLE_IDX)
+	var distance := _player_car.global_position.distance_to(start)
+	var near_start := 1.0 - smoothstep(5.0, 75.0, distance)
+	_camera.scenic_weight = near_start * (1.0 - smoothstep(1.0, 12.0, _player_car.current_speed_mps))
+
+
 func _toggle_rain_weather() -> void:
 	_rain_intensity = 0.0 if _rain_intensity > 0.05 else 0.88
 	_apply_time_hours(_time_hours)
@@ -286,6 +296,7 @@ func _jump_to_track_waypoint(wp_idx: int) -> void:
 	var xform := _huandao.get_waypoint_transform(wp_idx)
 	_player_car.reset_to_transform(xform)
 	_world.update_streaming(xform.origin)
+	_update_scenic_view()
 	_camera.snap_immediately()
 	_sync_touch_controls()
 
@@ -296,6 +307,7 @@ func _on_landmark_selected(idx: int) -> void:
 	var xform := _world.get_teleport_transform(idx)
 	_player_car.reset_to_transform(xform)
 	_world.update_streaming(xform.origin)
+	_update_scenic_view()
 	_camera.snap_immediately()
 	_sync_touch_controls()
 
@@ -343,6 +355,7 @@ func _process(delta: float) -> void:
 			if _accum_drive_dist_m >= 500.0:
 				GameState.add_driven_distance_km(_accum_drive_dist_m / 1000.0)
 				_accum_drive_dist_m = 0.0
+		_update_scenic_view()
 		_world.update_streaming(_player_car.global_position, _player_car.velocity)
 		if _player_car.global_position.y < -14.0:
 			_teleport_home()
@@ -372,6 +385,7 @@ func _teleport_home() -> void:
 	var hs := _huandao.get_start_transform()
 	_player_car.reset_to_transform(hs)
 	_world.update_streaming(hs.origin)
+	_update_scenic_view()
 	_camera.snap_immediately()
 
 

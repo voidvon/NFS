@@ -1,12 +1,10 @@
 class_name ChaseCamera
 extends Camera3D
 
-# 100% NFS 17 (`ChaseCameraController`, libapp.so 0x94a70 + tweaks.sb) aligned dynamic chase camera:
-# - Velocity-blended heading: 2D SLERP(carFwd, velDir, speedBlend * lerp(0.38, 0.84, driftFactor))
-# - Low-slung speed-reactive LookFrom/LookAt (Y: 1.45->1.20, Z: 4.70->4.00, LookAtY: 0.40->0.80)
-# - Dynamic FOV (50 -> 75 deg + 8 deg Nitro)
-# - Authentic accel pull (+0.50m), brake push (-0.45m), gear-shift punch (-0.60m), nitro pull (+0.31m)
-# - Lateral cornering sway (max 0.47m @ 11 m/s lateral speed) applied to LookFrom & LookAt
+# Default chase previews bends with a narrower lens. The distant view
+# retains the wide lens and the original camera position.
+const MAX_BEND_YAW := deg_to_rad(6.0)
+const BUMPER_MARGIN := 0.035  # Screen height reserved below the estimated bumper.
 const DOWNHILL_PITCH_PERCENT: float = 1.08
 const DOWNHILL_PITCH_MIN_RAD: float = -0.314159  # -18 deg cap for steep mountain grades
 const UPHILL_PITCH_MAX_RAD: float = 0.191986  # +11 deg cap for steep climbs
@@ -32,8 +30,10 @@ var _smooth_nitro_z: float = 0.0
 var _airflow := MultiMeshInstance3D.new()
 var _airflow_material := ShaderMaterial.new()
 var _airflow_travel := 0.0
+var _framing_back := 0.0
 var _smooth_roll: float = 0.0
 var _smooth_speed_frac_sq: float = 0.0
+var scenic_weight := 0.0
 var _smooth_fov: float = 50.0
 var _smooth_grid_tension: float = 0.0
 var _was_shifting: bool = false
@@ -141,14 +141,21 @@ func _build_presets() -> void:
 		{
 			"name": "追尾",
 			"nfs17_chase": true,
-			"back_low": lf_lo_z,
+			"back_low": lf_lo_z + 0.25,
 			"back_high": lf_hi_z,
-			"height_low": lf_lo_y,
+			"height_low": lf_lo_y + 0.20,
 			"height_high": lf_hi_y,
 			"look_at_low_y": la_lo_y,
 			"look_at_high_y": la_hi_y,
-			"fov_low": fov_lo,
-			"fov_high": fov_hi,
+			"fov_low": 50.0,
+			"fov_high": 62.5,
+			"lift_low": deg_to_rad(2.4),
+			"lift_high": deg_to_rad(0.9),
+			"accel_pull_scale": 0.20,
+			"bend_preview": true,
+			"scenic_fov_add": 16.0,
+			"scenic_back": lf_lo_z,
+			"scenic_height": lf_lo_y,
 			"fov_nitro": fov_nos,
 			"tilt_deg": 1.8,
 			"downhill_lift_scale": 1.0,
@@ -220,9 +227,10 @@ func cycle_view() -> int:
 		var preset: Dictionary = _presets[view_mode]
 		if bool(preset["is_hood"]):
 			_airflow.hide()
-		_smooth_pitch = _compute_goal_pitch(target.get_local_velocity_si().length(), bool(preset["is_hood"]))
+		_smooth_pitch = _road_angles(target.get_local_velocity_si().length(), bool(preset["is_hood"])).x
 		var pose := _compute_pose(preset, _cam_yaw, _smooth_lat, _smooth_long_z + _smooth_nitro_z, _smooth_speed_frac_sq)
 		look_at_from_position(pose["pos"], pose["look"], Vector3.UP)
+		_keep_bumper_in_frame(preset, 0.0)
 		reset_physics_interpolation()
 	return view_mode
 
@@ -260,7 +268,7 @@ func snap_immediately() -> void:
 	_smooth_anchor_y = target.get_camera_anchor().y
 	_prev_anchor_y = _smooth_anchor_y
 	_smooth_anchor_vy = 0.0
-	_smooth_pitch = _compute_goal_pitch(0.0, bool(preset["is_hood"]))
+	_smooth_pitch = _road_angles(0.0, bool(preset["is_hood"])).x
 	_smooth_lat = 0.0
 	_smooth_long_z = 0.0
 	_target_long_z = 0.0
@@ -273,10 +281,11 @@ func snap_immediately() -> void:
 	_shake_elapsed = 0.0
 	_shake_from = Vector2.ZERO
 	_shake_to = Vector2.ZERO
-	_smooth_fov = float(preset["fov_low"])
+	_smooth_fov = float(preset["fov_low"]) + scenic_weight * float(preset.get("scenic_fov_add", 0.0))
 	fov = _smooth_fov
 	var pose := _compute_pose(preset, _cam_yaw, 0.0, 0.0, 0.0)
 	look_at_from_position(pose["pos"], pose["look"], Vector3.UP)
+	_keep_bumper_in_frame(preset, 0.0)
 	reset_physics_interpolation()
 	_initialized = true
 
@@ -441,7 +450,8 @@ func _sample_raycast_slope_lookahead(view_fwd: Vector3, local_slope: float) -> D
 	return {"valid": true, "near_slope_rad": near_slope, "far_slope_rad": far_slope}
 
 
-func _compute_goal_pitch(spd_si: float, is_hood: bool) -> float:
+# Pitch and yaw offset in radians, from the same road samples.
+func _road_angles(spd_si: float, is_hood: bool) -> Vector2:
 	# Hybrid NFS17 Pitch Look-Ahead (`0x957a0`) + Free Roam stage-network & terrain fallback:
 	# - Looks ahead 0.75s (16..65m) on both main tracks and all 8 open mountain/branch routes.
 	# - Falls back to local 4-wheel road pitch + chained raycast probes off-network.
@@ -466,6 +476,7 @@ func _compute_goal_pitch(spd_si: float, is_hood: bool) -> float:
 	var look_near := clampf(spd_si * 0.32, 10.0, 24.0)
 	var look_far := clampf(spd_si * 0.75, 16.0, 65.0)
 	var eff_slope := local_slope
+	var bend := 0.0
 	var tb: HuandaoTrackBuilder = target.get_track_builder()
 	var road_q: Dictionary = (
 		tb.query_road_slope_lookahead(target.global_position, view_fwd, look_near, look_far, target.get_track_hint_idx())
@@ -476,6 +487,13 @@ func _compute_goal_pitch(spd_si: float, is_hood: bool) -> float:
 		var near_s := float(road_q.get("near_slope_rad", local_slope))
 		var far_s := float(road_q.get("far_slope_rad", near_s))
 		var align_w := clampf((float(road_q.get("align_abs", 1.0)) - 0.25) / 0.55, 0.0, 1.0)
+		if bool(_presets[view_mode].get("bend_preview", false)):
+			# Reject crossing roads, distant verges and other bridge decks.
+			var hw := float(road_q.half_width)
+			var confidence := smoothstep(0.75, 0.96, float(road_q.align_abs))
+			confidence *= 1.0 - smoothstep(hw, hw + 3.0, sqrt(float(road_q.dist_sq)))
+			confidence *= 1.0 - smoothstep(1.5, 4.0, absf(target.global_position.y - float(road_q.cur_y)))
+			bend = clampf(float(road_q.bend_rad) * 0.85, -MAX_BEND_YAW, MAX_BEND_YAW) * confidence
 		var ahead_s := lerpf(near_s, far_s, 0.55)
 		if near_s < -0.015 or far_s < -0.015:
 			# Anticipate downhill crests early while keeping valley transitions smooth.
@@ -495,20 +513,19 @@ func _compute_goal_pitch(spd_si: float, is_hood: bool) -> float:
 			eff_slope = lerpf(local_slope, ahead_r, 0.72)
 
 	if is_hood:
-		return clampf(eff_slope, deg_to_rad(-16.0), deg_to_rad(14.0))
+		return Vector2(clampf(eff_slope, deg_to_rad(-16.0), deg_to_rad(14.0)), 0.0)
 
 	if eff_slope < 0.0:
 		# Do not damp downhill pitch during Nitro: losing elevation at high speed would re-occlude the road.
-		return clampf(eff_slope * DOWNHILL_PITCH_PERCENT, DOWNHILL_PITCH_MIN_RAD, 0.0)
+		return Vector2(clampf(eff_slope * DOWNHILL_PITCH_PERCENT, DOWNHILL_PITCH_MIN_RAD, 0.0), bend)
 
 	var pitch_pct := float(_cfg.get("pitch_percent", 0.60))
 	if target.is_boosting:
 		pitch_pct *= (1.0 - float(_cfg.get("nitro_pitch_damping", 0.20)))
-	return clampf(eff_slope * pitch_pct, 0.0, UPHILL_PITCH_MAX_RAD)
+	return Vector2(clampf(eff_slope * pitch_pct, 0.0, UPHILL_PITCH_MAX_RAD), bend)
 
 
-func _update_nfs17_pitch(delta: float, spd_si: float, is_hood: bool = false) -> void:
-	var goal_pitch := _compute_goal_pitch(spd_si, is_hood)
+func _update_nfs17_pitch(delta: float, goal_pitch: float, is_hood: bool) -> void:
 	var pitch_spd := float(_cfg.get("pitch_speed", 3.0))
 	if is_hood:
 		pitch_spd = maxf(pitch_spd * 2.2, 6.5)
@@ -600,9 +617,10 @@ func _physics_process(delta: float) -> void:
 	fov_rate += surge * (20.0 if is_hood else 32.0)
 	var fov_weight := 1.0 - exp(-fov_rate * delta)
 
+	var angles := _road_angles(spd_mag, is_hood)
+	_update_nfs17_pitch(delta, angles.x, is_hood)
 	if is_hood:
 		_cam_yaw = target.get_heading_rad()
-		_update_nfs17_pitch(delta, spd_mag, true)
 		var roll_src := clampf(target.get_steer_visual() * 0.65, -1.0, 1.0) * t_spd
 		_smooth_roll = lerpf(_smooth_roll, deg_to_rad(float(preset["tilt_deg"])) * roll_src, 1.0 - exp(-8.0 * delta))
 		var pose_h := _compute_pose(preset, _cam_yaw, 0.0, 0.0, _smooth_speed_frac_sq)
@@ -615,8 +633,7 @@ func _physics_process(delta: float) -> void:
 		fov = _smooth_fov
 		return
 
-	# 1. Exact NFS17 Heading / Yaw Update (`0x95010`) + Pitch Look-Ahead (`0x957a0`)
-	_update_nfs17_pitch(delta, spd_mag, false)
+	# 1. Blend the bend into the existing yaw filter to avoid abrupt camera cuts.
 	var car_fwd := target.get_forward_dir()
 	var vel_dir := target.get_world_velocity_dir()
 	var signed_spd := (spd_mag if v_fwd > 0.0 else (-spd_mag if v_fwd < 0.0 else 0.0))
@@ -640,6 +657,8 @@ func _physics_process(delta: float) -> void:
 		target_dir = _slerp_dir_xz(car_fwd, vel_dir, speed_blend * vel_factor)
 
 	var target_yaw := atan2(-target_dir.x, -target_dir.z)
+	var preview_weight := smoothstep(6.0, 18.0, v_fwd) * (1.0 - target.get_drift_factor())
+	target_yaw += angles.y * preview_weight
 	var yaw_err := wrapf(target_yaw - _cam_yaw, -PI, PI)
 	var yaw_speed := float(_cfg.get("yaw_speed", 5.0))
 	_cam_yaw = wrapf(_cam_yaw + clampf(delta * yaw_speed, 0.0, 1.0) * yaw_err, -PI, PI)
@@ -671,6 +690,8 @@ func _physics_process(delta: float) -> void:
 	else:
 		var acc_max := maxf(float(_cfg.get("accel_max", 7.7)), 1.0)
 		var acc_ext := float(_cfg.get("accel_extent", 0.50))
+		# Keep the bumper low under sustained throttle. Full boost keeps its original pull.
+		acc_ext *= lerpf(float(preset.get("accel_pull_scale", 1.0)), 1.0, target.boost_power)
 		target_z = acc_ext * clampf(target.get_forward_accel_si() / acc_max, 0.0, 1.0)
 		z_filt = float(_cfg.get("accel_filter", 0.76))
 	_target_long_z = target_z
@@ -704,13 +725,37 @@ func _physics_process(delta: float) -> void:
 		var view_fwd := -global_transform.basis.z
 		global_transform.basis = global_transform.basis.rotated(view_fwd, -_smooth_roll)
 
-	# 6. Dynamic NFS17 FOV (50 -> 75 + 8 Nitro) (`0x95d00`)
+	# 6. Speed-dependent lens with a separate transient ignition impulse.
 	var target_fov := (
 		lerpf(float(preset["fov_low"]), float(preset["fov_high"]), speed_frac_sq)
-		+ extra_fov
+		+ extra_fov + scenic_weight * float(preset.get("scenic_fov_add", 0.0))
 	)
 	_smooth_fov = lerpf(_smooth_fov, target_fov, fov_weight)
 	fov = _smooth_fov
+	_keep_bumper_in_frame(preset, delta)
+
+
+func _keep_bumper_in_frame(preset: Dictionary, delta: float) -> void:
+	if not preset.has("lift_low"):
+		return
+	# In camera space, z - y / slope is the extra distance needed to fit
+	# a point above the lower margin. Test the car's footprint at bumper
+	# height, allowing for the rounded ends, with no mesh reads or raycasts.
+	var slope := (1.0 - 2.0 * BUMPER_MARGIN) * tan(deg_to_rad(fov * 0.5))
+	var plane := global_basis.z - global_basis.y / slope
+	var body := Basis.from_euler(Vector3(target.get_road_pitch_rad(), target.get_heading_rad(), 0.0))
+	var half := target.get_obb_half_extents()
+	var centre := target.get_camera_anchor() + body.y * 0.18
+	var distance := plane.dot(centre - global_position)
+	distance += absf(plane.dot(body.z)) * half.y + absf(plane.dot(body.x)) * half.x * 0.52
+	# Cover sudden braking immediately, release smoothly after the crest.
+	var required := maxf(distance, 0.0)
+	if delta <= 0.0 or required >= _framing_back:
+		_framing_back = required
+	else:
+		_framing_back = lerpf(_framing_back, required, 1.0 - exp(-9.0 * delta))
+	if _framing_back > 0.001:
+		global_position += global_basis.z * _framing_back
 
 
 func _compute_pose(
@@ -736,6 +781,11 @@ func _compute_pose(
 	var back := lerpf(float(preset["back_low"]), float(preset["back_high"]), speed_frac_sq) + extra_back
 	var height := lerpf(float(preset["height_low"]), float(preset["height_high"]), speed_frac_sq)
 	var look_y := lerpf(float(preset["look_at_low_y"]), float(preset["look_at_high_y"]), speed_frac_sq)
+	# Preserve the original framing of the tower crowns at Yanwu.
+	if scenic_weight > 0.0 and preset.has("scenic_back"):
+		back = lerpf(back, float(preset.scenic_back) + extra_back, scenic_weight)
+		height = lerpf(height, float(preset.scenic_height), scenic_weight)
+		look_y += 0.48 * scenic_weight
 	var downhill_t := clampf(-_smooth_pitch / deg_to_rad(10.8), 0.0, DOWNHILL_EXTRA_LIFT_MAX_M / DOWNHILL_EXTRA_LIFT_M)
 	var lift_scale := float(preset.get("downhill_lift_scale", 1.0))
 	var eff_height := height + downhill_t * DOWNHILL_EXTRA_LIFT_M * lift_scale
@@ -752,6 +802,11 @@ func _compute_pose(
 
 	var pos := origin - pitched_fwd * back + pitched_up * eff_height + lat_vec * lat_from_sc
 	var look := origin + pitched_up * look_y + lat_vec * lat_at_sc
+	if preset.has("lift_low"):
+		# Aim higher without changing the road pitch, anchor or hood views.
+		var speed := smoothstep(2.0, 70.0, target.displayed_kmh / 3.6)
+		var lift := lerpf(float(preset.lift_low), float(preset.lift_high), speed)
+		look = pos + (look - pos).rotated(cam_right, lift * (1.0 - scenic_weight))
 	return {"pos": pos, "look": look, "back": back}
 
 
