@@ -6,6 +6,7 @@ const MIN_KMH := 100.0
 const MIN_CREST_SPEED := 30.0  # World m/s after WORLD_SPEED_DIVISOR.
 const MIN_AIR := 0.22
 const MIN_GAP := 0.24
+const SUPPORT_STEP := 0.24  # Metres between road probes for a launch candidate.
 const ROAD := [&"track_asphalt", &"city_asphalt", &"bridge_concrete", &"runway_concrete"]
 
 var approaching := false
@@ -80,13 +81,26 @@ func _grade(hit: Dictionary, direction: Vector3) -> float:
 
 
 func _continuous(a: Dictionary, b: Dictionary, direction: Vector3, distance: float) -> bool:
-	# Height must agree with the two road tangents. A flat step between
-	# samples cannot supply the change in grade needed for a crest.
+	# The chord slope must lie between the road tangents. Use a grade
+	# tolerance so short intervals don't inherit the 5 m probes' 45 mm slack.
 	var ga := _grade(a, direction)
 	var gb := _grade(b, direction)
-	var rise: float = b.position.y - a.position.y
-	return absf(ga - gb) < 0.105 and rise >= minf(ga, gb) * distance - 0.045 \
-			and rise <= maxf(ga, gb) * distance + 0.045
+	var slope: float = (b.position.y - a.position.y) / distance
+	return absf(ga - gb) < 0.105 and slope >= minf(ga, gb) - 0.009 and slope <= maxf(ga, gb) + 0.009
+
+
+func _follow_road(space: PhysicsDirectSpaceState3D, start: Dictionary, direction: Vector3, distance: float) -> Dictionary:
+	var count := ceili(distance / SUPPORT_STEP)
+	var step := distance / count
+	var prev := start
+	for i in range(1, count + 1):
+		var p: Vector3 = start.position + direction * (i * step)
+		p.y = prev.position.y
+		var hit := _road(space, p, 0.30)
+		if hit.is_empty() or not _continuous(prev, hit, direction, step):
+			return {}
+		prev = hit
+	return prev
 
 
 func _crest_speed(space: PhysicsDirectSpaceState3D, pos: Vector3, direction: Vector3, speed: float) -> float:
@@ -114,6 +128,10 @@ func _crest_speed(space: PhysicsDirectSpaceState3D, pos: Vector3, direction: Vec
 	var lift := minf(6.0, speed * (uphill + 0.96 * drop))
 	if lift - speed * _grade(center, direction) < 2.1:
 		return 0.0
+	# A step at a change in grade can look like a continuous climb over 5 m.
+	# Verify the entire approach that contributed to uphill before using it.
+	if _follow_road(space, center, -direction, 15.0).is_empty():
+		return 0.0
 	return lift
 
 
@@ -124,18 +142,14 @@ func _clear_path(space: PhysicsDirectSpaceState3D, pos: Vector3, direction: Vect
 	if prev.is_empty():
 		return false
 	var side := direction.cross(Vector3.UP)
-	# A short break can fit between the 5 m grade probes. Use sub-metre
-	# spacing for support, with less frequent roof checks along the arc.
+	# Check for short gaps between the coarser roof and landing probes.
 	var count := ceili(distance / 0.85)
 	var step := distance / count
 	for i in range(count + 1):
 		if i > 0:
-			var p := pos + direction * (i * step)
-			p.y = prev.position.y
-			var hit := _road(space, p, 0.30)
-			if hit.is_empty() or not _continuous(prev, hit, direction, step):
+			prev = _follow_road(space, prev, direction, step)
+			if prev.is_empty():
 				return false
-			prev = hit
 		if i % 4 == 0 or i == count:
 			_ray.from = prev.position + Vector3.UP * 0.2
 			_ray.to = prev.position + Vector3.UP * 8.0
@@ -236,7 +250,18 @@ func after_move(car: ArcadeCar, dt: float) -> void:
 	if not settling:
 		settling = true
 		return
-	# A second grounded sweep confirms touchdown after the late contact solver.
+	# Leave the second grounded sweep cancellable until all physics callbacks
+	# (including the priority-5 car solver in races) have processed this tick.
+	_commit_landing.call_deferred(car)
+
+
+func _commit_landing(car: ArcadeCar) -> void:
+	if not settling:
+		return  # A contact or reset cancelled the pending landing.
+	if not is_instance_valid(car) or not car.is_inside_tree() or car.is_queued_for_deletion() \
+			or car.wreck != null or car.controls_locked or car.on_start_grid or car.finish_auto_braking:
+		reset()
+		return
 	settling = false
 	result_time = 1.25
 	earned = minf(1.0 - car.nitro_amount, minf(0.22, _coast_time * 0.20))
