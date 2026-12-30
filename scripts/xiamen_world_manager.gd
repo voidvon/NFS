@@ -4,6 +4,10 @@ extends Node3D
 const FacadeBays = preload("res://scripts/xiamen_facade_bays.gd")
 const FACADE_SHADER = preload("res://shaders/xiamen_facade.gdshader")
 const StageScenery = preload("res://scripts/stage_scenery.gd")
+const Roadside = preload("res://scripts/longhu_grove.gd")
+const TunnelBatch := preload("res://scripts/xiamen_tunnel_mesh.gd")
+const RadarCell := preload("res://scripts/xiamen_radar_cell.gd")
+const MapStream := preload("res://scripts/xiamen_stream.gd")
 const MANIFEST_PATH: String = "res://resources/xiamen/xiamen_manifest.json"
 const OVERVIEW_PATH: String = "res://resources/xiamen/xiamen_overview.json"
 const HEIGHTMAP_BIN_PATH: String = "res://resources/xiamen/xiamen_heightmap.bin"
@@ -16,9 +20,9 @@ const ENV_HQ_TEX_DIR: String = "res://assets/textures/env_hq"
 const TERRAIN_TILES_X: int = 8
 const TERRAIN_TILES_Z: int = 8
 
-const TWIN_TOWER_A: Vector2 = Vector2(-2164.3, 2946.8)
-const TWIN_TOWER_B: Vector2 = Vector2(-2112.3, 3002.0)
-const GAOQI_TERM_POS: Vector2 = Vector2(220.0, -2740.0)
+const TWIN_TOWER_A: Vector2 = Vector2(-4328.6, 5893.6)
+const TWIN_TOWER_B: Vector2 = Vector2(-4224.6, 6004.0)
+const GAOQI_TERM_POS: Vector2 = Vector2(440.0, -5480.0)
 const GAOQI_TERM_YAW_DEG: float = 35.0
 
 const LANDMARK_RANGE := 150.0  # World metres from a verified road centre.
@@ -38,7 +42,10 @@ const ISLAND_TOP_Y: float = 0.0
 
 var overview: Dictionary = {}
 var manifest: Dictionary = {}
+var _stream: MapStream
 var chunk_index: Dictionary = {}  # Vector2i -> Dictionary metadata
+# Only the nearby drivable streets are needed by the rotating radar.
+var radar_streets: Dictionary[Vector2i, RadarCell] = {}
 var loaded_chunks: Dictionary = {}  # Vector2i -> Node3D
 var pending_queue: Array[Vector2i] = []
 var landmarks: Array[Dictionary] = []
@@ -70,13 +77,13 @@ var _sky_atmo: XiamenSkyAtmosphere
 var _underpass_ramps: Array[Dictionary] = []  # {a: Vector2, b: Vector2}
 var _skipped_buildings_count: int = 0
 
-# Real-world 1:2 DEM heightmap (bilinear lookup for grounding buildings, roads, trees, landmarks)
+# Real-world 1:1 DEM heightmap (bilinear lookup for grounding buildings, roads, trees, landmarks)
 var _hm_w: int = 0
 var _hm_h: int = 0
-var _hm_min_x: float = -3800.0
-var _hm_max_x: float = 4300.0
-var _hm_min_z: float = -4500.0
-var _hm_max_z: float = 4400.0
+var _hm_min_x: float = -7600.0
+var _hm_max_x: float = 8600.0
+var _hm_min_z: float = -9000.0
+var _hm_max_z: float = 8800.0
 var _hm_data: PackedFloat32Array = PackedFloat32Array()
 
 # Cached terrain RGBA surface-weight lookup grid matching xiamen_terrain.gdshader
@@ -88,6 +95,8 @@ var _lake_polys_cache: Array[PackedVector2Array] = []
 
 func set_track_builder(track: HuandaoTrackBuilder) -> void:
 	_track_builder = track
+	if track and track.has_drive_area:
+		track.city_cells = radar_streets
 	_cache_underpass_ramps()
 	_cache_bridge_ranges()
 
@@ -171,7 +180,9 @@ func build_world() -> void:
 
 
 ## Frame-sliced async version of build_world() so the loading progress UI animates smoothly at 60 FPS.
-func build_world_async(on_progress: Callable = Callable()) -> void:
+func build_world_async(on_progress: Callable = Callable(), start_pos := Vector3.INF) -> bool:
+	_stream = MapStream.new()
+	add_child(_stream)
 	_init_materials()
 	_load_heightmap()
 	_load_metadata()
@@ -188,36 +199,42 @@ func build_world_async(on_progress: Callable = Callable()) -> void:
 		on_progress.call(0.08, "正在构建厦门海面与海岸地形…")
 	await get_tree().process_frame
 	if not is_inside_tree():
-		return
+		return false
 
 	_build_ocean()
-	_build_island_shell()
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return false
+	await _build_island_shell(true)
+	if not is_inside_tree():
+		return false
 	if on_progress.is_valid():
 		on_progress.call(0.22, "正在生成岛屿地貌与山体特征…")
 	await get_tree().process_frame
 	if not is_inside_tree():
-		return
+		return false
 
 	_build_land_features()
 	if on_progress.is_valid():
 		on_progress.call(0.32, "正在装配双子塔与演武大桥地标…")
 	await get_tree().process_frame
 	if not is_inside_tree():
-		return
+		return false
 
 	_build_iconic_landmarks()
 	_compute_home_spawn()
 	_cache_landmark_spawns()
 	if on_progress.is_valid():
-		on_progress.call(0.42, "正在加载演武大桥周边街区…")
+		on_progress.call(0.42, "正在加载起点周边街区…")
 	await get_tree().process_frame
 	if not is_inside_tree():
-		return
+		return false
 
 	# Populate immediate spawn neighborhood one chunk per frame so UI stays responsive.
-	var start_pos := _home_spawn.origin
-	if _track_builder != null and not _track_builder.samples.is_empty():
-		start_pos = _track_builder.get_start_transform().origin
+	if not start_pos.is_finite():
+		start_pos = _home_spawn.origin
+		if _track_builder != null and not _track_builder.samples.is_empty():
+			start_pos = _track_builder.get_start_transform().origin
 	var start_key := _pos_to_chunk(start_pos)
 	_last_center_chunk = start_key
 	var immediate_chunks: Array[Vector2i] = []
@@ -230,10 +247,15 @@ func build_world_async(on_progress: Callable = Callable()) -> void:
 				pending_queue.append(k)
 	_sort_pending_queue(start_key)
 
+	if not await _stream.prepare(immediate_chunks, chunk_index):
+		return false
+	# Start the outer ring before shader warm-up occupies the Web main thread.
+	for cell in pending_queue:
+		_stream.available(chunk_index[cell])
 	var c_total := maxi(immediate_chunks.size(), 1)
 	for i in range(immediate_chunks.size()):
 		if not is_inside_tree():
-			return
+			return false
 		_instantiate_chunk(immediate_chunks[i])
 		if on_progress.is_valid():
 			on_progress.call(
@@ -243,7 +265,7 @@ func build_world_async(on_progress: Callable = Callable()) -> void:
 		await get_tree().process_frame
 
 	if not is_inside_tree():
-		return
+		return false
 	if _scatter == null:
 		_scatter = XiamenScatterManager.new()
 		_scatter.name = "XiamenScatterManager"
@@ -252,7 +274,7 @@ func build_world_async(on_progress: Callable = Callable()) -> void:
 		on_progress.call(0.73, "正在布置滨海植被与路侧道具…")
 	await get_tree().process_frame
 	if not is_inside_tree():
-		return
+		return false
 	await _scatter.initialize_async(
 		self,
 		_track_builder,
@@ -262,7 +284,7 @@ func build_world_async(on_progress: Callable = Callable()) -> void:
 				on_progress.call(lerpf(0.73, 0.85, p), "正在布置滨海植被与路侧道具…")
 	)
 	if not is_inside_tree():
-		return
+		return false
 	await _scatter.build_priority_regions_async(
 		start_pos,
 		func(p: float) -> void:
@@ -270,7 +292,7 @@ func build_world_async(on_progress: Callable = Callable()) -> void:
 				on_progress.call(lerpf(0.85, 0.96, p), "正在装配近景植被与山石区块…")
 	)
 	if not is_inside_tree():
-		return
+		return false
 
 	if _sky_atmo == null:
 		_sky_atmo = XiamenSkyAtmosphere.new()
@@ -280,6 +302,18 @@ func build_world_async(on_progress: Callable = Callable()) -> void:
 	if on_progress.is_valid():
 		on_progress.call(1.0, "厦门岛世界装配完成")
 	await get_tree().process_frame
+	return true
+
+
+func prepare_destination(pos: Vector3) -> bool:
+	if _stream == null:
+		return true
+	var center := _pos_to_chunk(pos)
+	var cells: Array[Vector2i] = []
+	for dz in range(-1, 2):
+		for dx in range(-1, 2):
+			cells.append(center + Vector2i(dx, dz))
+	return await _stream.prepare(cells, chunk_index)
 
 
 func _queue_chunks(center: Vector2i) -> void:
@@ -317,6 +351,7 @@ func update_streaming(player_pos: Vector3, velocity := Vector3.ZERO) -> void:
 		for k in to_remove:
 			var node: Node3D = loaded_chunks[k]
 			loaded_chunks.erase(k)
+			radar_streets.erase(k)
 			node.queue_free()
 		for i in range(_building_batches.size() - 1, -1, -1):
 			if _building_batches[i].node.is_queued_for_deletion():
@@ -326,10 +361,14 @@ func update_streaming(player_pos: Vector3, velocity := Vector3.ZERO) -> void:
 	var built := 0
 	# Only a teleport can interrupt a partially built chunk. Install the new
 	# road immediately and give its buildings priority over the previous batch.
-	if web and changed and chunk_index.has(ck) and not loaded_chunks.has(ck):
+	if web and chunk_index.has(ck) and not loaded_chunks.has(ck) \
+			and (_stream == null or _stream.available(chunk_index[ck])):
 		pending_queue.erase(ck)
 		_instantiate_chunk(ck, chunk_deadline)
 		built += 1
+	# Visit a missing cell at most once per frame. A slow request must not
+	# block building another page, or spin while the browser waits for I/O.
+	var remaining := pending_queue.size()
 	while built < MAX_CHUNKS_PER_FRAME and (not _building_batches.is_empty() or not pending_queue.is_empty()):
 		if web and Time.get_ticks_usec() >= chunk_deadline:
 			break
@@ -339,10 +378,16 @@ func update_streaming(player_pos: Vector3, velocity := Vector3.ZERO) -> void:
 			_building_batches.pop_front()
 			built += 1
 			continue
+		if remaining <= 0:
+			break
+		remaining -= 1
 		var nxt: Vector2i = pending_queue.pop_front()
 		if loaded_chunks.has(nxt) or not chunk_index.has(nxt):
 			continue
 		if maxi(absi(nxt.x - ck.x), absi(nxt.y - ck.y)) > UNLOAD_RADIUS:
+			continue
+		if _stream != null and not _stream.available(chunk_index[nxt]):
+			pending_queue.append(nxt)
 			continue
 		_instantiate_chunk(nxt, chunk_deadline)
 		built += 1
@@ -392,13 +437,18 @@ func _cache_landmark_spawns() -> void:
 					if d2 >= best:
 						continue
 					var point := Vector3(line[i].x, 0, line[i].y)
-					var hit := deck.intersect_segment(point + Vector3.UP * 260, point - Vector3.UP * 12)
+					var hit := deck.intersect_segment(point + Vector3.UP * 420, point - Vector3.UP * 12)
 					if hit.is_empty():
 						continue
 					var dir := (line[i + 1] - line[i - 1]).normalized()
 					var basis := Basis.looking_at(Vector3(dir.x, 0, dir.y), Vector3.UP)
 					_landmark_spawns[index] = Transform3D(basis, hit.position + Vector3.UP * 0.28)
 					best = d2
+		if not _landmark_spawns.has(index) and lm.has("street"):
+			var st: Array = lm.street
+			var street_pos := Vector3(st[0], st[1] + 0.53, st[2])
+			var direction := Vector3(st[3], 0, st[4]).normalized()
+			_landmark_spawns[index] = Transform3D(Basis.looking_at(direction, Vector3.UP), street_pos)
 		lm["can_jump"] = can_teleport_to(index)
 
 
@@ -435,10 +485,10 @@ func _load_heightmap() -> void:
 		return
 	_hm_w = int(meta.get("width", 0))
 	_hm_h = int(meta.get("height", 0))
-	_hm_min_x = float(meta.get("min_x", -3800.0))
-	_hm_max_x = float(meta.get("max_x", 4300.0))
-	_hm_min_z = float(meta.get("min_z", -4500.0))
-	_hm_max_z = float(meta.get("max_z", 4400.0))
+	_hm_min_x = float(meta.get("min_x", -7600.0))
+	_hm_max_x = float(meta.get("max_x", 8600.0))
+	_hm_min_z = float(meta.get("min_z", -9000.0))
+	_hm_max_z = float(meta.get("max_z", 8800.0))
 	var f := FileAccess.open(HEIGHTMAP_BIN_PATH, FileAccess.READ)
 	if f != null:
 		var raw := f.get_buffer(f.get_length())
@@ -446,44 +496,44 @@ func _load_heightmap() -> void:
 		f.close()
 
 
-func get_zone_name(pos: Vector3) -> String:
-	var x := pos.x
-	var z := pos.z
-	if z < -2150.0 and x > -720.0 and x < 950.0 and z < -0.58 * x - 2050.0:
-		return "厦门高崎国际机场"
-	if x > 1400.0 and z < -900.0:
-		return "五缘湾 · 环岛北段"
-	if x > 1200.0 and z >= -900.0 and z < 1600.0:
-		return "观音山 · 环岛东路"
-	if z >= 1600.0 and x > -1250.0:
-		if x < 900.0:
-			return "胡里山炮台 · 环岛南路"
-		return "椰风寨 · 环岛干道"
-	if x <= -1250.0 and z >= 600.0:
-		if z > 2000.0:
-			return "厦门港 · 演武大桥"
-		return "思明区 · 鹭江道"
-	if x <= -600.0 and z >= 600.0:
-		return "思明区 · 鹭江道"
-	if x <= -1100.0 and z < 600.0:
-		return "东渡港区 · 长岸路"
-	if x > -1100.0 and x <= 500.0 and z >= -1100.0 and z < 100.0:
-		return "仙岳山 · 仙岳路"
-	if z >= 100.0 and z < 1800.0 and x > -600.0 and x <= 1200.0:
-		return "厦门站 · 莲花商圈"
-	return "湖里区 · 城市主干道"
+func get_zone_name(pos: Vector3, heading: Vector3 = Vector3.ZERO, section: String = "") -> String:
+	var forward := Vector2(heading.x, heading.z).normalized()
+	var best := {"score": INF, "name": ""}
+	for cell in radar_streets.values():
+		cell.find_street(pos, forward, best)
+	# Different stages can give the very same street two section titles.
+	# Use its street name there, retaining descriptive titles on mountain roads.
+	if not best.name.is_empty() and not section.contains(best.name):
+		return best.name
+	if not section.is_empty():
+		return section
+
+	# Unnamed streets use the nearest local place, never a guessed road across town.
+	var here := Vector2(pos.x, pos.z)
+	var places: Dictionary = overview.get("radar_places", {})
+	var nearest := ""
+	var distance_sq := 850.0 * 850.0
+	for caption: String in places:
+		var p: Array = places[caption]
+		var d2 := here.distance_squared_to(Vector2(p[0], p[1]))
+		if d2 < distance_sq:
+			nearest = caption
+			distance_sq = d2
+	if nearest.is_empty():
+		return "厦门岛"
+	return nearest if distance_sq <= 220.0 * 220.0 else nearest + "附近"
 
 
 func get_debug_stats() -> String:
-	return "1:2 厦门岛 · 区块 %d/%d" % [loaded_chunks.size(), chunk_index.size()]
+	return "1:1 厦门岛 · 区块 %d/%d" % [loaded_chunks.size(), chunk_index.size()]
 
 
 func get_overview_bounds() -> Rect2:
 	var b: Dictionary = overview.get("bounds", {})
-	var min_x := float(b.get("min_x", -3200.0))
-	var max_x := float(b.get("max_x", 3800.0))
-	var min_z := float(b.get("min_z", -3900.0))
-	var max_z := float(b.get("max_z", 3900.0))
+	var min_x := float(b.get("min_x", -6400.0))
+	var max_x := float(b.get("max_x", 7600.0))
+	var min_z := float(b.get("min_z", -7800.0))
+	var max_z := float(b.get("max_z", 7800.0))
 	return Rect2(min_x, min_z, max_x - min_x, max_z - min_z)
 
 
@@ -518,8 +568,8 @@ func _compute_home_spawn() -> void:
 		_home_spawn = _track_builder.get_start_transform()
 		return
 	var hs: Dictionary = overview.get("home_spawn", {})
-	var hx := float(hs.get("x", -2279.0))
-	var hz := float(hs.get("z", 2603.0))
+	var hx := float(hs.get("x", -4558.0))
+	var hz := float(hs.get("z", 5206.0))
 	var pos := Vector3(hx, float(hs.get("y", sample_terrain_y(hx, hz) + 0.35)), hz)
 	var fwd := Vector3(float(hs.get("fx", 0.87)), 0.0, float(hs.get("fz", -0.48))).normalized()
 	_home_spawn = Transform3D(Basis.looking_at(fwd, Vector3.UP), pos)
@@ -616,6 +666,11 @@ func _init_materials() -> void:
 	)
 	_materials["sand"] = _make_tiled_mat(
 		"ground_sand.png", Color(1.0, 0.96, 0.88), 0.92, 0.0, Vector3(0.04, 0.04, 0.04), true, true
+	)
+	_materials["parapet"] = _make_tiled_mat("fence_concrete.png", Color(0.95, 0.96, 0.98), 0.65, 0.18)
+	# The bright half of the concrete atlas washes out in open sunlight.
+	_materials["girder"] = _make_tiled_mat(
+		"bridge_concrete.png", Color(0.60, 0.61, 0.62), 0.91, 0.0, Vector3.ONE * 0.08, true, true
 	)
 	_materials["bridge"] = _make_tiled_mat(
 		"bridge_concrete.png",
@@ -732,6 +787,13 @@ func _init_materials() -> void:
 	)
 
 	# Procedural markings for background city roads (zero extra textures, matched asphalt & specular).
+	var lining := ShaderMaterial.new()
+	lining.shader = preload("res://shaders/xiamen_tunnel.gdshader")
+	lining.set_shader_parameter("concrete", _load_tex("fence_concrete.png"))
+	_materials["tunnel"] = lining
+	var dry := _make_city_road_mat(Vector3.ONE, 0.96)
+	dry.set_shader_parameter("covered", true)
+	_road_mats["tunnel"] = dry
 	_road_mats["express"] = _make_city_road_mat(Vector3(0.95, 0.97, 1.02), 0.88)
 	_road_mats["coastal"] = _make_city_road_mat(Vector3(1.00, 1.00, 1.00), 0.82)
 	_road_mats["basic"] = _make_city_road_mat(Vector3(1.04, 1.01, 0.97), 0.76)
@@ -771,7 +833,7 @@ func _build_ocean() -> void:
 		sea.position = Vector3(0.0, SEA_Y, 0.0)
 	else:
 		var pm := PlaneMesh.new()
-		pm.size = Vector2(18000.0, 18000.0)
+		pm.size = Vector2(26000.0, 26000.0)
 		pm.subdivide_width = 16
 		pm.subdivide_depth = 16
 		sea.mesh = pm
@@ -885,11 +947,11 @@ func _build_carved_ocean_mesh(mask_tex: Texture2D) -> ArrayMesh:
 			if not all_dry:
 				push_quad.call(x0, z0, x1, z1)
 
-	# 2. Four outer ocean horizon skirts matching exact 18000x18000 bounds centered at (300, 0).
-	var ox0 := -8700.0
-	var ox1 := 9300.0
-	var oz0 := -9000.0
-	var oz1 := 9000.0
+	# 2. Four outer ocean horizon skirts matching exact 26000x26000 bounds centered at (300, 0).
+	var ox0 := -12700.0
+	var ox1 := 13300.0
+	var oz0 := -13000.0
+	var oz1 := 13000.0
 	# North & South strips
 	var sub_out := 8
 	for i in range(sub_out):
@@ -925,7 +987,7 @@ func _load_ocean_mask_texture() -> Texture2D:
 	return null
 
 
-func _build_island_shell() -> void:
+func _build_island_shell(slice_frames := false) -> void:
 	var is_mobile := OS.has_feature("android") or OS.has_feature("ios")
 	var terrain_shader_path := (
 		"res://shaders/xiamen_terrain_mobile.gdshader"
@@ -968,7 +1030,15 @@ func _build_island_shell() -> void:
 	body.set_meta("world_manager_ref", weakref(self))
 	add_child(body)
 
+	# Keep all tiles available for planting and immediate map jumps. Spread
+	# trimesh creation over loading frames before any vehicle can move.
+	var deadline := Time.get_ticks_usec() + 5000
 	for i in range(tile_meshes.size()):
+		if slice_frames and (i == 0 or Time.get_ticks_usec() >= deadline):
+			await get_tree().process_frame
+			if not is_inside_tree():
+				return
+			deadline = Time.get_ticks_usec() + 5000
 		var tmesh: ArrayMesh = tile_meshes[i]
 		var mi := MeshInstance3D.new()
 		mi.name = "TerrainTile_%d" % i
@@ -1277,13 +1347,13 @@ func _nearest_stage_sample(px: float, pz: float, max_r: float) -> Vector4:
 func _should_skip_building(
 	pts: PackedVector2Array, cx: float, cz: float, height: float, style: String, district: String
 ) -> bool:
-	# 1. Skip the 2 original 95m OSM tower boxes and overlapping Emall podium box replaced by sculpted Shimao Twin Towers.
+	# 1. Skip the 2 original OSM tower boxes and overlapping Emall podium box replaced by sculpted Shimao Twin Towers.
 	if district == "siming_harbor":
 		var c := Vector2(cx, cz)
-		if height >= 85.0 and (c.distance_to(TWIN_TOWER_A) < 34.0 or c.distance_to(TWIN_TOWER_B) < 34.0):
+		if height >= 85.0 and (c.distance_to(TWIN_TOWER_A) < 68.0 or c.distance_to(TWIN_TOWER_B) < 68.0):
 			return true
 		var twin_mid := (TWIN_TOWER_A + TWIN_TOWER_B) * 0.5
-		if c.distance_to(twin_mid) < 34.0 and height <= 18.0:
+		if c.distance_to(twin_mid) < 68.0 and height <= 36.0:
 			return true
 	# 2. Skip hangars overlapping the upgraded Gaoqi Airport Terminal footprint.
 	if style == "hangar":
@@ -1293,7 +1363,7 @@ func _should_skip_building(
 		var lz := rel.x * sin(ang) + rel.y * cos(ang)
 		if absf(lx) < 114.0 and absf(lz) < 36.0:
 			return true
-	# 3. Skip buildings clipping Qianpu Underpass ramp retaining walls (Chunk_4_2 / Chunk_5_2).
+	# 3. Skip buildings clipping Qianpu Underpass ramp retaining walls (near Qianpu).
 	if not _underpass_ramps.is_empty():
 		var hw_clear := 16.5
 		var hw2 := hw_clear * hw_clear
@@ -1334,16 +1404,16 @@ func _build_iconic_landmarks() -> void:
 	root.name = "IconicLandmarks"
 	add_child(root)
 
-	# 1. REAL Xiamen Twin Towers (Shimao Straits Towers) flanking START_SAMPLE_IDX=114 on Yanwu Bridge!
+	# 1. REAL Xiamen Twin Towers (Shimao Straits Towers) flanking ROUTE_GANTRY_IDX=228 on Yanwu Bridge!
 	_build_shimao_twin_towers(root)
 
-	# 2. Hulishan Fort moved onto dry coastal bluff (-920, 3368) with octagonal bastion & seawall skirt
+	# 2. Hulishan Fort moved onto dry coastal bluff (-1840, 6736) with octagonal bastion & seawall skirt
 	_build_hulishan_fort(root)
 
-	# 3. Wuyuan Bay butterfly twin-rib steel arch bridge spanning bay mouth (2460, -2520)
+	# 3. Wuyuan Bay butterfly twin-rib steel arch bridge spanning bay mouth (4920, -5040)
 	_build_wuyuan_bay_arch(root)
 
-	# 4. Gaoqi Airport Minnan wave-canopy terminal + ATC tower (220, -2740)
+	# 4. Gaoqi Airport Minnan wave-canopy terminal + ATC tower (440, -5480)
 	_build_gaoqi_terminal(root)
 
 
@@ -1365,6 +1435,9 @@ func _build_shimao_twin_towers(parent: Node3D) -> void:
 		_materials["white_steel"],
 		_materials["dark_iron"]
 	)
+	if _track_builder and _track_builder.has_drive_area:
+		for part: MeshInstance3D in _twin_towers_root.find_children("*", "MeshInstance3D", true, false):
+			part.layers |= Roadside.MIRROR_LAYER
 
 
 func set_night_mode(is_night: bool) -> void:
@@ -1459,9 +1532,9 @@ func _push_double_fin(st: SurfaceTool, a: Vector3, b: Vector3, ext: Vector3, _th
 
 
 func _build_hulishan_fort(parent: Node3D) -> void:
-	# Grounded on dry coastal bluff (-920, 3368) with deep seawall foundation to SEA_Y - 3.0
-	var fx := -920.0
-	var fz := 3368.0
+	# Grounded on dry coastal bluff (-1840, 6736) with deep seawall foundation to SEA_Y - 3.0
+	var fx := -1840.0
+	var fz := 6736.0
 	var fy := sample_terrain_y(fx, fz)
 	var fort := Node3D.new()
 	fort.name = "HulishanFort"
@@ -1578,10 +1651,10 @@ func _build_hulishan_fort(parent: Node3D) -> void:
 
 
 func _build_wuyuan_bay_arch(parent: Node3D) -> void:
-	# Twin tilted butterfly white steel arches spanning Wuyuan Bay mouth (2460, -2520)
+	# Twin tilted butterfly white steel arches spanning Wuyuan Bay mouth (4920, -5040)
 	var arch_root := Node3D.new()
 	arch_root.name = "WuyuanBayArch"
-	arch_root.position = Vector3(2460.0, 0.0, -2520.0)
+	arch_root.position = Vector3(4920.0, 0.0, -5040.0)
 	arch_root.rotation_degrees = Vector3(0.0, 38.0, 0.0)
 
 	var span := 178.0
@@ -1731,8 +1804,8 @@ func _build_gaoqi_terminal(parent: Node3D) -> void:
 
 
 static func is_way_excluded(rid: int, excluded: Dictionary) -> bool:
-	# Chunk generation appends one or two digits when splitting an OSM way.
-	return excluded.has(rid) or excluded.has(int(rid / 10)) or excluded.has(int(rid / 100))
+	# Segment IDs are separate from the original OSM way ID.
+	return excluded.has(rid)
 
 
 class BuildingBatch:
@@ -1750,32 +1823,34 @@ class BuildingBatch:
 
 func _instantiate_chunk(key: Vector2i, deadline := 0) -> void:
 	var meta: Dictionary = chunk_index[key]
-	var data := _read_json(str(meta["file"]))
+	var data := _stream.read_cell(meta) if meta.has("page") else _read_json(str(meta["file"]))
 	var chunk_node := Node3D.new()
 	chunk_node.name = "Chunk_%d_%d" % [key.x, key.y]
 
 	# 1. Merged road ribbons grouped by asphalt/concrete class
 	var roads: Array = data.get("roads", [])
+	var radar_cell := RadarCell.new()
+	var lining: TunnelBatch
 	var road_sts: Dictionary = {}
 	var bridge_struct_st := SurfaceTool.new()
 	bridge_struct_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	bridge_struct_st.set_smooth_group(-1)
 	var bridge_struct_tris := 0
-	var bridge_col_st := SurfaceTool.new()
-	bridge_col_st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var bridge_tri_count := 0
-	var road_col_st := SurfaceTool.new()
-	road_col_st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var road_tri_count := 0
-	var runway_col_st := SurfaceTool.new()
-	runway_col_st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var runway_tri_count := 0
+	var parapets := SurfaceTool.new()
+	parapets.begin(Mesh.PRIMITIVE_TRIANGLES)
+	parapets.set_smooth_group(-1)
+	# Capture the same upward triangles for physics as we emit the visual
+	# ribbon. Avoid a second miter pass, normal generation and temporary meshes.
+	var road_faces := PackedVector3Array()
+	var bridge_faces := PackedVector3Array()
+	var ramp_walls := PackedVector3Array()
+	var runway_faces := PackedVector3Array()
 	var pier_xforms: Array[Transform3D] = []
 	var ramp_pier_xforms: Array[Transform3D] = []
 
 	for r_var in roads:
 		var r: Dictionary = r_var
-		var rid := int(r.get("id", -1))
+		var rid := int(r.get("way_id", r["id"]))
 		# The seamless Free Roam deck supersedes the old partial copies in city chunks.
 		if _track_builder != null and _track_builder.has_drive_area and r.get("stage_network", false):
 			continue
@@ -1785,9 +1860,11 @@ func _instantiate_chunk(key: Vector2i, deadline := 0) -> void:
 		if is_stage_backdrop and (_track_builder == null or not _track_builder.is_stage_track):
 			continue
 		var rclass := str(r.get("class", "secondary"))
-		var mat_key := _road_mat_key(rclass)
+		var tunnel := bool(r.get("tunnel", false))
+		var mat_key := "tunnel" if tunnel else _road_mat_key(rclass)
 		var width := float(r.get("width", 14.0))
-		var y_base := _road_layer_y(rclass, rid)
+		# A common tunnel datum keeps the shared pavement flush at underground forks.
+		var y_base := 0.20 if tunnel or r.has("shared_left") else _road_layer_y(rclass, rid)
 		var is_bridge := bool(r.get("bridge", false))
 		var preserve_y := bool(r.get("preserve_y", false))
 		var pts := _to_vec2_array(r.get("pts", []))
@@ -1795,6 +1872,11 @@ func _instantiate_chunk(key: Vector2i, deadline := 0) -> void:
 			continue
 		var ys_raw: Array = r.get("ys", [])
 		var ys := _to_float_array(ys_raw, pts, y_base)
+		# Remove the surface class offset at the seam with a tunnel. Even a
+		# few centimetres of exposed asphalt can catch a car climbing out.
+		for portal_vertex in r.get("portal_nodes", []):
+			ys[int(portal_vertex)] += 0.20 - y_base
+		var replaced := PackedInt32Array()
 		var sub_runs: Array = []
 		if is_stage_backdrop:
 			# Keep only the un-raced stretches of Yanwu Bridge in Stage mode, overlapping 1 vertex
@@ -1838,15 +1920,45 @@ func _instantiate_chunk(key: Vector2i, deadline := 0) -> void:
 						if hit.x < hit.z - 0.25:
 							inside_deck_cnt += 1
 						var cap_y := hit.y - y_base - (0.9 if _track_builder.has_drive_area else 0.52)
+						# In a race a wide, closed side street can cross a steep
+						# downhill. Its lower corner must also clear the deck.
+						if _track_builder.is_stage_track:
+							var axis := pts[mini(vi + 1, pts.size() - 1)] - pts[maxi(vi - 1, 0)]
+							var offset := axis.normalized().orthogonal() * (width * 0.5)
+							for edge: Vector2 in [pts[vi] + offset, pts[vi] - offset]:
+								var near := _nearest_stage_sample(edge.x, edge.y, max_clamp_r)
+								if near.x < near.z + 3.5:
+									cap_y = minf(cap_y, near.y - y_base - 0.52)
 						if ys[vi] > cap_y:
 							ys[vi] = cap_y
 				# Skip chunk roads completely enclosed inside the seamless Free Roam deck (e.g. parallel
 				# opposite carriageways) so sunken ribbons never poke out beside coastal bridges or beaches.
 				if _track_builder.has_drive_area and inside_deck_cnt == pts.size():
+					# The stage supplies the surface here, but the original way
+					# still identifies the street (e.g. 白鹭洲路 on S5 and S7).
+					if r.get("connected", false) and not str(r.get("name", "")).is_empty():
+						radar_cell.add_road(r, pts, ys, y_base, false)
 					continue
 				# If a synthetic Free Roam stage-network road is fully covered by the active stage, skip duplicating it
 				if bool(r.get("stage_network", false)) and overlap_cnt >= maxi(2, pts.size() - 1):
 					continue
+			if _track_builder != null and _track_builder.has_drive_area:
+				# Blend only the joining road. Other levels keep their engineered clearance.
+				for join: Vector4 in _track_builder.street_joins.get(rid, []):
+					for vi in pts.size():
+						var d := pts[vi].distance_to(Vector2(join.x, join.z))
+						ys[vi] = lerpf(join.y - y_base - 0.04, ys[vi], smoothstep(9.0, 32.0, d))
+				# The drive mesh already owns these approach spans. Use the same
+				# edge height on the remaining street, even across chunk cuts.
+				var apron: Array = _track_builder.street_aprons.get(r.get("segment", ""), [])
+				if not apron.is_empty():
+					replaced = PackedInt32Array(apron[0])
+					for node: Array in apron[1]:
+						ys[int(node[0])] = float(node[1]) + 0.18 - y_base
+			if replaced.size() == pts.size() - 1:
+				if r.get("connected", false):
+					radar_cell.add_road(r, pts, ys, y_base)
+				continue
 			sub_runs.append([pts, ys])
 		if not road_sts.has(mat_key):
 			var st := SurfaceTool.new()
@@ -1856,9 +1968,26 @@ func _instantiate_chunk(key: Vector2i, deadline := 0) -> void:
 		for run_pair in sub_runs:
 			var r_pts: PackedVector2Array = run_pair[0]
 			var r_ys: PackedFloat32Array = run_pair[1]
+			var neighbours := PackedVector2Array([Vector2.INF, Vector2.INF])
+			if r.has("prev") and r_pts[0] == pts[0]:
+				neighbours[0] = Vector2(r.prev[0], r.prev[1])
+			if r.has("next") and r_pts[-1] == pts[-1]:
+				neighbours[1] = Vector2(r.next[0], r.next[1])
+			if (tunnel or r.get("connected", false)) and _track_builder and _track_builder.has_drive_area:
+				radar_cell.add_road(r, r_pts, r_ys, y_base)
 			var use_markings := mat_key != "runway"
-			var lane_mode := _city_road_lane_mode(rclass, width) if use_markings else 0.0
-			var allow_pits: bool = not is_bridge and not rclass.ends_with("_link") and not r.get("tunnel", false)
+			# Wide two-lane mountain roads still have only a centre divider.
+			var lane_mode := 0.0
+			if r.get("oneway", false) and r.has("lanes"):
+				lane_mode = -1.0 - clampi(int(r.lanes), 1, 4)
+			elif r.has("inner_edge"):
+				# Some one-way records only carry their full carriageway width.
+				lane_mode = -1.0 - clampi(roundi((width - 1.5) / 3.6), 1, 4)
+			elif use_markings and int(r.get("lanes", 0)) != 2:
+				lane_mode = _city_road_lane_mode(rclass, width)
+			var allow_pits: bool = width >= 10.0 and not is_bridge and not rclass.ends_with("_link") and not r.get("tunnel", false)
+			# One cross section for the asphalt, roadbed, barriers and collision.
+			var offsets := _road_offsets(r_pts, neighbours, width * 0.5)
 			_append_road_ribbon(
 				rst,
 				r_pts,
@@ -1868,86 +1997,75 @@ func _instantiate_chunk(key: Vector2i, deadline := 0) -> void:
 				0.08 if mat_key == "runway" else 1.0,
 				use_markings,
 				lane_mode,
-				allow_pits
+				allow_pits, offsets,
+				bridge_faces if is_bridge else (runway_faces if mat_key == "runway" else road_faces),
+				float(r.get("station", 0.0)), r.get("shared_left", []), replaced, r.get("inner_edge", [])
 			)
+			if tunnel:
+				if lining == null:
+					lining = TunnelBatch.new()
+				lining.append(r, r_pts, r_ys, offsets, y_base)
+				continue
 
-			if is_bridge:
-				_append_road_ribbon(bridge_col_st, r_pts, r_ys, width, y_base, 0.05)
-				bridge_tri_count += (r_pts.size() - 1) * 2
-				if preserve_y:
-					bridge_struct_tris += _append_bridge_deck_structure(
-						bridge_struct_st,
-						r_pts,
-						r_ys,
-						width,
-						y_base,
-						0.95 if is_stage_backdrop else 0.72,
-						is_stage_backdrop
-					)
-				# Concrete piers grounded cleanly down to sea bed or valley terrain (recessed below deck
-				# so sloped/curved bridge piers never poke through asphalt).
-				var pier_spacing := 42.0 if is_stage_backdrop else (26.0 if preserve_y else 68.0)
-				var accum := 12.0 if preserve_y else 0.0
-				for i in range(r_pts.size() - 1):
-					var p1 := r_pts[i]
-					var p2 := r_pts[i + 1]
-					var d := p1.distance_to(p2)
-					accum += d
-					if accum >= pier_spacing:
-						accum = 0.0
-						if preserve_y and (i < 2 or i >= r_pts.size() - 3):
+			if use_markings:
+				var structure: Array = r.get("structure", [])
+				var merge: Array = r.get("merge", []) if _track_builder and _track_builder.has_drive_area else []
+				bridge_struct_tris += _append_road_structure(
+					bridge_struct_st, parapets, r_pts, r_ys, offsets, y_base, width,
+					is_bridge, is_stage_backdrop, structure, float(r.get("fill", 2.5)), merge, ramp_walls,
+					r.get("shared_left", []), r.get("depth_limits", []), replaced
+				)
+				# Pier sites are checked against all lower decks before streaming.
+				# The clipped race backdrop has its own local sample indices.
+				var distance := 0.0
+				for i in r_pts.size() - 1:
+					if replaced.has(i):
+						continue
+					if is_stage_backdrop:
+						distance += r_pts[i].distance_to(r_pts[i+1])
+						if distance < 42.0:
 							continue
-						var top_py := r_ys[i + 1] + y_base - 0.55
-						if _track_builder != null and _track_builder.is_within_stage_corridor(p2.x, p2.y, 4.5):
+						distance = 0.0
+					elif structure.is_empty() or not (int(structure[i]) & SPAN_PIER):
+						continue
+					var axis := r_pts[i + 1] - r_pts[i]
+					var basis := Basis.looking_at(Vector3(axis.x, 0.0, axis.y))
+					var mid := r_pts[i].lerp(r_pts[i + 1], 0.5)
+					var sites: Array = r.get("pier_offsets", {}).get(str(i), [0.0])
+					var top := (r_ys[i] + r_ys[i + 1]) * 0.5 + y_base - 0.72
+					var head := Vector3(mid.x, top, mid.y)
+					if _track_builder and _track_builder.is_stage_track and _track_builder.is_within_stage_corridor(mid.x, mid.y, 4.5):
+						continue
+					bridge_struct_tris += _append_pier_cap(bridge_struct_st, head, basis, width, sites)
+					for shift in sites:
+						var p := head + basis.x * float(shift)
+						var bottom := minf(sample_terrain_y(p.x, p.z), SEA_Y) - 1.5
+						var height := top - bottom
+						if height < 0.1:
 							continue
-						# Keep interchange crossing zones and mainline decks clear of upper ramp piers.
-						if preserve_y:
-							if (
-								p2.distance_to(Vector2(-2054.0, 3124.0)) < 24.0
-								or p2.distance_to(Vector2(-2412.0, 2652.0)) < 26.0
-								or p2.distance_to(Vector2(-2396.0, 2666.0)) < 26.0
-							):
-								continue
-							var n_idx := _bridge_track_index(p2)
-							if n_idx >= 0:
-								var sp := _track_builder.get_sample_pos(n_idx)
-								var hd := Vector2(p2.x - sp.x, p2.y - sp.z).length()
-								if hd < _track_builder.get_sample_half_width(n_idx) + 4.5 and top_py > sp.y - 1.0:
-									continue
-						var ground_py := minf(sample_terrain_y(p2.x, p2.y), SEA_Y) - 1.5
-						var h_p := top_py - ground_py
-						if h_p > 1.2:
-							var xf := Transform3D(
-								Basis.from_scale(Vector3(1.0, h_p, 1.0)),
-								Vector3(p2.x, ground_py + h_p * 0.5, p2.y)
-							)
-							if preserve_y:
-								ramp_pier_xforms.append(xf)
-							else:
-								pier_xforms.append(xf)
-			elif mat_key == "runway":
-				# Airport runways/taxiways/aprons must have concrete colliders (avoid terrain grass penalty).
-				_append_road_ribbon(runway_col_st, r_pts, r_ys, width, y_base, 0.08)
-				runway_tri_count += (r_pts.size() - 1) * 2
-			elif (
-				rclass
-				in [
-					"motorway",
-					"trunk",
-					"primary",
-					"secondary",
-					"tertiary",
-					"motorway_link",
-					"trunk_link",
-					"primary_link",
-					"secondary_link"
-				]
-			):
-				# Add collider on arterial, tertiary & link ramps so tires sit directly on visible asphalt.
-				_append_road_ribbon(road_col_st, r_pts, r_ys, width, y_base, 0.05)
-				road_tri_count += (r_pts.size() - 1) * 2
-				if allow_pits and _track_builder != null and not _track_builder.is_stage_track:
-					_place_city_potholes(chunk_node, rid, mat_key, r_pts, r_ys, width, y_base)
+						var xf := Transform3D(basis.scaled(Vector3(1.0, height, 1.0)),
+								Vector3(p.x, bottom + height * 0.5, p.z))
+						if (preserve_y or width < 9.0) and absf(shift) < width * 0.5:
+							ramp_pier_xforms.append(xf)
+						else:
+							pier_xforms.append(xf)
+			if allow_pits and mat_key != "runway" and _track_builder and not _track_builder.is_stage_track:
+				_place_city_potholes(chunk_node, rid, mat_key, r_pts, r_ys, width, y_base)
+
+	# Medians own their geometry, so the opposite carriageway may stream in
+	# from a different cell without duplicating a single triangle or barrier.
+	for strip: Dictionary in data.get("medians", []):
+		var mat_key := "tunnel" if strip.tunnel else _road_mat_key(strip["class"])
+		if not road_sts.has(mat_key):
+			var st := SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			road_sts[mat_key] = st
+		if lining == null:
+			lining = TunnelBatch.new()
+		bridge_struct_tris += _append_median(strip, road_sts[mat_key], bridge_struct_st,
+				bridge_faces if strip.bridge else road_faces, lining, radar_cell)
+	if lining != null:
+		lining.finish(chunk_node, _materials["tunnel"], HuandaoTrackBuilder.GUARDRAIL_LAYER)
 
 	for mat_key in road_sts.keys():
 		var rst: SurfaceTool = road_sts[mat_key]
@@ -1961,28 +2079,38 @@ func _instantiate_chunk(key: Vector2i, deadline := 0) -> void:
 		chunk_node.add_child(rmi)
 
 	for col_spec in [
-		["ChunkRoadCollider", road_col_st, road_tri_count, "city_asphalt"],
-		["ChunkBridgeCollider", bridge_col_st, bridge_tri_count, "bridge_concrete"],
-		["ChunkRunwayCollider", runway_col_st, runway_tri_count, "runway_concrete"],
+		["ChunkRoadCollider", road_faces, "city_asphalt"],
+		["ChunkBridgeCollider", bridge_faces, "bridge_concrete"],
+		["RampGuardrails", ramp_walls, "wall"],
+		["ChunkRunwayCollider", runway_faces, "runway_concrete"],
 	]:
-		if int(col_spec[2]) <= 0:
+		var faces: PackedVector3Array = col_spec[1]
+		if col_spec[2] == "wall" and not (_track_builder and _track_builder.has_drive_area):
 			continue
-		var cst: SurfaceTool = col_spec[1]
-		cst.generate_normals()
-		var bc_mesh := cst.commit()
-		var b_body := StaticBody3D.new()
-		b_body.name = str(col_spec[0])
-		b_body.set_meta("surface_type", str(col_spec[3]))
-		var b_col := CollisionShape3D.new()
-		b_col.shape = bc_mesh.create_trimesh_shape()
-		b_body.add_child(b_col)
-		chunk_node.add_child(b_body)
+		if faces.is_empty():
+			continue
+		var shape := ConcavePolygonShape3D.new()
+		shape.set_faces(faces)
+		var body := StaticBody3D.new()
+		body.name = col_spec[0]
+		if col_spec[2] == "wall":
+			body.collision_layer |= HuandaoTrackBuilder.GUARDRAIL_LAYER
+		body.set_meta("surface_type", col_spec[2])
+		var collider := CollisionShape3D.new()
+		collider.shape = shape
+		body.add_child(collider)
+		chunk_node.add_child(body)
 
 	if bridge_struct_tris > 0:
 		bridge_struct_st.generate_normals()
 		bridge_struct_st.index()
 		var bs_mesh := bridge_struct_st.commit()
-		bs_mesh.surface_set_material(0, _materials["bridge"])
+		bs_mesh.surface_set_material(0, _materials["girder"])
+		if not ramp_walls.is_empty():
+			parapets.generate_normals()
+			parapets.index()
+			parapets.commit(bs_mesh)
+			bs_mesh.surface_set_material(1, _materials["parapet"])
 		var bs_mi := MeshInstance3D.new()
 		bs_mi.name = "BridgeDeckGirders"
 		bs_mi.mesh = bs_mesh
@@ -1991,8 +2119,9 @@ func _instantiate_chunk(key: Vector2i, deadline := 0) -> void:
 
 	if not pier_xforms.is_empty():
 		var pier_mesh := BoxMesh.new()
-		pier_mesh.size = Vector3(3.2, 1.0, 3.2)
-		pier_mesh.material = _materials["bridge"]
+		# The corners stay inside the 1.7 m clearance used by the bake.
+		pier_mesh.size = Vector3(2.6, 1.0, 1.8)
+		pier_mesh.material = _materials["girder"]
 		var mm_pier := MultiMesh.new()
 		mm_pier.transform_format = MultiMesh.TRANSFORM_3D
 		mm_pier.mesh = pier_mesh
@@ -2010,7 +2139,7 @@ func _instantiate_chunk(key: Vector2i, deadline := 0) -> void:
 		r_pier.bottom_radius = 1.12
 		r_pier.height = 1.0
 		r_pier.radial_segments = 8
-		r_pier.material = _materials["bridge"]
+		r_pier.material = _materials["girder"]
 		var mm_rpier := MultiMesh.new()
 		mm_rpier.transform_format = MultiMesh.TRANSFORM_3D
 		mm_rpier.mesh = r_pier
@@ -2026,6 +2155,8 @@ func _instantiate_chunk(key: Vector2i, deadline := 0) -> void:
 	# Roads and their collision enter the tree together. Buildings can follow.
 	_chunk_root.add_child(chunk_node)
 	loaded_chunks[key] = chunk_node
+	if not radar_cell.streets.is_empty():
+		radar_streets[key] = radar_cell
 	var buildings: Array = data.get("buildings", [])
 	if buildings.is_empty():
 		return
@@ -2112,6 +2243,8 @@ func _advance_buildings(batch: BuildingBatch, deadline: int) -> bool:
 		var bmi := MeshInstance3D.new()
 		bmi.name = "Bldg_%s" % str(mat_key)
 		bmi.mesh = bmesh
+		if _track_builder and _track_builder.has_drive_area:
+			bmi.layers |= Roadside.MIRROR_LAYER
 		# Keep directional shadows crisp on main vertical shafts; skip small roof/industrial details
 		bmi.cast_shadow = (
 			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -2571,7 +2704,7 @@ func _append_building_detailed(
 				var ph_h := clampf(2.4 + (height - 10.0) * 0.08, 2.2, 6.2)
 				var ph_c := (
 					_srgb_lin(0.60, 0.63, 0.67, 0.94)
-					if height < 34.0
+					if height < 68.0
 					else _srgb_lin(0.46, 0.52, 0.58, 0.96)
 				)
 				var ph_top := _srgb_lin(0.76, 0.78, 0.80, 1.0)
@@ -2869,6 +3002,19 @@ func _place_city_potholes(
 		remaining -= length
 
 
+func _road_offsets(pts: PackedVector2Array, neighbours: PackedVector2Array, half: float) -> PackedVector2Array:
+	var offsets := PackedVector2Array()
+	for i in pts.size():
+		var a := pts[i - 1] if i > 0 else neighbours[0]
+		var b := pts[i + 1] if i + 1 < pts.size() else neighbours[1]
+		var incoming := (pts[i] - a).normalized() if a.is_finite() else (b - pts[i]).normalized()
+		var outgoing := (b - pts[i]).normalized() if b.is_finite() else incoming
+		var tangent := incoming + outgoing
+		tangent = tangent.normalized() if tangent.length() >= 0.05 else outgoing
+		offsets.append(Vector2(-tangent.y, tangent.x) * (half / maxf(tangent.dot(outgoing), 0.55)))
+	return offsets
+
+
 func _append_road_ribbon(
 	st: SurfaceTool,
 	pts: PackedVector2Array,
@@ -2876,103 +3022,128 @@ func _append_road_ribbon(
 	width: float,
 	y_off: float,
 	uv_tile: float,
-	use_markings: bool = false,
-	lane_mode: float = 0.0,
-	allow_pits: bool = true
+	use_markings: bool,
+	lane_mode: float,
+	allow_pits: bool,
+	offsets: PackedVector2Array,
+	faces: PackedVector3Array,
+	station := 0.0, shared_left: Array = [], replaced := PackedInt32Array(), inner_edge: Array = []
 ) -> void:
-	# Build a continuous terrain-following miter-joined ribbon with zero corner cracks.
-	var clean := PackedVector2Array()
-	var clean_y := PackedFloat32Array()
-	for i in range(pts.size()):
-		var p := pts[i]
-		if clean.is_empty() or clean[clean.size() - 1].distance_to(p) >= 0.5:
-			clean.append(p)
-			clean_y.append(ys[i] + y_off)
-	var m := clean.size()
-	if m < 2:
-		return
-
+	# The offline bake checks spacing. Never drop a vertex here: the
+	# span mask and its collision faces share the exact sample indices.
 	var half := width * 0.5
-	# Bridges share a draw with the street underneath. Use the width sign as a mask.
 	var uv2_val := Vector2(half if allow_pits else -half, lane_mode)
-	var seg_normals: Array[Vector2] = []
-	seg_normals.resize(m - 1)
-	for i in range(m - 1):
-		var dir := (clean[i + 1] - clean[i]).normalized()
-		seg_normals[i] = Vector2(-dir.y, dir.x)
-
-	var offsets: Array[Vector2] = []
-	offsets.resize(m)
-	for j in range(m):
-		if j == 0:
-			offsets[j] = seg_normals[0] * half
-		elif j == m - 1:
-			offsets[j] = seg_normals[m - 2] * half
-		else:
-			var n_prev := seg_normals[j - 1]
-			var n_next := seg_normals[j]
-			var miter := n_prev + n_next
-			var mlen := miter.length()
-			if mlen < 0.05:
-				offsets[j] = n_next * half
-			else:
-				miter /= mlen
-				var denom := maxf(miter.dot(n_next), 0.55)
-				offsets[j] = miter * (half / denom)
-
-	var dist := 0.0
-	for i in range(m - 1):
-		var a := clean[i]
-		var b := clean[i + 1]
-		var ya := clean_y[i]
-		var yb := clean_y[i + 1]
+	var dist := station
+	for i in range(pts.size() - 1):
+		var a := pts[i]
+		var b := pts[i+1]
+		var ya := ys[i] + y_off
+		var yb := ys[i+1] + y_off
 		var slen := a.distance_to(b)
+		if replaced.has(i):
+			dist += slen
+			continue
 		var oa := offsets[i]
 		var ob := offsets[i + 1]
 		var p0 := Vector3(a.x - oa.x, ya, a.y - oa.y)
 		var p1 := Vector3(a.x + oa.x, ya, a.y + oa.y)
 		var p2 := Vector3(b.x + ob.x, yb, b.y + ob.y)
 		var p3 := Vector3(b.x - ob.x, yb, b.y - ob.y)
+		# Paired decks use a common crossfall. Keep the outside shoulder
+		# and use the exact baked seam for both asphalt and wheel rays.
+		if not inner_edge.is_empty() and shared_left[i]:
+			var start: Array = inner_edge[i]
+			var end: Array = inner_edge[i + 1]
+			p0 = Vector3(start[0], start[2] + y_off, start[1])
+			p3 = Vector3(end[0], end[2] + y_off, end[1])
 		var v0 := dist * uv_tile
 		var v1 := (dist + slen) * uv_tile
+		# A shared left shoulder uses a dashed lane separator, with no verge.
+		uv2_val.y = lane_mode - 10.0 if not shared_left.is_empty() and shared_left[i] else lane_mode
 		var u00 := Vector2(v0, 0.0) if use_markings else Vector2(0.0, v0)
 		var u10 := Vector2(v0, 1.0) if use_markings else Vector2(1.0, v0)
 		var u11 := Vector2(v1, 1.0) if use_markings else Vector2(1.0, v1)
 		var u01 := Vector2(v1, 0.0) if use_markings else Vector2(0.0, v1)
-		_push_up_tri_uv(st, p0, p1, p2, u00, u10, u11, uv2_val, use_markings)
-		_push_up_tri_uv(st, p0, p2, p3, u00, u11, u01, uv2_val, use_markings)
+		_push_up_tri_uv(st, p0, p1, p2, u00, u10, u11, uv2_val, use_markings, faces)
+		_push_up_tri_uv(st, p0, p2, p3, u00, u11, u01, uv2_val, use_markings, faces)
 		dist += slen
 
 
+func _append_median(strip: Dictionary, st: SurfaceTool, girder: SurfaceTool,
+		faces: PackedVector3Array, lining: TunnelBatch, radar: RadarCell) -> int:
+	var sections: Array = strip.sections
+	var points := PackedVector2Array()
+	var heights := PackedFloat32Array()
+	var right := PackedVector3Array()
+	var left := PackedVector3Array()
+	var half := PackedFloat32Array()
+	var tris := 0
+	for row: Array in sections:
+		var a := Vector3(row[1], row[3]+0.20, row[2])
+		var b := Vector3(row[4], row[6]+0.20, row[5])
+		right.append(a)
+		left.append(b)
+		var mid := (a+b)*.5
+		points.append(Vector2(mid.x, mid.z))
+		heights.append(mid.y)
+		half.append(a.distance_to(b)*.5)
+	# Register the infill for weather, lighting and street names, without a
+	# third line on the map. Its width varies at each cross section.
+	if _track_builder and _track_builder.has_drive_area:
+		radar.add_road(strip, points, heights, 0., false, half)
+	for i in sections.size()-1:
+		var j := i+1
+		var s := float(sections[i][0])
+		var end := float(sections[j][0])
+		var layout := Vector2(-.5*(half[i]+half[j]), 8.)
+		if strip.tunnel:
+			s -= TunnelBatch.NOSE
+			end -= TunnelBatch.NOSE
+			layout.y += float(strip.length) - 2.*TunnelBatch.NOSE
+		var a := Vector2(s, -half[i])
+		var b := Vector2(s, half[i])
+		var c := Vector2(end, half[j])
+		var d := Vector2(end, -half[j])
+		_push_up_tri_uv(st, left[i], right[i], left[j], a, b, d, layout, true, faces)
+		_push_up_tri_uv(st, left[j], right[i], right[j], d, b, c, layout, true, faces)
+		if strip.bridge:
+			var down := Vector3.DOWN * 1.10
+			_push_oriented_quad(girder, left[i]+down, right[i]+down, right[j]+down, left[j]+down, Vector3.DOWN)
+			tris += 2
+	lining.append_median(strip, left, right)
+	return tris
+
+
 func _push_oriented_quad(
-	st: SurfaceTool, p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, desired_n: Vector3
+	st: SurfaceTool, p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, desired_n: Vector3,
+		u0 := 0.0, u1 := 1.0
 ) -> void:
 	var n := (p2 - p0).cross(p1 - p0)
 	if n.dot(desired_n) >= 0.0:
-		st.set_uv(Vector2(0.0, 0.0))
+		st.set_uv(Vector2(u0, 1.0))
 		st.add_vertex(p0)
-		st.set_uv(Vector2(1.0, 0.0))
+		st.set_uv(Vector2(u1, 1.0))
 		st.add_vertex(p1)
-		st.set_uv(Vector2(1.0, 1.0))
+		st.set_uv(Vector2(u1, 0.0))
 		st.add_vertex(p2)
-		st.set_uv(Vector2(0.0, 0.0))
+		st.set_uv(Vector2(u0, 1.0))
 		st.add_vertex(p0)
-		st.set_uv(Vector2(1.0, 1.0))
+		st.set_uv(Vector2(u1, 0.0))
 		st.add_vertex(p2)
-		st.set_uv(Vector2(0.0, 1.0))
+		st.set_uv(Vector2(u0, 0.0))
 		st.add_vertex(p3)
 	else:
-		st.set_uv(Vector2(0.0, 0.0))
+		st.set_uv(Vector2(u0, 1.0))
 		st.add_vertex(p0)
-		st.set_uv(Vector2(1.0, 1.0))
+		st.set_uv(Vector2(u1, 0.0))
 		st.add_vertex(p2)
-		st.set_uv(Vector2(1.0, 0.0))
+		st.set_uv(Vector2(u1, 1.0))
 		st.add_vertex(p1)
-		st.set_uv(Vector2(0.0, 0.0))
+		st.set_uv(Vector2(u0, 1.0))
 		st.add_vertex(p0)
-		st.set_uv(Vector2(0.0, 1.0))
+		st.set_uv(Vector2(u0, 0.0))
 		st.add_vertex(p3)
-		st.set_uv(Vector2(1.0, 1.0))
+		st.set_uv(Vector2(u1, 0.0))
 		st.add_vertex(p2)
 
 
@@ -3014,110 +3185,133 @@ func _bridge_track_index(point: Vector2) -> int:
 	return _track_builder.get_bridge_sample_index(Vector3(point.x, 0.0, point.y), first, end, _bridge_cell_size)
 
 
-func _append_bridge_deck_structure(
-	st: SurfaceTool,
-	pts: PackedVector2Array,
-	ys: PackedFloat32Array,
-	width: float,
-	y_off: float,
-	deck_depth: float = 0.72,
-	is_backdrop: bool = false
+# Bit layout shared with tools/xiamen/build_road_supports.py.
+const SPAN_LEFT := 1
+const SPAN_RIGHT := 2
+const SPAN_PIER := 4
+const SPAN_DECK := 8
+const SPAN_ABUTMENT := 16
+
+
+func _append_pier_cap(st: SurfaceTool, top: Vector3, basis: Basis, width: float, sites: Array) -> int:
+	# A flared pier head or a transverse beam spanning a lower street.
+	# Both use the existing girder batch and the same column instances.
+	var lo := float(sites.front())
+	var hi := float(sites.back())
+	var wing := minf(width * 0.34, 4.6)
+	var reach := maxf(absf(lo), absf(hi))
+	var depth := 1.05 if reach < width * 0.5 else 1.55
+	var left := top + basis.x * minf(-wing, lo - 1.45)
+	var right := top + basis.x * maxf(wing, hi + 1.45)
+	var bottom := top + Vector3.DOWN * depth
+	var foot_l := bottom + basis.x * (minf(lo, 0.0) - 1.36)
+	var foot_r := bottom + basis.x * (maxf(hi, 0.0) + 1.36)
+	var end := basis.z * 1.12
+	for e: Vector3 in [-end, end]:
+		_push_oriented_quad(st, foot_l + e, foot_r + e, right + e, left + e, e)
+	_push_oriented_quad(st, foot_l - end, foot_l + end, left + end, left - end, -basis.x)
+	_push_oriented_quad(st, foot_r - end, foot_r + end, right + end, right - end, basis.x)
+	_push_oriented_quad(st, foot_l - end, foot_r - end, foot_r + end, foot_l + end, Vector3.DOWN)
+	_push_oriented_quad(st, left - end, right - end, right + end, left + end, Vector3.UP)
+	return 12
+
+
+func _append_road_structure(
+	st: SurfaceTool, parapets: SurfaceTool,
+	pts: PackedVector2Array, ys: PackedFloat32Array, offsets: PackedVector2Array,
+	y_off: float, width: float, is_bridge: bool, backdrop: bool, structure: Array,
+	fill: float, merge: Array, ramp_walls: PackedVector3Array, shared_left: Array, depth_limits: Array, replaced: PackedInt32Array
 ) -> int:
-	# Lightweight white concrete box girder + underside + low side parapets matching Yanwu Bridge.
-	var clean := PackedVector2Array()
-	var clean_y := PackedFloat32Array()
-	for i in range(pts.size()):
-		var p := pts[i]
-		if clean.is_empty() or clean[clean.size() - 1].distance_to(p) >= 0.5:
-			clean.append(p)
-			clean_y.append(ys[i] + y_off)
-	var m := clean.size()
-	if m < 2:
-		return 0
-
-	var half_in := width * 0.5
-	var half_out := half_in + 0.42
-	var seg_normals: Array[Vector2] = []
-	seg_normals.resize(m - 1)
-	for i in range(m - 1):
-		var dir := (clean[i + 1] - clean[i]).normalized()
-		seg_normals[i] = Vector2(-dir.y, dir.x)
-
-	var unit_offs: Array[Vector2] = []
-	unit_offs.resize(m)
-	for j in range(m):
-		if j == 0:
-			unit_offs[j] = seg_normals[0]
-		elif j == m - 1:
-			unit_offs[j] = seg_normals[m - 2]
-		else:
-			var n_prev := seg_normals[j - 1]
-			var n_next := seg_normals[j]
-			var miter := n_prev + n_next
-			var mlen := miter.length()
-			if mlen < 0.05:
-				unit_offs[j] = n_next
-			else:
-				miter /= mlen
-				var denom := maxf(miter.dot(n_next), 0.55)
-				unit_offs[j] = miter / denom
-
 	var tris := 0
-	var buried_b := false
-	var rail_b := 0.0
-	for j in range(m):
-		# A shared endpoint has the same height and clearance on both segments.
-		# Carry it forward even when the preceding girder was buried.
-		var buried_a := buried_b
-		var rail_a := rail_b
-		buried_b = false
-		rail_b = 0.55 if is_backdrop else (0.0 if j <= 2 or j >= m - 3 else 0.48)
-		var b := clean[j]
-		var yb := clean_y[j]
-		var idx := _bridge_track_index(b)
-		if idx >= 0:
-			var sp := _track_builder.get_sample_pos(idx)
-			if is_backdrop or absf(yb - sp.y) < 2.2:
-				var hw := _track_builder.get_sample_half_width(idx)
-				var dist := b.distance_to(Vector2(sp.x, sp.z))
-				buried_b = dist < hw - (0.5 if is_backdrop else 1.2)
-				if dist < hw + (4.0 if is_backdrop else 4.8):
-					rail_b = 0.0
-		if j == 0 or (buried_a and buried_b):
+	var u := 0.0
+	for i in pts.size() - 1:
+		if replaced.has(i):
 			continue
-		var i := j - 1
-		var a := clean[i]
-		var ya := clean_y[i]
-		var ua := unit_offs[i]
-		var ub := unit_offs[j]
-		var bot_la := Vector3(a.x - ua.x * half_out, ya - deck_depth, a.y - ua.y * half_out)
-		var bot_ra := Vector3(a.x + ua.x * half_out, ya - deck_depth, a.y + ua.y * half_out)
-		var bot_rb := Vector3(b.x + ub.x * half_out, yb - deck_depth, b.y + ub.y * half_out)
-		var bot_lb := Vector3(b.x - ub.x * half_out, yb - deck_depth, b.y - ub.y * half_out)
-		# Solid concrete underside slab
-		_push_oriented_quad(st, bot_la, bot_ra, bot_rb, bot_lb, Vector3.DOWN)
-		tris += 2
-
-		for side_v in [-1.0, 1.0]:
-			var s: float = float(side_v)
-			var out_n := Vector3(seg_normals[i].x * s, 0.0, seg_normals[i].y * s)
-			var ob_a := Vector3(a.x + ua.x * (half_out * s), ya - deck_depth, a.y + ua.y * (half_out * s))
-			var ob_b := Vector3(b.x + ub.x * (half_out * s), yb - deck_depth, b.y + ub.y * (half_out * s))
-			var ot_a := Vector3(a.x + ua.x * (half_out * s), ya + rail_a, a.y + ua.y * (half_out * s))
-			var ot_b := Vector3(b.x + ub.x * (half_out * s), yb + rail_b, b.y + ub.y * (half_out * s))
-			var it_a := Vector3(a.x + ua.x * (half_in * s), ya + rail_a, a.y + ua.y * (half_in * s))
-			var it_b := Vector3(b.x + ub.x * (half_in * s), yb + rail_b, b.y + ub.y * (half_in * s))
-			var ib_a := Vector3(a.x + ua.x * (half_in * s), ya - 0.02, a.y + ua.y * (half_in * s))
-			var ib_b := Vector3(b.x + ub.x * (half_in * s), yb - 0.02, b.y + ub.y * (half_in * s))
-			# Outer concrete fascia wall (girder + parapet)
-			_push_oriented_quad(st, ob_a, ob_b, ot_b, ot_a, out_n)
-			# Parapet top cap
-			_push_oriented_quad(st, it_a, ot_a, ot_b, it_b, Vector3.UP)
+		var j := i + 1
+		var a := Vector3(pts[i].x, ys[i] + y_off, pts[i].y)
+		var b := Vector3(pts[j].x, ys[j] + y_off, pts[j].y)
+		var ra := Vector3(offsets[i].x, 0.0, offsets[i].y)
+		var rb := Vector3(offsets[j].x, 0.0, offsets[j].y)
+		var flags := int(structure[i]) if not structure.is_empty() else 0
+		var deck := is_bridge or (flags & SPAN_DECK) != 0
+		var u0 := u
+		u += a.distance_to(b) * 0.15
+		if not merge.is_empty():
+			var forward: bool = merge[0] < merge[1]
+			if (j < merge[0] if forward else i > merge[0]):
+				continue
+			# The shore end can share one shoulder with a slip road.
+			# Beyond the first junction use the exposed sides independently.
+			if (i < merge[3] if forward else j > merge[3]):
+				flags &= ~(SPAN_LEFT | SPAN_RIGHT)
+				for side in [-1, 1]:
+					var start := int(merge[0] if side == merge[2] else merge[1])
+					if (i >= start if forward else j <= start):
+						flags |= SPAN_LEFT if side < 0 else SPAN_RIGHT
+		elif backdrop:
+			var center := (a + b) * 0.5
+			var idx := _bridge_track_index(Vector2(center.x, center.z))
+			flags = SPAN_LEFT | SPAN_RIGHT
+			if idx >= 0:
+				var sp := _track_builder.get_sample_pos(idx)
+				var d := Vector2(center.x - sp.x, center.z - sp.z).length()
+				if d < _track_builder.get_sample_half_width(idx) - 0.5:
+					continue
+				if d < _track_builder.get_sample_half_width(idx) + 4.0:
+					flags = 0
+		var normal := Vector3(a.z - b.z, 0, b.x - a.x).normalized()
+		var depth := (0.82 if width < 8.0 else 1.10) if deck else fill
+		if flags & SPAN_ABUTMENT:
+			depth = 2.65
+		# Centimetres of available space above a tunnel, baked per span.
+		if not depth_limits.is_empty():
+			depth = minf(depth, float(depth_limits[i]) * .01)
+		if not deck and not (flags & (SPAN_LEFT | SPAN_RIGHT)):
+			if depth <= 0.0:
+				continue
+			# Retaining faces reach into the actual terrain on both sides.
+			var down := Vector3.DOWN * depth
+			_push_oriented_quad(st, a-ra+down, b-rb+down, b-rb, a-ra, -normal)
+			_push_oriented_quad(st, a+ra+down, b+rb+down, b+rb, a+ra, normal)
 			tris += 4
-			# Parapet inner face above road deck
-			if rail_a > 0.01 or rail_b > 0.01:
-				_push_oriented_quad(st, ib_a, ib_b, it_b, it_a, -out_n)
+			continue
+
+		var down := Vector3.DOWN * depth
+		var scale_out := 1.0 + 0.72 / width
+		if deck and depth > 0.0:
+			_push_oriented_quad(st, a-ra*scale_out+down, a+ra*scale_out+down,
+					b+rb*scale_out+down, b-rb*scale_out+down, Vector3.DOWN)
+			tris += 2
+		for side in [-1, 1]:
+			if side == -1 and not shared_left.is_empty() and shared_left[i]:
+				continue
+			var out_n := normal * float(side)
+			var ia := a + ra * float(side)
+			var ib := b + rb * float(side)
+			var oa := a + ra * (float(side) * scale_out)
+			var ob := b + rb * (float(side) * scale_out)
+			var rail := (flags & (SPAN_LEFT if side < 0 else SPAN_RIGHT)) != 0
+			var up := Vector3.UP * (0.92 if rail else 0.0)
+			if depth > 0.0 or rail:
+				_push_oriented_quad(st, oa+down, ob+down, ob+up, oa+up, out_n)
 				tris += 2
+			_push_oriented_quad(st, ia+up, oa+up, ob+up, ib+up, Vector3.UP)
+			tris += 2
+			if not rail:
+				continue
+			_push_oriented_quad(parapets, ia, ib, ib+up, ia+up, -out_n, u0, u)
+			# Close exposed ends at slip roads. Collision faces point inward.
+			var bit := SPAN_LEFT if side < 0 else SPAN_RIGHT
+			if i == 0 or structure.is_empty() or not (int(structure[i-1]) & bit):
+				_push_oriented_quad(st, ia, oa, oa+up, ia+up, a-b)
+				tris += 2
+			if j == pts.size()-1 or structure.is_empty() or not (int(structure[j]) & bit):
+				_push_oriented_quad(st, ib, ob, ob+up, ib+up, b-a)
+				tris += 2
+			var p := ia if side > 0 else ib
+			var q := ib if side > 0 else ia
+			var wall := Vector3.UP * 1.5
+			ramp_walls.append_array(PackedVector3Array([p, q, q+wall, p, q+wall, p+wall]))
 	return tris
 
 
@@ -3227,10 +3421,15 @@ func _push_up_tri_uv(
 	ub: Vector2,
 	uc: Vector2,
 	uv2_val: Vector2 = Vector2.ZERO,
-	use_uv2: bool = false
+	use_uv2: bool = false,
+	faces: Variant = null
 ) -> void:
 	# Godot front-face winding is clockwise; ensure +Y upward normal.
 	var n := (c - a).cross(b - a)
+	if faces != null:
+		faces.append(a)
+		faces.append(b if n.y >= 0.0 else c)
+		faces.append(c if n.y >= 0.0 else b)
 	if n.y >= 0.0:
 		if use_uv2:
 			st.set_uv2(uv2_val)

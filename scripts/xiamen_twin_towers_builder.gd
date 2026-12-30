@@ -3,7 +3,7 @@ extends RefCounted
 
 # Sculpted high-fidelity 3D landmark builder for Xiamen Shimao Straits Towers (厦门双子塔 / 世茂海峡大厦).
 # Faithfully models:
-#   - Twin 300m-class (1:2 scale = 158m) parallel same-direction Bougainvillea/sail towers
+#   - Twin 300m-class (1:1 landmark) parallel same-direction Bougainvillea/sail towers
 #   - Tall nearly-vertical inland-NW mast spine meeting a sweeping convex seaward-SE sail arch
 #   - Razor-sharp pointed sail apexes + translucent glazed steel-lattice crowns (top ~14%)
 #   - Solid 3D beveled silver-aluminum spine fins (zero degenerate faces or shading seams)
@@ -15,7 +15,8 @@ const TOWER_PBR_TEX_PATH: String = "res://assets/textures/env/twin_tower_facade_
 const TOWER_SIGNS_TEX_PATH: String = "res://assets/textures/env/twin_tower_signs.png"
 const EMALL_STONE_TEX_PATH: String = "res://assets/textures/env/twin_podium_emall_albedo.png"
 const EMALL_GLASS_TEX_PATH: String = "res://assets/textures/env/twin_podium_emall_glass.png"
-const TOWER_HEIGHT: float = 158.0
+const TOWER_A_HEIGHT := 300.0
+const TOWER_B_HEIGHT := 261.0
 const RING_COUNT: int = 32
 const SEG_COUNT: int = 40
 const TEX_BAYS_PER_TILE: float = 32.0
@@ -32,16 +33,20 @@ static func build_landmark(
 	dark_iron_mat: Material
 ) -> Node3D:
 	# Position cleanly inland of Yanwu Bridge so the Emall podium & towers clear the start gantry
-	var mid := (tower_a + tower_b) * 0.5 + Vector2(6.5, -6.5)
+	var mid := (tower_a + tower_b) * 0.5
 	var axis_ab := tower_b - tower_a
 	var yaw := atan2(axis_ab.x, axis_ab.y)  # +Z points SE (A -> B), +X points NE (inland)
 
 	var root := Node3D.new()
 	root.name = "ShimaoTwinTowers"
 	root.position = Vector3(mid.x, base_y, mid.y)
-	root.rotation.y = yaw
+	# The geographic axis points straight at the overlook. Turn only the
+	# decorative model on its midpoint so both crowns remain visible.
+	root.rotation.y = yaw - deg_to_rad(24.0)
 
-	var half_sep := clampf(axis_ab.length() * 0.395, 28.5, 32.0)
+	# The authored tower and podium geometry uses half-scale local units.
+	root.scale = Vector3.ONE * 2.0
+	var half_sep := axis_ab.length() * 0.25
 	var tower_mat := _create_tower_material()
 	var silver_trim_mat := _create_silver_trim_material()
 	var travertine_mat := _create_travertine_material(podium_stone_mat)
@@ -277,6 +282,7 @@ static func _append_sail_tower(
 	var dir_u := Vector2(0.38, -0.925).normalized()
 	var dir_v := Vector2(-dir_u.y, dir_u.x)
 	var base_center := Vector2(0.0, side * half_sep)
+	var height := (TOWER_A_HEIGHT if side < 0.0 else TOWER_B_HEIGHT) * 0.5 - 1.85
 
 	var rings_pts: Array[Array] = []
 	var rings_t: PackedFloat32Array = PackedFloat32Array()
@@ -284,7 +290,7 @@ static func _append_sail_tower(
 
 	for ri in range(RING_COUNT + 1):
 		var t := _ring_t(ri)
-		var y := t * TOWER_HEIGHT
+		var y := t * height
 		var prof := _sample_tower_profile(t)
 		var u_mast: float = prof["u_mast"]
 		var u_belly: float = prof["u_belly"]
@@ -392,7 +398,7 @@ static func _append_sail_tower(
 	var top_ring: Array = rings_pts[RING_COUNT]
 	var top_prof := _sample_tower_profile(1.0)
 	var apex_xz := base_center + dir_u * float(top_prof["u_mast"])
-	var apex_pt := Vector3(apex_xz.x, TOWER_HEIGHT + 1.85, apex_xz.y)
+	var apex_pt := Vector3(apex_xz.x, height + 1.85, apex_xz.y)
 	for si in range(SEG_COUNT):
 		var sn := (si + 1) % SEG_COUNT
 		var p0: Vector3 = top_ring[si]

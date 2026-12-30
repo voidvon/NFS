@@ -164,8 +164,11 @@ func _update_dynamic_actors(delta: float) -> void:
 	for b in _balloons:
 		var node: Node3D = b["node"]
 		var bp: Vector3 = b["base_pos"]
-		var dy := sin(t * float(b["freq"]) + float(b["phase"])) * float(b["amp"])
-		node.position = Vector3(bp.x, bp.y + dy, bp.z)
+		var phase := float(b["phase"])
+		var dy := sin(t * float(b["freq"]) + phase) * float(b["amp"])
+		# Gentle sea breeze around fixed anchors, independent of the car.
+		var drift := Vector3(7.0, 0.0, -3.5) * sin(t * 0.065 + phase)
+		node.position = bp + drift + Vector3.UP * dy
 		node.rotation.y = float(b["base_yaw"]) + t * float(b["yaw_speed"])
 
 	for pg in _paragliders:
@@ -234,8 +237,8 @@ func _update_dynamic_actors(delta: float) -> void:
 
 func _eval_heli_path(a: float) -> Vector3:
 	# Wide scenic oval over Yanwu Bridge -> Baicheng Bay -> Twin Towers coastal air corridor
-	var cx := -1880.0
-	var cz := 3190.0
+	var cx := -3760.0
+	var cz := 6380.0
 	var x := cx + cos(a) * 320.0
 	var z := cz + sin(a) * 160.0 + sin(a * 2.0) * 40.0
 	var y := 48.0 + sin(a * 1.5) * 6.0
@@ -334,26 +337,27 @@ func _build_hot_air_balloons(is_mobile: bool) -> void:
 	_balloons_root = root
 	add_child(root)
 
-	# Curated placements along the entire 7.35 km Huandao coastal skyline:
-	# [pos, variant_idx, scale, amp_m, freq, phase, yaw_speed]
+	# Curated placements along the entire 14.71 km Huandao coastal skyline:
+	# [basket position, variant_idx, scale, amp_m, freq, phase, yaw_speed]
 	var specs := [
-		# --- Start Line & Yanwu Bridge immediate sightline (4 iconic colorful balloons!) ---
-		[Vector3(-1890.0, 44.0, 3260.0), 0, 1.08, 4.2, 0.42, 0.0, 0.06],
-		[Vector3(-1640.0, 66.0, 3390.0), 6, 1.22, 5.0, 0.36, 1.2, -0.05],
-		[Vector3(-1980.0, 58.0, 3470.0), 2, 1.14, 4.6, 0.39, 2.3, 0.04],
-		[Vector3(-1480.0, 52.0, 3280.0), 4, 1.04, 3.8, 0.46, 3.1, -0.06],
+		# Yanwu Bridge: keep the rainbow above the seaward flyover at the
+		# scenic start, and the next balloons clear of the helicopter loop.
+		[Vector3(-3765.0, 31.0, 6484.0), 0, 1.08, 4.2, 0.42, 0.0, 0.06],
+		[Vector3(-4565.0, 39.0, 5995.0), 2, 1.22, 5.0, 0.36, 1.2, -0.05],
+		[Vector3(-4755.0, 45.0, 5594.0), 6, 1.14, 3.0, 0.24, 2.3, 0.04],
+		[Vector3(-2960.0, 52.0, 6560.0), 4, 1.04, 3.8, 0.46, 3.1, -0.06],
 		# --- Baicheng / Hulishan / Zengcuo'an open coastal vista ---
-		[Vector3(-620.0, 56.0, 3410.0), 1, 1.16, 4.8, 0.38, 0.7, 0.05],
-		[Vector3(-260.0, 76.0, 3520.0), 3, 1.22, 5.2, 0.34, 1.9, -0.04],
-		[Vector3(180.0, 66.0, 3350.0), 0, 1.08, 4.4, 0.41, 2.8, 0.05],
+		[Vector3(-934.0, 44.0, 6125.0), 1, 1.16, 4.8, 0.38, 0.7, 0.05],
+		[Vector3(-520.0, 76.0, 7040.0), 3, 1.22, 5.2, 0.34, 1.9, -0.04],
+		[Vector3(635.0, 57.0, 6250.0), 0, 1.08, 4.4, 0.41, 2.8, 0.05],
 		# --- Huandao East / Huangcuo / Yefengzhai sweeping sea boulevard ---
-		[Vector3(1560.0, 54.0, 2360.0), 4, 1.14, 4.6, 0.40, 0.4, -0.05],
-		[Vector3(1940.0, 72.0, 2380.0), 6, 1.24, 5.2, 0.35, 1.6, 0.04],
-		[Vector3(2360.0, 60.0, 2040.0), 2, 1.16, 4.5, 0.42, 2.5, -0.06],
-		[Vector3(2680.0, 74.0, 1500.0), 3, 1.18, 4.8, 0.37, 3.6, 0.05],
+		[Vector3(3147.0, 61.0, 4180.0), 4, 1.14, 4.6, 0.40, 0.4, -0.05],
+		[Vector3(3880.0, 72.0, 4760.0), 6, 1.24, 5.2, 0.35, 1.6, 0.04],
+		[Vector3(4451.0, 63.0, 3647.0), 2, 1.16, 4.5, 0.42, 2.5, -0.06],
+		[Vector3(5360.0, 74.0, 3000.0), 3, 1.18, 4.8, 0.37, 3.6, 0.05],
 		# --- Guanyinshan / Software Park II Finish skyline ---
-		[Vector3(2990.0, 56.0, 760.0), 3, 1.12, 4.2, 0.44, 1.1, -0.05],
-		[Vector3(3140.0, 70.0, 320.0), 0, 1.18, 4.8, 0.38, 2.2, 0.04],
+		[Vector3(5390.0, 38.0, 1450.0), 3, 1.12, 4.2, 0.44, 1.1, -0.05],
+		[Vector3(6280.0, 70.0, 640.0), 0, 1.18, 4.8, 0.38, 2.2, 0.04],
 	]
 
 	var limit := 10 if is_mobile else specs.size()
@@ -403,12 +407,12 @@ func _build_paragliders(is_mobile: bool) -> void:
 
 	# [center, rx, rz, alt, speed, phase, scale, variant]
 	var specs := [
-		[Vector3(-1560.0, 0.0, 2900.0), 110.0, 75.0, 86.0, 0.14, 0.3, 0.95, 0],
-		[Vector3(-1240.0, 0.0, 2820.0), 125.0, 85.0, 102.0, -0.12, 2.1, 0.90, 1],
-		[Vector3(-280.0, 0.0, 2940.0), 120.0, 80.0, 96.0, 0.13, 1.2, 0.95, 2],
-		[Vector3(1180.0, 0.0, 2320.0), 130.0, 85.0, 98.0, -0.13, 0.8, 0.95, 3],
-		[Vector3(1860.0, 0.0, 2180.0), 140.0, 95.0, 88.0, 0.12, 2.6, 0.92, 0],
-		[Vector3(2460.0, 0.0, 1540.0), 120.0, 90.0, 92.0, -0.14, 1.7, 0.90, 1],
+		[Vector3(-3120.0, 0.0, 5800.0), 110.0, 75.0, 86.0, 0.14, 0.3, 0.95, 0],
+		[Vector3(-2480.0, 0.0, 5640.0), 125.0, 85.0, 102.0, -0.12, 2.1, 0.90, 1],
+		[Vector3(-560.0, 0.0, 5880.0), 120.0, 80.0, 96.0, 0.13, 1.2, 0.95, 2],
+		[Vector3(2360.0, 0.0, 4640.0), 130.0, 85.0, 98.0, -0.13, 0.8, 0.95, 3],
+		[Vector3(3720.0, 0.0, 4360.0), 140.0, 95.0, 88.0, 0.12, 2.6, 0.92, 0],
+		[Vector3(4920.0, 0.0, 3080.0), 120.0, 90.0, 92.0, -0.14, 1.7, 0.90, 1],
 	]
 
 	var limit := 4 if is_mobile else specs.size()
@@ -468,9 +472,9 @@ func _build_heli_night_fx() -> void:
 		flare_tex = load(fpath) as Texture2D
 
 	var beacon_specs := [
-		[Vector3(-1.4, 0.3, 0.0), Color(2.2, 0.22, 0.16, 1.0), Vector2(2.6, 1.4)],
-		[Vector3(1.4, 0.3, 0.0), Color(0.24, 2.0, 0.55, 1.0), Vector2(2.6, 1.4)],
-		[Vector3(0.0, 1.1, 4.2), Color(2.4, 0.25, 0.18, 1.0), Vector2(2.8, 1.6)],
+		[Vector3(-2.8, 0.3, 0.0), Color(2.2, 0.22, 0.16, 1.0), Vector2(2.6, 1.4)],
+		[Vector3(2.8, 0.3, 0.0), Color(0.24, 2.0, 0.55, 1.0), Vector2(2.6, 1.4)],
+		[Vector3(0.0, 1.1, 8.4), Color(2.4, 0.25, 0.18, 1.0), Vector2(2.8, 1.6)],
 	]
 	for b_var in beacon_specs:
 		var b: Array = b_var
@@ -543,9 +547,9 @@ func _build_seagull_flocks(is_mobile: bool) -> void:
 
 	# 3 scenic coastal flocks: Yanwu Bridge sea side, Baicheng/Hulishan cove, Huandao East bay
 	var flocks := [
-		[Vector3(-1960.0, 0.0, 3190.0), 55.0, 40.0, 22.0, 5],
-		[Vector3(-560.0, 0.0, 3220.0), 65.0, 45.0, 26.0, 4],
-		[Vector3(1980.0, 0.0, 2140.0), 75.0, 50.0, 24.0, 5],
+		[Vector3(-3920.0, 0.0, 6380.0), 55.0, 40.0, 22.0, 5],
+		[Vector3(-1120.0, 0.0, 6440.0), 65.0, 45.0, 26.0, 4],
+		[Vector3(3960.0, 0.0, 4280.0), 75.0, 50.0, 24.0, 5],
 	]
 	var idx := 0
 	for fl_var in flocks:
@@ -604,16 +608,16 @@ func _build_3d_clouds(is_mobile: bool) -> void:
 
 	# [pos, yaw_deg, scale, variant]
 	var specs := [
-		[Vector3(-1650.0, 175.0, 3520.0), 25.0, 1.05, 0],
-		[Vector3(-1200.0, 205.0, 2780.0), -18.0, 1.25, 1],
-		[Vector3(-420.0, 190.0, 3680.0), 40.0, 1.15, 2],
-		[Vector3(380.0, 225.0, 2720.0), -35.0, 1.30, 3],
-		[Vector3(1220.0, 195.0, 2680.0), 15.0, 1.15, 4],
-		[Vector3(1980.0, 180.0, 2540.0), 55.0, 1.20, 5],
-		[Vector3(2760.0, 210.0, 1680.0), 82.0, 1.15, 0],
-		[Vector3(3150.0, 185.0, 740.0), 105.0, 1.10, 2],
-		[Vector3(-2320.0, 215.0, 3380.0), -50.0, 1.20, 4],
-		[Vector3(620.0, 235.0, 1850.0), 12.0, 1.35, 1],
+		[Vector3(-3300.0, 175.0, 7040.0), 25.0, 1.05, 0],
+		[Vector3(-2400.0, 205.0, 5560.0), -18.0, 1.25, 1],
+		[Vector3(-840.0, 190.0, 7360.0), 40.0, 1.15, 2],
+		[Vector3(760.0, 225.0, 5440.0), -35.0, 1.30, 3],
+		[Vector3(2440.0, 195.0, 5360.0), 15.0, 1.15, 4],
+		[Vector3(3960.0, 180.0, 5080.0), 55.0, 1.20, 5],
+		[Vector3(5520.0, 210.0, 3360.0), 82.0, 1.15, 0],
+		[Vector3(6300.0, 185.0, 1480.0), 105.0, 1.10, 2],
+		[Vector3(-4640.0, 215.0, 6760.0), -50.0, 1.20, 4],
+		[Vector3(1240.0, 235.0, 3700.0), 12.0, 1.35, 1],
 	]
 
 	var limit := 6 if is_mobile else specs.size()
@@ -661,12 +665,12 @@ func _build_offshore_islands_and_mountains(is_mobile: bool) -> void:
 	if not isl_variants.is_empty():
 		# [pos_xz, yaw_deg, scale_xz, scale_y, variant]
 		var isl_specs := [
-			[Vector2(-1520.0, 3960.0), 14.0, 0.44, 0.78, 0],
-			[Vector2(-350.0, 4080.0), -20.0, 0.48, 0.82, 1],
-			[Vector2(980.0, 3880.0), 32.0, 0.46, 0.78, 0],
-			[Vector2(2360.0, 2940.0), 68.0, 0.46, 0.76, 1],
-			[Vector2(3280.0, 1740.0), 96.0, 0.46, 0.78, 0],
-			[Vector2(3820.0, 620.0), 112.0, 0.44, 0.74, 1],
+			[Vector2(-3040.0, 7920.0), 14.0, 0.44, 0.78, 0],
+			[Vector2(-700.0, 8160.0), -20.0, 0.48, 0.82, 1],
+			[Vector2(1960.0, 7760.0), 32.0, 0.46, 0.78, 0],
+			[Vector2(4720.0, 5880.0), 68.0, 0.46, 0.76, 1],
+			[Vector2(6560.0, 3480.0), 96.0, 0.46, 0.78, 0],
+			[Vector2(7640.0, 1240.0), 112.0, 0.44, 0.74, 1],
 		]
 		var lim := 4 if is_mobile else isl_specs.size()
 		for idx in range(mini(lim, isl_specs.size())):
@@ -711,10 +715,10 @@ func _build_offshore_islands_and_mountains(is_mobile: bool) -> void:
 		# Distant lush green ridges tucked cleanly behind offshore bay & inland horizon
 		# [pos_xz, base_y, yaw_deg, scale_xz, scale_y, group_idx]
 		var mtn_specs := [
-			[Vector2(-2480.0, 4180.0), SEA_Y - 18.0, 102.0, 0.34, 0.30, 1],
-			[Vector2(-1060.0, 4240.0), SEA_Y - 18.0, 82.0, 0.36, 0.30, 1],
-			[Vector2(2880.0, 2660.0), SEA_Y - 18.0, 148.0, 0.34, 0.28, 3],
-			[Vector2(3620.0, 1260.0), SEA_Y - 18.0, 178.0, 0.36, 0.30, 1],
+			[Vector2(-4960.0, 8360.0), SEA_Y - 18.0, 102.0, 0.34, 0.30, 1],
+			[Vector2(-2120.0, 8480.0), SEA_Y - 18.0, 82.0, 0.36, 0.30, 1],
+			[Vector2(5760.0, 5320.0), SEA_Y - 18.0, 148.0, 0.34, 0.28, 3],
+			[Vector2(7240.0, 2520.0), SEA_Y - 18.0, 178.0, 0.36, 0.30, 1],
 		]
 		var lim := 2 if is_mobile else mtn_specs.size()
 		for idx in range(mini(lim, mtn_specs.size())):

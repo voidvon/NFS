@@ -9,6 +9,8 @@ import json
 import math
 from collections import defaultdict
 from pathlib import Path
+
+from xiamen_geo import MAP, PREVIEWS, project
 from typing import Dict, List, Tuple
 
 import numpy as np
@@ -16,17 +18,12 @@ from PIL import Image, ImageDraw
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RAW_CORE = REPO_ROOT / "tools" / "xiamen" / "raw" / "xiamen_core.json"
-HMAP_BIN = REPO_ROOT / "resources" / "xiamen" / "xiamen_heightmap.bin"
-HMAP_META = REPO_ROOT / "resources" / "xiamen" / "xiamen_heightmap.json"
-OUT_JSON = REPO_ROOT / "resources" / "xiamen" / "huandao_main_track.json"
-PREVIEW_PNG = REPO_ROOT / "tools" / "xiamen" / "huandao_track_preview.png"
-PROFILE_PNG = REPO_ROOT / "tools" / "xiamen" / "huandao_elevation_profile.png"
+HMAP_BIN = MAP / "xiamen_heightmap.bin"
+HMAP_META = MAP / "xiamen_heightmap.json"
+OUT_JSON = MAP / "huandao_main_track.json"
+PREVIEW_PNG = PREVIEWS / "huandao_track_preview.png"
+PROFILE_PNG = PREVIEWS / "huandao_elevation_profile.png"
 
-REF_LAT = 24.492
-REF_LON = 118.126
-METERS_PER_DEG_LAT = 110760.0
-METERS_PER_DEG_LON = 111320.0 * math.cos(math.radians(REF_LAT))
-WORLD_SCALE = 0.5
 SAMPLE_STEP = 6.0  # meters between uniform spline samples
 OPEN_ROAD_CLEARANCE = 0.35  # road deck offset above terrain surface
 UNDERPASS_DEPTH = 8.4       # depth below surface ground (clear height 7.2m + 1.2m cover slab)
@@ -35,15 +32,8 @@ UNDERPASS_PAD_EXT = 16.0    # slight extension beyond OSM tunnel endpoints for g
 WIDTH_4L = 17.5             # 4-lane bidirectional (mountain tunnel belt: Baicheng/Zengshan/Jinshanzhai/Moxishan)
 WIDTH_6L = 22.0             # 6-lane bidirectional (Yanwu Bridge + Huandao East expressway & Qianpu underpass)
 TAPER_SIGMA_M = 20.0        # ~55m highway merge/diverge taper
-S_TAPER_WEST = 1390.0       # 6L -> 4L on Yanwu approach bridge (~132m before Baicheng tunnel portal)
-S_TAPER_EAST = 4820.0       # 4L -> 6L after Moxishan tunnel exit (~131m past portal)
-
-
-def project(lat: float, lon: float) -> Tuple[float, float]:
-    return (
-        (lon - REF_LON) * METERS_PER_DEG_LON * WORLD_SCALE,
-        -(lat - REF_LAT) * METERS_PER_DEG_LAT * WORLD_SCALE,
-    )
+S_TAPER_WEST = 2780.0       # 6L -> 4L on Yanwu approach bridge (~264m before Baicheng tunnel portal)
+S_TAPER_EAST = 9640.0       # 4L -> 6L after Moxishan tunnel exit (~262m past portal)
 
 
 def dist_point_to_samples(p: Tuple[float, float], pts: np.ndarray) -> float:
@@ -97,13 +87,13 @@ def yanwu_bridge_deck_y(s: float) -> float:
     Yanwu Road sea-loop ramps pass cleanly above the water and beneath the mainline girder."""
     base = 3.8
     peak = 7.6
-    if s <= 702.0 or s >= 1020.0:
+    if s <= 1404.0 or s >= 2040.0:
         return base
-    if s < 826.0:
-        return base + (peak - base) * smoothstep01((s - 702.0) / (826.0 - 702.0))
-    if s <= 874.0:
+    if s < 1652.0:
+        return base + (peak - base) * smoothstep01((s - 1404.0) / (1652.0 - 1404.0))
+    if s <= 1748.0:
         return peak
-    return base + (peak - base) * (1.0 - smoothstep01((s - 874.0) / (1020.0 - 874.0)))
+    return base + (peak - base) * (1.0 - smoothstep01((s - 1748.0) / (2040.0 - 1748.0)))
 
 
 def smooth_trapezoid(u: float, curve_frac: float = 0.22) -> float:
@@ -201,7 +191,7 @@ def resample_polyline(
     fixed_mask = np.zeros(n, dtype=bool)
 
     for i in range(n):
-        if meta[i][0] == "bridge" and arr[i, 0] < -1450.0:
+        if meta[i][0] == "bridge" and arr[i, 0] < -2900.0:
             # Yanwu Bridge coastal viaduct (~5.4m above sea, elevated to 7.6m over Yanwu Interchange)
             elev[i] = yanwu_bridge_deck_y(float(arc[i]))
             fixed_mask[i] = True
@@ -229,7 +219,7 @@ def resample_polyline(
     # Bridge spans between tunnels or across valleys stay cleanly elevated between adjacent decks
     i = 0
     while i < n:
-        if meta[i][0] == "bridge" and arr[i, 0] >= -1450.0:
+        if meta[i][0] == "bridge" and arr[i, 0] >= -2900.0:
             j = i
             while j < n and meta[j][0] == "bridge":
                 j += 1
@@ -251,7 +241,7 @@ def resample_polyline(
         # Keep Yanwu Bridge crisp over the sea (including the Yanwu Interchange overpass);
         # clamp mountain tunnel decks below their ridge peaks.
         for k in range(n):
-            if meta[k][0] == "bridge" and arr[k, 0] < -1650.0:
+            if meta[k][0] == "bridge" and arr[k, 0] < -3300.0:
                 nxt[k] = yanwu_bridge_deck_y(float(arc[k]))
         for ts in tunnel_specs:
             if ts["tunnel_kind"] == "mountain":
@@ -274,7 +264,7 @@ def resample_polyline(
         ta = mountain_tunnels[a_idx]
         tb = mountain_tunnels[a_idx + 1]
         gap = tb["start_s"] - ta["end_s"]
-        if 0.0 < gap < 320.0:
+        if 0.0 < gap < 640.0:
             shared_y = min(ta["_cap"], tb["_cap"], 0.5 * (ta["_y1"] + tb["_y0"]))
             ta["_y1"] = shared_y
             tb["_y0"] = shared_y
@@ -373,6 +363,18 @@ def resample_polyline(
         ts["floor_y"] = round(floor_y, 2)
         ts["entry_y"] = round(float(elev[ri0]), 2)
         ts["exit_y"] = round(float(elev[ri1]), 2)
+
+    # Bound approach grades after joining the portal splines. Lower crests
+    # only, keeping the tunnel roof clearance and the flat underpass floor.
+    for order, delta in ((range(1, n), -1), (range(n - 2, -1, -1), 1)):
+        for k in order:
+            j = k + delta
+            elev[k] = min(elev[k], elev[j] + 0.078 * abs(arc[k] - arc[j]))
+    for ts in tunnel_specs:
+        lo = ts.get("ramp_start_idx", ts["start_idx"])
+        hi = ts.get("ramp_end_idx", ts["end_idx"])
+        ts["entry_y"], ts["exit_y"] = round(float(elev[lo]), 2), round(float(elev[hi]), 2)
+        ts["floor_y"] = round(float(min(elev[lo:hi + 1])), 2)
 
     # Mark ramp vs covered kind cleanly in sample metadata
     sample_kinds = [m[0] for m in meta]
@@ -515,7 +517,7 @@ def main() -> int:
         if len(geom) < 2 or len(ns) != len(geom):
             continue
         pts = [project(p["lat"], p["lon"]) for p in geom]
-        if max(p[1] for p in pts) < -50 or max(p[0] for p in pts) < -2650:
+        if max(p[1] for p in pts) < -100 or max(p[0] for p in pts) < -5300:
             continue
         nm = t.get("name", "")
         br = t.get("bridge") in ("yes", "viaduct")
@@ -536,18 +538,9 @@ def main() -> int:
         }
         adj[ns[0]].append((ns[-1], cost, e["id"]))
 
-    yanwu_starts = [
-        (w["pts"][0][0], w["nodes"][0])
-        for w in ways.values()
-        if "演武大桥" in w["name"]
-    ]
-    huandao_ends = [
-        (w["pts"][-1][1], w["nodes"][-1])
-        for w in ways.values()
-        if "环岛干道" in w["name"] and w["pts"][-1][0] > 2600 and 100 < w["pts"][-1][1] < 450
-    ]
-    s_node = min(yanwu_starts)[1]
-    e_nodes = set(x[1] for x in huandao_ends)
+    # Pin geographic endpoints independently of OSM filtering and sampling.
+    s_node = 1408154510
+    e_nodes = {1422596931}
 
     pq = [(0.0, s_node, [])]
     seen = {}
@@ -575,7 +568,7 @@ def main() -> int:
             kind = "tunnel"
             if not nm or nm == "环岛干道":
                 mx = w["pts"][0][0]
-                label = "磨心山隧道" if mx < 1600 else "前埔下穿隧道"
+                label = "磨心山隧道" if mx < 3200 else "前埔下穿隧道"
             else:
                 label = nm
         elif w["bridge"]:
@@ -584,9 +577,9 @@ def main() -> int:
         else:
             kind = "open"
             mx = w["pts"][0][0]
-            if mx > 2400:
+            if mx > 4800:
                 label = "环岛干道 · 软件园二期"
-            elif mx > 1200:
+            elif mx > 2400:
                 label = "环岛干道 · 观音山 / 会展段"
             else:
                 label = "环岛干道 · 曾厝垵段"
@@ -613,7 +606,7 @@ def main() -> int:
         if nm.startswith("成功"):
             continue
         dists = [dist_point_to_samples(p, center_arr) for p in w["pts"]]
-        if max(dists) <= 32.0:
+        if max(dists) <= 64.0:
             excluded_way_ids.add(wid)
 
     max_grade = 0.0
@@ -630,12 +623,12 @@ def main() -> int:
     t_baicheng = tunnels[0] if len(tunnels) >= 1 else None
     t_qianpu = next((t for t in tunnels if t["tunnel_kind"] == "underpass"), None)
     waypoints = [
-        {"name": "思明起点 · 双子塔", "sample_idx": min(len(samples) - 1, 46)},
-        {"name": "演武大桥 · 观海弯道", "sample_idx": min(len(samples) - 1, 195)},
-        {"name": "白城隧道入口", "sample_idx": max(0, t_baicheng["start_idx"] - 16) if t_baicheng else 240},
-        {"name": "白城隧道内部", "sample_idx": (t_baicheng["start_idx"] + t_baicheng["end_idx"]) // 2 if t_baicheng else 315},
-        {"name": "曾山/金山寨段", "sample_idx": min(len(samples) - 1, 535)},
-        {"name": "前埔下穿隧道", "sample_idx": max(0, t_qianpu["ramp_start_idx"] - 14) if t_qianpu else 1035},
+        {"name": "思明起点 · 双子塔", "sample_idx": min(len(samples) - 1, 92)},
+        {"name": "演武大桥 · 观海弯道", "sample_idx": min(len(samples) - 1, 390)},
+        {"name": "白城隧道入口", "sample_idx": max(0, t_baicheng["start_idx"] - 16) if t_baicheng else 480},
+        {"name": "白城隧道内部", "sample_idx": (t_baicheng["start_idx"] + t_baicheng["end_idx"]) // 2 if t_baicheng else 630},
+        {"name": "曾山/金山寨段", "sample_idx": min(len(samples) - 1, 1070)},
+        {"name": "前埔下穿隧道", "sample_idx": max(0, t_qianpu["ramp_start_idx"] - 14) if t_qianpu else 2070},
         {"name": "软件园二期 · 终点", "sample_idx": max(0, len(samples) - 24)},
     ]
 

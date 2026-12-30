@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Build real-world 1:2 Xiamen Island DEM heightmap and ocean cutout mask from Terrarium z13 tiles."""
+"""Build real-world 1:1 Xiamen Island DEM heightmap and ocean cutout mask from Terrarium z13 tiles."""
 
 from __future__ import annotations
 
 import json
 import math
 from pathlib import Path
+
+from xiamen_geo import MAP, WORLD_SCALE, VERTICAL_SCALE, GRID_MIN_X, GRID_MAX_X, GRID_MIN_Z, GRID_MAX_Z, project, unproject
 from typing import List, Tuple
 
 import numpy as np
@@ -13,19 +15,11 @@ from PIL import Image, ImageDraw
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEM_NPY = REPO_ROOT / "tools" / "xiamen" / "raw" / "dem_z13" / "xiamen_dem_z13.npy"
-OVERVIEW_JSON = REPO_ROOT / "resources" / "xiamen" / "xiamen_overview.json"
-OUT_DIR = REPO_ROOT / "resources" / "xiamen"
+OVERVIEW_JSON = MAP / "xiamen_overview.json"
+OUT_DIR = MAP
 HEIGHTMAP_BIN = OUT_DIR / "xiamen_heightmap.bin"
 HEIGHTMAP_META = OUT_DIR / "xiamen_heightmap.json"
 OCEAN_MASK_PNG = OUT_DIR / "xiamen_ocean_mask.png"
-
-# Must match build_xiamen_data.py & build_huandao_track.py exactly
-REF_LAT = 24.492
-REF_LON = 118.126
-METERS_PER_DEG_LAT = 110760.0
-METERS_PER_DEG_LON = 111320.0 * math.cos(math.radians(REF_LAT))
-WORLD_SCALE = 0.5
-VERTICAL_SCALE = 0.5  # Matches 1:2 horizontal scale -> authentic real-world road grades!
 
 # Terrarium mosaic grid params (from z=13 tiles x=6782..6785, y=3518..3522)
 DEM_Z = 13
@@ -36,28 +30,38 @@ SEA_Y = -1.6
 MIN_LAND_Y = 0.55  # Reclaimed/low coastal land stays cleanly dry above SEA_Y
 LAKE_Y = 0.15      # Flat inner lake surface (Yundang Lake etc.)
 
-# Heightmap bounding box in 1:2 Godot world meters
-GRID_MIN_X = -3800.0
-GRID_MAX_X = 4300.0
-GRID_MIN_Z = -4500.0
-GRID_MAX_Z = 4400.0
-GRID_W = 271  # ~30m cell spacing in X (8100 / 270)
-GRID_H = 297  # ~30m cell spacing in Z (8900 / 296)
-
-MASK_SIZE = 1024  # Crisp inland ocean discard mask (~8.7m per pixel)
+GRID_W, GRID_H = 541, 595  # ~30 m cells
+MASK_SIZE = 2048  # ~8.7 m per texel
 
 
-def unproject(x: float, zc: float) -> Tuple[float, float]:
-    lat = REF_LAT - (zc / WORLD_SCALE) / METERS_PER_DEG_LAT
-    lon = REF_LON + (x / WORLD_SCALE) / METERS_PER_DEG_LON
-    return lat, lon
+def bake_coast_lut(mask):
+    """Same linear, edge-clamped taps as xiamen_ocean.gdshader."""
+    src = mask.astype(np.float32)
+    def tap(dx, dz):
+        x = np.clip(np.arange(MASK_SIZE) + dx * MASK_SIZE / (GRID_MAX_X - GRID_MIN_X), 0, MASK_SIZE - 1)
+        z = np.clip(np.arange(MASK_SIZE) + dz * MASK_SIZE / (GRID_MAX_Z - GRID_MIN_Z), 0, MASK_SIZE - 1)
+        ix, iz = x.astype(int), z.astype(int)
+        fx, fz = (x - ix).astype(np.float32), (z - iz).astype(np.float32)[:, None]
+        rows = src[:, ix] * (1 - fx) + src[:, np.minimum(ix + 1, MASK_SIZE - 1)] * fx
+        return rows[iz] * (1 - fz) + rows[np.minimum(iz + 1, MASK_SIZE - 1)] * fz
+
+    channels = []
+    for d in (22, 95, 260):
+        shifts = [(d, 0), (-d, 0), (0, d), (0, -d)]
+        if d == 95:
+            shifts = [(x, z) for x in (-d, d) for z in (-d, d)]
+        taps = [tap(*shift) for shift in shifts]
+        value = sum(taps) * 0.25
+        if d == 22:
+            value = 0.55 * value + 0.45 * np.maximum.reduce(taps)
+        channels.append(np.rint(value * 255).astype(np.uint8))
+    Image.fromarray(np.stack(channels, axis=2)).save(OUT_DIR / "xiamen_coast_lut.png")
 
 
 def sample_dem_grid(mosaic: np.ndarray, xs: np.ndarray, zs: np.ndarray) -> np.ndarray:
     """Vectorized bilinear sample of Terrarium mosaic onto Godot (xs, zs) grid."""
     xx, zz = np.meshgrid(xs, zs)
-    lat = REF_LAT - (zz / WORLD_SCALE) / METERS_PER_DEG_LAT
-    lon = REF_LON + (xx / WORLD_SCALE) / METERS_PER_DEG_LON
+    lat, lon = unproject(xx, zz)
     n = 2.0 ** DEM_Z
     fx = (lon + 180.0) / 360.0 * n
     lat_r = np.radians(lat)
@@ -122,7 +126,7 @@ def main() -> int:
     xs = np.linspace(GRID_MIN_X, GRID_MAX_X, GRID_W, dtype=np.float32)
     zs = np.linspace(GRID_MIN_Z, GRID_MAX_Z, GRID_H, dtype=np.float32)
 
-    # 1. Sample real-world DEM (meters above sea level) -> 1:2 Godot Y meters
+    # 1. Sample real-world DEM (meters above sea level) -> 1:1 Godot Y meters
     dem_raw_m = sample_dem_grid(mosaic, xs, zs)
     dem_smooth_m = gaussian_smooth_2d(dem_raw_m, sigma=1.15)
     # Slightly reduce building-canopy floor bias in flat urban areas while preserving real hills
@@ -147,8 +151,8 @@ def main() -> int:
     # Ensure Qianpu / Huizhan Underpass surface ground sits cleanly high enough (~5.2m) so
     # the sunken underpass dips convincingly below city streets and stays completely dry.
     xx, zz = np.meshgrid(xs, zs)
-    qianpu_cx, qianpu_cz = 2530.0, 1155.0
-    qd = np.hypot((xx - qianpu_cx) / 420.0, (zz - qianpu_cz) / 480.0)
+    qianpu_cx, qianpu_cz = 5060.0, 2310.0
+    qd = np.hypot((xx - qianpu_cx) / 840.0, (zz - qianpu_cz) / 960.0)
     q_blend = np.clip(1.0 - np.maximum(qd - 0.55, 0.0) / 0.45, 0.0, 1.0)
     q_blend = q_blend * q_blend * (3.0 - 2.0 * q_blend)
     q_target = np.maximum(hmap, 5.2)
@@ -238,6 +242,7 @@ def main() -> int:
     ocean_land = rasterize_polys([island_poly], MASK_SIZE, MASK_SIZE)
     ocean_land_inset = erode_mask(ocean_land, iterations=4)
     Image.fromarray((ocean_land_inset.astype(np.uint8) * 255)).save(OCEAN_MASK_PNG)
+    bake_coast_lut(ocean_land_inset)
 
     # Also print sanity stats on key Xiamen landmarks
     def sample_h(x: float, zc: float) -> float:
@@ -251,13 +256,10 @@ def main() -> int:
             + (query_h[iz + 1, ix] * (1 - tx) + query_h[iz + 1, ix + 1] * tx) * tz
         )
 
-    def proj(lat: float, lon: float) -> Tuple[float, float]:
-        return (lon - REF_LON) * METERS_PER_DEG_LON * WORLD_SCALE, -(lat - REF_LAT) * METERS_PER_DEG_LAT * WORLD_SCALE
-
     print(f"Saved {HEIGHTMAP_BIN} ({HEIGHTMAP_BIN.stat().st_size / 1024:.1f} KB, {GRID_W}x{GRID_H})")
     print(f"Saved {OCEAN_MASK_PNG} ({OCEAN_MASK_PNG.stat().st_size / 1024:.1f} KB, {MASK_SIZE}x{MASK_SIZE})")
     print(
-        f"Land height (1:2 Godot Y): min={meta['land_y_min']}m, p50={meta['land_y_p50']}m, "
+        f"Land height (1:1 Godot Y): min={meta['land_y_min']}m, p50={meta['land_y_p50']}m, "
         f"p95={meta['land_y_p95']}m, max={meta['land_y_max']}m"
     )
     for nm, lat, lon in [
@@ -272,7 +274,7 @@ def main() -> int:
         ("Huandao S @ Zengcuoan", 24.4277, 118.1196),
         ("Qianpu Underpass surface", 24.4710, 118.1761),
     ]:
-        x, zc = proj(lat, lon)
+        x, zc = project(lat, lon)
         print(f"  {nm:28s} ({x:7.1f}, {zc:7.1f}): y = {sample_h(x, zc):6.2f} m")
     return 0
 

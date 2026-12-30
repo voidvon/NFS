@@ -8,22 +8,30 @@ const MAX_PREVIEW_DISTANCE := 1550.0
 
 static func run(
 	world: XiamenWorldManager, track: HuandaoTrackBuilder, player: ArcadeCar,
-	camera: ChaseCamera, hud: RacingHud
+	camera: ChaseCamera, hud: RacingHud, trial_views: Array[Transform3D] = []
 ) -> void:
 	if not LoadingOverlay.is_showing() or track.samples.is_empty() or not player:
 		return
-	var preview := Camera3D.new()
-	preview.name = "WebDrivePreview"
+	# The temporal pass follows the chase camera and renders to a different GL
+	# target. Warming only a separate root camera still stalls on first boost.
+	var trial := not trial_views.is_empty()
+	var preview: Camera3D = camera if trial else Camera3D.new()
+	var old_far := camera.far
+	var old_interpolation := camera.physics_interpolation_mode
+	if trial:
+		camera.set_physics_process(false)
+	else:
+		preview.name = "WebDrivePreview"
+		world.add_child(preview)
 	preview.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	preview.fov = 104.0
 	preview.near = camera.near
-	preview.far = camera.far * 1.25
-	world.add_child(preview)
-	var samples := _material_samples(world, track, player)
+	preview.far = old_far * 1.25
+	var samples := _material_samples(world, track, player, trial)
 	# Airflow uses INSTANCE_ID, so a plain material quad misses its WebGL program.
 	var airflow := MultiMeshInstance3D.new()
 	airflow.multimesh = camera._airflow.multimesh
-	airflow.material_override = camera._airflow_material
+	airflow.material_override = camera._airflow.material_override
 	airflow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	airflow.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	airflow.position = Vector3(0, -1, -10)
@@ -52,28 +60,35 @@ static func run(
 	overhead.omni_range = 34.0
 	overhead.position = Vector3(0, 4, -10)
 	preview.add_child(overhead)
-	var views := _road_views(track)
-	var grid_frames := 2 if track.tunnels.is_empty() else 4
+	var views := trial_views if trial else _road_views(track)
+	var grid_frames := 2 if not trial and track.tunnels.is_empty() else 4
 	var count := grid_frames + views.size()
 	var tree := world.get_tree()
+	var wet := trial and player._rain_wetness > 0.0
+	var progress_start := 0.988 if wet else 0.97
+	var progress_end := 0.988 if trial and not wet else 0.995
+	var message := "正在预热夜间灯光与雨景…" if wet else "正在预热赛道光照与材质…"
 	for i in count:
 		if not is_instance_valid(world) or not world.is_inside_tree():
 			return
 		if not LoadingOverlay.is_showing():
 			break
-		LoadingOverlay.set_progress(lerpf(0.97, 0.995, float(i) / count), "正在预热赛道光照与材质…")
+		if trial:
+			world.update_streaming(player.global_position)
+		LoadingOverlay.set_progress(lerpf(progress_start, progress_end, float(i) / count), message)
 		var at_grid := i < grid_frames
 		var pose := player.global_transform if at_grid else views[i - grid_frames]
 		preview.global_transform = pose.translated_local(CHASE_OFFSET)
 		preview.make_current()
 		# Draw once with the headlights on, then once with them off.
-		samples.visible = i < 2
-		overhead.visible = at_grid and i >= 2
+		# Keep the effects in view until the temporal history is presenting.
+		samples.visible = at_grid if trial else i < 2
+		overhead.visible = not trial and at_grid and i >= 2
 		travel_lights.visible = not at_grid
 		for light in lights:
 			light.visible = at_grid and i % 2 == 0
 		track.update_tunnel_lights(preview.global_position - preview.global_basis.z * 14.0)
-		if i == 0:
+		if i == 0 or (trial and i == 2):
 			hud.warmup_boost_layers()
 		await RenderingServer.frame_post_draw
 		await tree.process_frame
@@ -85,8 +100,21 @@ static func run(
 	for car in paused_cars:
 		car.set_physics_process(true)
 	camera.make_current()
-	preview.hide()
-	preview.queue_free()
+	if trial:
+		for item in [samples, travel_lights, overhead]:
+			item.hide()
+			item.queue_free()
+		camera.far = old_far
+		camera.physics_interpolation_mode = old_interpolation
+		camera.snap_immediately()
+		camera.set_physics_process(true)
+		# Discard the last preview pose before the overlay is removed.
+		await RenderingServer.frame_post_draw
+		if not is_instance_valid(world) or not world.is_inside_tree():
+			return
+	else:
+		preview.hide()
+		preview.queue_free()
 	track.update_tunnel_lights(camera.global_position - camera.global_basis.z * 14.0)
 	track.update_road_lights()
 
@@ -130,7 +158,7 @@ static func _road_views(track: HuandaoTrackBuilder) -> Array[Transform3D]:
 
 
 static func _material_samples(
-	world: XiamenWorldManager, track: HuandaoTrackBuilder, player: ArcadeCar
+	world: XiamenWorldManager, track: HuandaoTrackBuilder, player: ArcadeCar, trial: bool
 ) -> Node3D:
 	var root := Node3D.new()
 	var quad := QuadMesh.new()
@@ -159,6 +187,16 @@ static func _material_samples(
 	chips.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	chips.position = Vector3(0, -1, -5)
 	root.add_child(chips)
+	# Exercise the spark shader's instanced variant without emitting on the grid.
+	var sparks := MultiMeshInstance3D.new()
+	sparks.multimesh = ArcadeCar.CollisionSparks.make_mesh(1)
+	sparks.multimesh.set_instance_transform(0, Transform3D.IDENTITY)
+	sparks.multimesh.set_instance_color(0, Color(0.3, 0.5, 1.0, 0.0))
+	sparks.multimesh.set_instance_custom_data(0, Color(8.0, 2.0, 0.0, 0.0))
+	sparks.material_override = player.sparks.material_override
+	sparks.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	sparks.position = Vector3(0, -1, -5)
+	root.add_child(sparks)
 	if ArcadeCar.CarDamage._hidden_plate:
 		_sample_mesh(root, quad, ArcadeCar.CarDamage._hidden_plate, Vector3(0, -1, -6))
 	# Cover first boost (including AI) and buildings entering the headlight cone.
@@ -169,18 +207,6 @@ static func _material_samples(
 		if mat:
 			_sample_mesh(root, quad, mat, Vector3(1, -1, -16))
 
-	# The towers can first appear kilometres later. Use their existing materials
-	# outside the headlight cone, including the directional shadow pass.
-	var towers := world._twin_towers_root
-	if towers:
-		for key in ["tower_mat", "emall_glass_mat", "sign_mat"]:
-			_sample_mesh(root, quad, towers.get_meta(key), Vector3(20, 4, -16), true)
-
-	var sky := world.get_sky_atmosphere()
-	if sky and sky._heli_night_fx:
-		for item in sky._heli_night_fx.get_children():
-			if item is MeshInstance3D:
-				_sample_mesh(root, quad, item.mesh.surface_get_material(0), Vector3(1, 1, -70))
 	# During dynamic dusk the lens crosses its visibility threshold just after
 	# launch. The spray and lens shaders each need only one representative draw.
 	if player._night_front_flare_mat:
@@ -221,6 +247,35 @@ static func _material_samples(
 			smoke_sample.position = Vector3(0, 0, -12)
 			root.add_child(smoke_sample)
 			break
+
+	# The trial samples the actual roadside meshes in both directions.
+	if trial:
+		# At dusk the streetlamp billboards appear before environment glow
+		# switches on. The night sweep alone misses this GL variant.
+		if not track._night_flares.is_empty() and player._rain_wetness <= 0.0:
+			var flare := MultiMeshInstance3D.new()
+			flare.multimesh = MultiMesh.new()
+			flare.multimesh.transform_format = MultiMesh.TRANSFORM_3D
+			flare.multimesh.mesh = track._night_flares[0].multimesh.mesh
+			flare.multimesh.instance_count = 1
+			flare.multimesh.set_instance_transform(0, Transform3D.IDENTITY)
+			flare.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			flare.position = Vector3(0, 0, -12)
+			root.add_child(flare)
+		return root
+
+	# The towers can first appear kilometres later. Use their existing materials
+	# outside the headlight cone, including the directional shadow pass.
+	var towers := world._twin_towers_root
+	if towers:
+		for key in ["tower_mat", "emall_glass_mat", "sign_mat"]:
+			_sample_mesh(root, quad, towers.get_meta(key), Vector3(20, 4, -16), true)
+
+	var sky := world.get_sky_atmosphere()
+	if sky and sky._heli_night_fx:
+		for item in sky._heli_night_fx.get_children():
+			if item is MeshInstance3D:
+				_sample_mesh(root, quad, item.mesh.surface_get_material(0), Vector3(1, 1, -70))
 
 	# Use the same materials and instanced path as the streamed models, without
 	# loading extra assets or constructing the distant regions themselves.

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import mimetypes
@@ -47,8 +48,26 @@ def build(mode: str = "release") -> None:
     if not output_html.is_file():
         raise RuntimeError(f"Godot 未生成 Web 入口：{output_html}，请检查 {log_path}。")
 
+    # LonghuGrove requests this map resource only for free roam and stages 07/08.
+    trees = ROOT / "resources" / "xiamen" / "strada"
+    map_dir = OUTPUT / "map_xiamen"
+    map_dir.mkdir(exist_ok=True)
+    for filename in ("trees.res", "LICENSE.txt"):
+        shutil.copyfile(trees / filename, map_dir / filename)
+
+    (map_dir / "chunks").mkdir()
+    run([str(godot), "--headless", "--path", str(ROOT), "--script",
+         "res://tools/xiamen/pack_web_map.gd"], os.environ.copy())
+    # Version the map independently of the shell. Browsers can cache immutable cell groups.
+    version = hashlib.sha256((OUTPUT / "map_xiamen.pck").read_bytes()).hexdigest()[:24]
+    html = output_html.read_text(encoding="utf-8")
+    if "</head>" not in html:
+        raise RuntimeError("Web template lacks </head>")
+    output_html.write_text(html.replace("</head>", f'<meta name="xiamen-map" content="{version}"></head>', 1),
+                           encoding="utf-8")
+
     summary = []
-    for name in ("index.html", "index.js", "index.wasm", "index.pck"):
+    for name in ("index.html", "index.js", "index.wasm", "index.pck", "map_xiamen.pck"):
         p = OUTPUT / name
         if p.is_file():
             size_mb = p.stat().st_size / 1024 / 1024

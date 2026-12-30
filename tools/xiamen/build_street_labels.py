@@ -1,6 +1,8 @@
 """Rasterize the shared road and shop lettering using the game's existing fonts."""
 from pathlib import Path
 
+from xiamen_geo import OUTPUT
+
 from PIL import Image, ImageDraw, ImageFont
 
 ASSETS = Path(__file__).resolve().parents[2] / "assets"
@@ -32,7 +34,9 @@ def build():
             left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
             assert right - left <= 120 and bottom - top <= 30, text
             draw.text((x - (left + right) // 2, y + cy - (top + bottom) // 2), text, 255, font=font)
-    atlas.save(ASSETS / "textures/env/street_labels.png", optimize=True)
+    out = OUTPUT / "assets/textures/env/street_labels.png"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    atlas.save(out, optimize=True)
 
 
 if __name__ == "__main__":

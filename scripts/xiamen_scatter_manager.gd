@@ -1,11 +1,12 @@
 class_name XiamenScatterManager
 extends Node3D
 
+const LonghuGrove := preload("res://scripts/longhu_grove.gd")
 const ENV_MODEL_DIR: String = "res://assets/models/env"
 const OCEAN_MASK_PATH: String = "res://resources/xiamen/xiamen_ocean_mask.png"
 
-const MASK_W: int = 640
-const MASK_H: int = 704
+const MASK_W: int = 1280
+const MASK_H: int = 1408
 const BIT_WATER: int = 1
 const BIT_TRACK: int = 2
 const BIT_TUNNEL_ZONE: int = 4
@@ -61,12 +62,12 @@ var _world: XiamenWorldManager
 var _track: HuandaoTrackBuilder
 var _quality: String = "medium"
 
-var _min_x: float = -3800.0
-var _max_x: float = 4300.0
-var _min_z: float = -4500.0
-var _max_z: float = 4400.0
-var _span_x: float = 8100.0
-var _span_z: float = 8900.0
+var _min_x: float = -7600.0
+var _max_x: float = 8600.0
+var _min_z: float = -9000.0
+var _max_z: float = 8800.0
+var _span_x: float = 16200.0
+var _span_z: float = 17800.0
 var _excl_mask: PackedByteArray = PackedByteArray()
 var _ground_shade := PackedByteArray()
 var _ocean_img: Image
@@ -96,6 +97,7 @@ var _bldg_circles: Array[Vector3] = [] # Vector3(cx, cz, approx_radius)
 var _portal_cache: Array[Dictionary] = []
 var _tunnel_segs: Array[Dictionary] = []
 var _stats: Dictionary = {}
+var _woodland := preload("res://scripts/xiamen_woodland.gd").new()
 
 
 func preload_assets_async(progress_cb: Callable = Callable()) -> void:
@@ -175,7 +177,10 @@ func initialize(world: XiamenWorldManager, track: HuandaoTrackBuilder, quality: 
 	_ground_shade.fill(0)
 	_build_exclusion_mask()
 	var ground := _scatter_mountain_and_park_regions()
+	_woodland.build_skyline()
 	_build_trackside_props()
+	if LonghuGrove.applies(_track):
+		LonghuGrove.new().plant(self, ground, load(LonghuGrove.TREE_LIBRARY) as MeshLibrary)
 	_build_beach_props()
 	_build_boats(ground)
 	_build_curated_landmarks_and_buildings()
@@ -226,6 +231,9 @@ func initialize_async(
 		return
 
 	var ground := _scatter_mountain_and_park_regions()
+	await _woodland.build_skyline(true, on_progress)
+	if not is_inside_tree():
+		return
 	if on_progress.is_valid():
 		on_progress.call(0.45)
 	await get_tree().process_frame
@@ -233,6 +241,13 @@ func initialize_async(
 		return
 
 	_build_trackside_props()
+	if LonghuGrove.applies(_track):
+		var trees := await LonghuGrove.load_trees_async(self)
+		if not is_inside_tree():
+			return
+		await LonghuGrove.new().plant_async(self, ground, trees, on_progress)
+		if not is_inside_tree():
+			return
 	if on_progress.is_valid():
 		on_progress.call(0.65)
 	await get_tree().process_frame
@@ -629,31 +644,21 @@ func _build_exclusion_mask() -> void:
 		if b_src_fmt != Image.FORMAT_L8 and b_src_fmt != Image.FORMAT_RGB8 and b_src_fmt != Image.FORMAT_RGBA8:
 			_ocean_img.convert(Image.FORMAT_L8)
 
-	if _ocean_img != null and not _ocean_img.is_empty():
-		var ow := _ocean_img.get_width()
-		var oh := _ocean_img.get_height()
-		var o_raw := _ocean_img.get_data()
-		var bpp := maxi(1, int(o_raw.size() / maxi(1, ow * oh)))
-		for gz in range(MASK_H):
-			var v := float(gz) / float(MASK_H - 1)
-			var oy := clampi(int(v * float(oh - 1)), 0, oh - 1)
-			var row_o := gz * MASK_W
-			var src_row := oy * ow * bpp
-			for gx in range(MASK_W):
-				var u := float(gx) / float(MASK_W - 1)
-				var ox := clampi(int(u * float(ow - 1)), 0, ow - 1)
-				if o_raw[src_row + ox * bpp] <= 127:
-					_excl_mask[row_o + gx] |= BIT_WATER
-
-	# 2. Lakes (padded 10m) & Beaches (steep slopes checked directly per candidate for speed)
-	for lk_var in _world.overview.get("lakes", []):
-		var pts := _to_vec2_array((lk_var as Dictionary).get("pts", []))
-		if pts.size() >= 3:
-			_rasterize_poly(pts, BIT_WATER, 10.0)
-	for bc_var in _world.overview.get("beaches", []):
-		var pts := _to_vec2_array((bc_var as Dictionary).get("pts", []))
-		if pts.size() >= 3:
-			_rasterize_poly(pts, BIT_BEACH, 0.0)
+	# Static roads, water and building footprints come from the same cold
+	# build as the city. No synchronous all-chunk scan during scene entry.
+	var file := FileAccess.open("res://resources/xiamen/xiamen_scatter.bin", FileAccess.READ)
+	if not file or file.get_buffer(4).get_string_from_ascii() != "XSC1" or file.get_32() != MASK_W or file.get_32() != MASK_H:
+		push_error("Missing scatter data. Run tools/xiamen/rebuild.py")
+		return
+	var length := file.get_32()
+	var data := file.get_buffer(file.get_length() - file.get_position()).decompress(length, FileAccess.COMPRESSION_DEFLATE)
+	var cells := MASK_W * MASK_H
+	if length < 2 * cells or data.size() != length:
+		push_error("Invalid Xiamen scatter payload")
+		return
+	_excl_mask = data.slice(0, cells)
+	_ground_shade = data.slice(cells, 2 * cells)
+	_bldg_circles.assign(data.slice(2 * cells).to_vector3_array())
 
 	# 4. Main track corridor + tunnel portals/zones
 	if _track != null and _track.samples.size() >= 2:
@@ -689,40 +694,6 @@ func _build_exclusion_mask() -> void:
 			var pad_t := (tunnel_hw + 27.0) if bool(seg["underpass"]) else (tunnel_hw + 12.0)
 			_rasterize_segment(seg["a"], seg["b"], pad_t, BIT_TUNNEL_ZONE)
 
-	# 5. All 160 chunk roads + buildings (lightweight one-shot scan, ~1.8 MB JSON)
-	_bldg_circles.clear()
-	for ch_var in _world.manifest.get("chunks", []):
-		var ch: Dictionary = ch_var
-		var data := _world._read_json(str(ch["file"]))
-		for r_var in data.get("roads", []):
-			var r: Dictionary = r_var
-			var rid := int(r.get("id", -1))
-			# Skip OSM ways replaced by HuandaoMainTrack so trackside palms/bus stops aren't self-blocked!
-			if _world.excluded_way_ids.has(rid) or _world.excluded_way_ids.has(int(rid / 10)) or _world.excluded_way_ids.has(int(rid / 100)):
-				continue
-			var rclass := str(r.get("class", "secondary"))
-			var rw := float(r.get("width", 14.0)) * 0.5
-			var extra := 18.0 if (rclass == "runway" or rclass == "taxiway" or rclass == "apron") else 4.5
-			var rpts := _to_vec2_array(r.get("pts", []))
-			for i in range(rpts.size() - 1):
-				_rasterize_segment(rpts[i], rpts[i + 1], rw + extra, BIT_ROAD)
-		for b_var in data.get("buildings", []):
-			var b: Dictionary = b_var
-			var bpts := _to_vec2_array(b.get("pts", []))
-			if bpts.size() < 3:
-				continue
-			_rasterize_poly(bpts, BIT_BUILDING, 4.0)
-			var cx := float(b.get("cx", bpts[0].x))
-			var cz := float(b.get("cz", bpts[0].y))
-			var rmax := 4.0
-			for bp in bpts:
-				rmax = maxf(rmax, Vector2(cx, cz).distance_to(bp))
-			_bldg_circles.append(Vector3(cx, cz, rmax + 4.0))
-
-	# 6. Airport apron keep-clear polygon (no stray trees inside runways)
-	_rasterize_rect(-720.0, 950.0, -3400.0, -2150.0, BIT_ROAD)
-
-
 func _sample_terrain_ny(x: float, z: float) -> float:
 	var eps := 8.0
 	var hx := _world.sample_terrain_y(x + eps, z) - _world.sample_terrain_y(x - eps, z)
@@ -738,15 +709,6 @@ func _world_to_mask(x: float, z: float) -> Vector2i:
 	return Vector2i(gx, gz)
 
 
-func _rasterize_rect(x0: float, x1: float, z0: float, z1: float, bit: int) -> void:
-	var p0 := _world_to_mask(x0, z0)
-	var p1 := _world_to_mask(x1, z1)
-	for gz in range(mini(p0.y, p1.y), maxi(p0.y, p1.y) + 1):
-		var row_o := gz * MASK_W
-		for gx in range(mini(p0.x, p1.x), maxi(p0.x, p1.x) + 1):
-			_excl_mask[row_o + gx] |= bit
-
-
 func _rasterize_segment(a: Vector2, b: Vector2, half_w: float, bit: int) -> void:
 	var cell_m := _span_x / float(MASK_W - 1)
 	var r_px := maxi(1, int(ceil(half_w / cell_m)))
@@ -758,8 +720,6 @@ func _rasterize_segment(a: Vector2, b: Vector2, half_w: float, bit: int) -> void
 		var t := float(s) / float(steps)
 		var cx := int(round(lerpf(float(ga.x), float(gb.x), t)))
 		var cy := int(round(lerpf(float(ga.y), float(gb.y), t)))
-		if bit == BIT_BUILDING:
-			_ground_shade[cy * MASK_W + cx] = 255
 		var z0 := maxi(0, cy - r_px)
 		var z1 := mini(MASK_H - 1, cy + r_px)
 		var x0 := maxi(0, cx - r_px)
@@ -771,27 +731,6 @@ func _rasterize_segment(a: Vector2, b: Vector2, half_w: float, bit: int) -> void
 				var dx := gx - cx
 				if dx * dx + dz * dz <= r2:
 					_excl_mask[row_o + gx] |= bit
-
-
-func _rasterize_poly(pts: PackedVector2Array, bit: int, pad_m: float) -> void:
-	var bb := Rect2(pts[0], Vector2.ZERO)
-	for p in pts:
-		bb = bb.expand(p)
-	bb = bb.grow(pad_m)
-	var p0 := _world_to_mask(bb.position.x, bb.position.y)
-	var p1 := _world_to_mask(bb.end.x, bb.end.y)
-	var step_x := _span_x / float(MASK_W - 1)
-	var step_z := _span_z / float(MASK_H - 1)
-	for gz in range(p0.y, p1.y + 1):
-		var wz := _min_z + float(gz) * step_z
-		var row_o := gz * MASK_W
-		for gx in range(p0.x, p1.x + 1):
-			var wx := _min_x + float(gx) * step_x
-			if Geometry2D.is_point_in_polygon(Vector2(wx, wz), pts):
-				_excl_mask[row_o + gx] |= bit
-	if pad_m > 0.5:
-		for i in range(pts.size()):
-			_rasterize_segment(pts[i], pts[(i + 1) % pts.size()], pad_m, bit)
 
 
 func is_point_blocked(x: float, z: float, bits: int) -> bool:
@@ -868,9 +807,15 @@ func _add_to_region(mid: String, xf: Transform3D, col: Color, audit_radius: floa
 	if not _region_data.has(rk):
 		_region_data[rk] = {}
 	var bucket: Dictionary = _region_data[rk]
-	if not bucket.has(mid):
-		bucket[mid] = {"xforms": [] as Array[Transform3D], "colors": [] as Array[Color]}
-	var entry: Dictionary = bucket[mid]
+	# A MultiMesh picks one LOD for the entire bounding box. Keep the 250 m
+	# streaming grid but let distant crowns switch to the atlas independently.
+	var group := mid
+	if mid.begins_with(LonghuGrove.TREE_PREFIX) and _track.has_drive_area:
+		const TREE_CELL := REGION_CELL / 3.0
+		group += "_%d_%d" % [floori(xf.origin.x / TREE_CELL), floori(xf.origin.z / TREE_CELL)]
+	if not bucket.has(group):
+		bucket[group] = {"model": mid, "xforms": [] as Array[Transform3D], "colors": [] as Array[Color]}
+	var entry: Dictionary = bucket[group]
 	(entry["xforms"] as Array[Transform3D]).append(xf)
 	(entry["colors"] as Array[Color]).append(col)
 	if mid.begins_with("tree_") or mid.begins_with("rock_"):
@@ -888,7 +833,7 @@ func _add_to_region(mid: String, xf: Transform3D, col: Color, audit_radius: floa
 
 
 func _plant_surface(ground: TriangleMesh, x: float, z: float) -> Vector2:
-	var hit := ground.intersect_segment(Vector3(x, 260, z), Vector3(x, -6, z))
+	var hit := ground.intersect_segment(Vector3(x, 420, z), Vector3(x, -6, z))
 	return Vector2(hit.position.y, absf(hit.normal.y)) if not hit.is_empty() else Vector2(SEA_Y, 0.0)
 
 
@@ -945,7 +890,7 @@ func _grove_mesh() -> ArrayMesh:
 	return mesh
 
 
-func _build_hill_canopy(faces: PackedVector3Array) -> void:
+func _build_hill_canopy() -> void:
 	var leaves: ShaderMaterial
 	for mid: String in _proto_parts:
 		if mid.begins_with("tree_") or mid.begins_with("bush_"):
@@ -963,65 +908,10 @@ func _build_hill_canopy(faces: PackedVector3Array) -> void:
 	_world.hill_materials.append(leaves)
 	var mesh := _grove_mesh()
 	mesh.surface_set_material(0, leaves)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 84017
-	var blocks := {}
-	var low_cost := _quality == "low" or OS.has_feature("web")
-	var density := 1.0 / (298.0 if low_cost else 178.0)
-	var blocked := BIT_WATER | BIT_TRACK | BIT_TUNNEL_ZONE | BIT_ROAD | BIT_BUILDING | BIT_BEACH
-	var total := 0
-	# Sample by horizontal area, not vertex count. The DEM changes resolution
-	# from 12 to 36 metres and a fixed count would expose the tile boundaries.
-	for i in range(0, faces.size(), 3):
-		var a := faces[i]
-		if a.y < 10.0:
-			continue
-		var ab := faces[i + 1] - a
-		var ac := faces[i + 2] - a
-		var normal := ab.cross(ac)
-		var slope_y := absf(normal.y) / maxf(normal.length(), 0.001)
-		if slope_y < 0.42:
-			continue
-		var shelter := smoothstep(0.42, 0.83, slope_y)
-		var amount := absf(normal.y) * 0.5 * density * smoothstep(10.0, 34.0, a.y) * lerpf(0.48, 1.0, shelter)
-		for _j in int(amount + rng.randf()):
-			var r := sqrt(rng.randf())
-			var p := a + ab.lerp(ac, rng.randf()) * r
-			# Consume all random values before exclusions. Changing race routes
-			# must not move the remaining groves on the same mountain.
-			var size := rng.randf_range(0.64, 1.15) * lerpf(0.58, 1.0, shelter)
-			var height := size * rng.randf_range(0.66, 1.08)
-			var yaw := rng.randf() * TAU
-			if is_point_blocked(p.x, p.z, blocked):
-				continue
-			if _world.stage_scenery != null and not _world.stage_scenery.clear_of_track(p, size * 8.4):
-				continue
-			var key := Vector2i(floori(p.x / 600.0), floori(p.z / 600.0))
-			if not blocks.has(key):
-				blocks[key] = [] as Array[Transform3D]
-			var basis := Basis(Vector3.UP, yaw).scaled(Vector3(size, height, size))
-			blocks[key].append(Transform3D(basis, p))
-			total += 1
-	# Coarser than roadside streaming. Keep ridge silhouettes beyond the last
-	# 250 m region, with whole-block frustum culling and no shadow pass.
-	for key: Vector2i in blocks:
-		var group: Array[Transform3D] = blocks[key]
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.use_colors = true
-		mm.mesh = mesh
-		mm.instance_count = group.size()
-		for i in group.size():
-			mm.set_instance_transform(i, group[i])
-			var value := rng.randf_range(0.47, 0.84)
-			mm.set_instance_color(i, Color(value * rng.randf_range(0.78, 1.06), value, value * 0.95))
-		var node := MultiMeshInstance3D.new()
-		node.name = "HillCanopy_%d_%d" % [key.x, key.y]
-		node.multimesh = mm
-		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		node.visibility_range_end = 2100.0 if low_cost else 2900.0
-		_static_root.add_child(node)
-	_stats["groves"] = total
+	if _world.terrain_material:
+		_world.terrain_material.set_shader_parameter("forest_start_y", 9.0)
+		_world.terrain_material.set_shader_parameter("forest_full_y", 26.0)
+	_woodland.prepare(self, mesh, leaves)
 
 
 func _scatter_mountain_and_park_regions() -> TriangleMesh:
@@ -1030,7 +920,7 @@ func _scatter_mountain_and_park_regions() -> TriangleMesh:
 		return null
 	var ground := TriangleMesh.new()
 	ground.create_from_faces(faces)
-	_build_hill_canopy(faces)
+	_build_hill_canopy()
 	faces.clear()
 	var scale_mult := 0.65 if _quality == "low" else (1.25 if _quality == "high" else 1.0)
 	var rng := RandomNumberGenerator.new()
@@ -1042,11 +932,11 @@ func _scatter_mountain_and_park_regions() -> TriangleMesh:
 
 	var zones := [
 		# name, x0, x1, z0, z1, min_y, grid_step, tree_target, rock_target, big_skyline
-		["baicheng_wulaofeng", -1950.0, -350.0, 2380.0, 3320.0, 9.5, 17.0, 1380, 185, false],
-		["zengshan", -400.0, 360.0, 2580.0, 3320.0, 10.5, 16.0, 980, 125, false],
-		["jinshanzhai_moxinshan", 300.0, 1520.0, 1800.0, 3120.0, 10.5, 22.0, 1080, 165, false],
-		["dongping_wanshi", -600.0, 1450.0, 1180.0, 2400.0, 16.0, 32.0, 820, 115, true],
-		["xianyue", -1800.0, 420.0, -1020.0, 320.0, 12.5, 30.0, 620, 85, true],
+		["baicheng_wulaofeng", -3900.0, -700.0, 4760.0, 6640.0, 9.5, 17.0, 1380, 185, false],
+		["zengshan", -800.0, 720.0, 5160.0, 6640.0, 10.5, 16.0, 980, 125, false],
+		["jinshanzhai_moxinshan", 600.0, 3040.0, 3600.0, 6240.0, 10.5, 22.0, 1080, 165, false],
+		["dongping_wanshi", -1200.0, 2900.0, 2360.0, 4800.0, 16.0, 32.0, 820, 115, true],
+		["xianyue", -3600.0, 840.0, -2040.0, 640.0, 12.5, 30.0, 620, 85, true],
 	]
 
 	var excl_bits := BIT_WATER | BIT_TRACK | BIT_ROAD | BIT_BUILDING | BIT_BEACH
@@ -1301,9 +1191,9 @@ func _build_trackside_props() -> void:
 		var right := Vector3(float(s["rx"]), 0.0, float(s["rz"])).normalized()
 
 		# 1. Yanwu Bridge land side (-r) coastal promenade palms + Twin Towers plaza framing
-		if i <= 220:
+		if i <= 440:
 			if cs - last_palm_yanwu >= 22.0:
-				var off_l := 22.0 if (i >= 104 and i <= 126) else 20.5
+				var off_l := 22.0 if (i >= 208 and i <= 252) else 20.5
 				var px := p.x - right.x * off_l
 				var pz := p.z - right.z * off_l
 				if is_dry_ocean(px, pz) and not is_point_blocked(px, pz, BIT_BUILDING | BIT_WATER):
@@ -1314,7 +1204,7 @@ func _build_trackside_props() -> void:
 						add_static.call("tree_palm", Transform3D(b, Vector3(px, ty - 0.18, pz)), Color(rng.randf_range(0.9, 1.06), rng.randf_range(0.94, 1.08), rng.randf_range(0.86, 1.0)), 2.0, 12.0 * sc, "tree")
 						last_palm_yanwu = cs
 						# Plaza lamp & flowerbed around Twin Towers start line
-						if i >= 100 and i <= 130 and (i % 3 == 0):
+						if i >= 200 and i <= 260 and (i % 3 == 0):
 							var fx := p.x - right.x * 16.5
 							var fz := p.z - right.z * 16.5
 							if is_dry_ocean(fx, fz) and not is_point_blocked(fx, fz, BIT_BUILDING | BIT_WATER):
@@ -1349,7 +1239,7 @@ func _build_trackside_props() -> void:
 					last_flower = cs
 
 			# Promenade benches facing the sea along Huandao East
-			if i >= 795 and i <= 1030 and cs - last_bench >= 90.0:
+			if i >= 1590 and i <= 2060 and cs - last_bench >= 90.0:
 				var bx := p.x + right.x * (hw_i + 4.6)
 				var bz := p.z + right.z * (hw_i + 4.6)
 				var bty := _world.sample_terrain_y(bx, bz)
@@ -1373,7 +1263,7 @@ func _build_trackside_props() -> void:
 					last_east_land = cs
 
 			# Bus stops on land side every ~430m along scenic open boulevard
-			if bus_stop_count < 6 and cs - last_bus_stop >= 430.0 and ((i >= 382 and i <= 402) or (i >= 800 and i <= 1030) or (i >= 1142 and i <= 1185)):
+			if bus_stop_count < 6 and cs - last_bus_stop >= 430.0 and ((i >= 764 and i <= 804) or (i >= 1600 and i <= 2060) or (i >= 2284 and i <= 2370)):
 				var bsx := p.x - right.x * (hw_i + 4.4)
 				var bsz := p.z - right.z * (hw_i + 4.4)
 				var bsty := _world.sample_terrain_y(bsx, bsz)
@@ -1414,11 +1304,11 @@ func _build_beach_props() -> void:
 	# Use ACTUAL rendered dry golden sandy strips inland of OSM tidal beach polygons!
 	# Verified from ocean_mask + heightmap so 0 umbrellas/chairs spawn underwater.
 	var beach_strips := [
-		{"name": "baicheng", "rect": Rect2(-1990.0, 3062.0, 360.0, 96.0), "sets": 18, "lifeguards": 2, "palms": 18, "rocks": 10},
-		{"name": "hulishan_east", "rect": Rect2(-820.0, 3335.0, 310.0, 95.0), "sets": 10, "lifeguards": 1, "palms": 10, "rocks": 8},
-		{"name": "zengcuoan_south", "rect": Rect2(320.0, 3320.0, 320.0, 120.0), "sets": 10, "lifeguards": 1, "palms": 10, "rocks": 8},
-		{"name": "huangcuo_yefeng", "rect": Rect2(840.0, 2080.0, 1450.0, 1180.0), "sets": 28, "lifeguards": 3, "palms": 22, "rocks": 12},
-		{"name": "huizhan", "rect": Rect2(2360.0, 1260.0, 520.0, 680.0), "sets": 16, "lifeguards": 2, "palms": 14, "rocks": 8},
+		{"name": "baicheng", "rect": Rect2(-3980.0, 6124.0, 720.0, 192.0), "sets": 18, "lifeguards": 2, "palms": 18, "rocks": 10},
+		{"name": "hulishan_east", "rect": Rect2(-1640.0, 6670.0, 620.0, 190.0), "sets": 10, "lifeguards": 1, "palms": 10, "rocks": 8},
+		{"name": "zengcuoan_south", "rect": Rect2(640.0, 6640.0, 640.0, 240.0), "sets": 10, "lifeguards": 1, "palms": 10, "rocks": 8},
+		{"name": "huangcuo_yefeng", "rect": Rect2(1680.0, 4160.0, 2900.0, 2360.0), "sets": 28, "lifeguards": 3, "palms": 22, "rocks": 12},
+		{"name": "huizhan", "rect": Rect2(4720.0, 2520.0, 1040.0, 1360.0), "sets": 16, "lifeguards": 2, "palms": 14, "rocks": 8},
 	]
 
 	var track_hw := _track.road_half_width if _track != null else 11.0
@@ -1574,10 +1464,10 @@ func _build_boats(ground: TriangleMesh) -> void:
 			speed_xf.append(Transform3D(b, Vector3(x, y_base, z)))
 		return true
 
-	if _track != null and not _track.is_stage_track and _track.samples.size() > 1170:
+	if _track != null and not _track.is_stage_track and _track.samples.size() > 2340:
 		var samples := _track.samples
 		# 1. Yanwu Bridge offshore sea (+r = 115..320m) — immediately visible from start!
-		for i_var in [18, 42, 68, 92, 110, 128, 146, 166, 184, 202, 214, 155]:
+		for i_var in [36, 84, 136, 184, 220, 256, 292, 332, 368, 404, 428, 310]:
 			var i: int = int(i_var)
 			var s: Dictionary = samples[i]
 			var off := rng.randf_range(115.0, 290.0)
@@ -1589,7 +1479,7 @@ func _build_boats(ground: TriangleMesh) -> void:
 			try_place_boat.call(bx, bz, yaw, is_fish, sc)
 
 		# 2. Huandao East offshore sea (+r = 320..920m)
-		for i_var in [805, 840, 880, 920, 955, 990, 1025, 1065, 1110, 1165]:
+		for i_var in [1610, 1680, 1760, 1840, 1910, 1980, 2050, 2130, 2220, 2330]:
 			var i: int = int(i_var)
 			var s: Dictionary = samples[i]
 			for off_var in [280.0, 460.0, 660.0, 840.0]:
@@ -1603,22 +1493,23 @@ func _build_boats(ground: TriangleMesh) -> void:
 	else:
 		# Coordinate-based harbor boats along Yanwu Bridge / Gulangyu channel for all 8 stages
 		for _b in range(18):
-			var bx := rng.randf_range(-2980.0, -1480.0)
-			var bz := rng.randf_range(2150.0, 3420.0)
+			var bx := rng.randf_range(-5960.0, -2960.0)
+			var bz := rng.randf_range(4300.0, 6840.0)
 			try_place_boat.call(bx, bz, rng.randf() * TAU, rng.randf() < 0.65, rng.randf_range(0.88, 1.20))
 
 	# 3. Wuyuan Bay yacht / speedboat cluster
 	for _k in range(10):
-		var bx := rng.randf_range(2220.0, 2540.0)
-		var bz := rng.randf_range(-2580.0, -2120.0)
+		var bx := rng.randf_range(4440.0, 5080.0)
+		var bz := rng.randf_range(-5160.0, -4240.0)
 		try_place_boat.call(bx, bz, rng.randf() * TAU, false, rng.randf_range(0.85, 1.15))
 
-	# 4. Yundang Lake (lakes[9]) calm speedboats
+	# 4. Yundang Lake calm speedboats
 	var lakes: Array = _world.overview.get("lakes", [])
 	var lake_y := XiamenWorldManager.LAKE_SURFACE
-	if lakes.size() > 9:
-		lake_y = float(lakes[9].get("water_y", lake_y)) + 9 * XiamenWorldManager.LAKE_LAYER_STEP
-		var lpts := _to_vec2_array((lakes[9] as Dictionary).get("pts", []))
+	var lake_idx := lakes.find_custom(func(lake): return "筼筜" in str(lake.get("name", "")))
+	if lake_idx >= 0:
+		lake_y = float(lakes[lake_idx].get("water_y", lake_y)) + lake_idx * XiamenWorldManager.LAKE_LAYER_STEP
+		var lpts := _to_vec2_array((lakes[lake_idx] as Dictionary).get("pts", []))
 		if lpts.size() >= 3:
 			var lbb := Rect2(lpts[0], Vector2.ZERO)
 			for p in lpts:
@@ -1676,9 +1567,9 @@ func _build_curated_landmarks_and_buildings() -> void:
 
 	# 1. Coastal lighthouses (0.50-0.55x scale = ~31-34m tall)
 	var lh_candidates := [
-		[Vector2(-795.0, 3380.0), 0.52, 0.0],   # Near Hulishan eastern headland
-		[Vector2(-2835.0, 2605.0), 0.55, 0.8],  # Opposite harbor / Gulangyu channel point
-		[Vector2(2645.0, -2440.0), 0.48, 2.2],  # Wuyuan Bay eastern breakwater
+		[Vector2(-1590.0, 6760.0), 0.52, 0.0],   # Near Hulishan eastern headland
+		[Vector2(-5670.0, 5210.0), 0.55, 0.8],  # Opposite harbor / Gulangyu channel point
+		[Vector2(5290.0, -4880.0), 0.48, 2.2],  # Wuyuan Bay eastern breakwater
 	]
 	for item in lh_candidates:
 		var pos: Vector2 = item[0]
@@ -1689,8 +1580,8 @@ func _build_curated_landmarks_and_buildings() -> void:
 
 	# 2. Chinese pavilions on scenic hilltops (Wulaofeng / Xianyue)
 	var pav_candidates := [
-		[Vector2(-1155.0, 2675.0), 0.95, 0.3],
-		[Vector2(-1015.0, -275.0), 1.0, 1.1],
+		[Vector2(-2310.0, 5350.0), 0.95, 0.3],
+		[Vector2(-2030.0, -550.0), 1.0, 1.1],
 	]
 	for item in pav_candidates:
 		var pos: Vector2 = item[0]
@@ -1701,21 +1592,21 @@ func _build_curated_landmarks_and_buildings() -> void:
 	# 3. Curated A8 coastal hotels, white highrises, & traditional houses (strictly zero overlap!)
 	var bldg_candidates := [
 		# Yanwu inland greenbelt north of Twin Towers
-		["bldg_coastal_hotel", Vector2(-2320.0, 2410.0), 0.82, -0.5, 42.0],
-		["bldg_highrise_white", Vector2(-2240.0, 2540.0), 0.92, 0.6, 24.0],
+		["bldg_coastal_hotel", Vector2(-4640.0, 4820.0), 0.82, -0.5, 42.0],
+		["bldg_highrise_white", Vector2(-4480.0, 5080.0), 0.92, 0.6, 24.0],
 		# Zengcuo'an / Baicheng foothill heritage houses
-		["bldg_chn_house", Vector2(-1320.0, 2920.0), 0.90, 0.1, 16.0],
-		["bldg_chn_house", Vector2(-560.0, 2920.0), 0.88, -0.2, 16.0],
-		["bldg_chn_house", Vector2(-430.0, 2945.0), 0.92, 0.4, 16.0],
+		["bldg_chn_house", Vector2(-2640.0, 5840.0), 0.90, 0.1, 16.0],
+		["bldg_chn_house", Vector2(-1120.0, 5840.0), 0.88, -0.2, 16.0],
+		["bldg_chn_house", Vector2(-860.0, 5890.0), 0.92, 0.4, 16.0],
 		# Huandao East / Convention / Guanyinshan skyline accents
-		["bldg_coastal_hotel", Vector2(1460.0, 1980.0), 0.88, -0.35, 44.0],
-		["bldg_highrise_white", Vector2(1680.0, 1960.0), 1.05, 0.0, 26.0],
-		["bldg_coastal_hotel", Vector2(1980.0, 1790.0), 0.92, 0.72, 46.0],
-		["bldg_highrise_white", Vector2(2235.0, 1520.0), 0.98, 0.95, 25.0],
-		["bldg_highrise_white", Vector2(2525.0, 790.0), 1.08, 1.15, 26.0],
+		["bldg_coastal_hotel", Vector2(2920.0, 3960.0), 0.88, -0.35, 44.0],
+		["bldg_highrise_white", Vector2(3360.0, 3920.0), 1.05, 0.0, 26.0],
+		["bldg_coastal_hotel", Vector2(3960.0, 3580.0), 0.92, 0.72, 46.0],
+		["bldg_highrise_white", Vector2(4470.0, 3040.0), 0.98, 0.95, 25.0],
+		["bldg_highrise_white", Vector2(5050.0, 1580.0), 1.08, 1.15, 26.0],
 		# Wuyuan Bay resort anchors
-		["bldg_coastal_hotel", Vector2(2260.0, -1960.0), 0.85, 0.2, 44.0],
-		["bldg_highrise_white", Vector2(2680.0, -2140.0), 1.0, -0.4, 25.0],
+		["bldg_coastal_hotel", Vector2(4520.0, -3920.0), 0.85, 0.2, 44.0],
+		["bldg_highrise_white", Vector2(5360.0, -4280.0), 1.0, -0.4, 25.0],
 	]
 
 	for bc in bldg_candidates:
@@ -1770,6 +1661,7 @@ class RegionBatch:
 	var cursor := 0
 	var roadside: SurfaceTool
 	var road_cursor := 0
+	var planted := false
 
 
 func _instantiate_region(rk: Vector2i, deadline := 0) -> void:
@@ -1790,9 +1682,10 @@ func _advance_region(batch: RegionBatch, deadline: int) -> bool:
 	while batch.cursor < batch.models.size():
 		if deadline and Time.get_ticks_usec() >= deadline:
 			return false
-		var mid := str(batch.models[batch.cursor])
+		var group := str(batch.models[batch.cursor])
 		batch.cursor += 1
-		var entry: Dictionary = bucket[mid]
+		var entry: Dictionary = bucket[group]
+		var mid: String = entry.model
 		var vis_end := VIS_END_FAR if (mid == "tree_pine_chn" or mid == "rock_mountain_big" or mid == "tree_evergreen") else VIS_END_NEAR
 		if mid == "waterline":
 			vis_end = 380.0
@@ -1800,7 +1693,17 @@ func _advance_region(batch: RegionBatch, deadline: int) -> bool:
 			vis_end = 240.0 if _quality == "low" or OS.has_feature("web") else 350.0
 		# Use the existing short-range sun cascade for trunks and crowns on desktop.
 		var shadow := mid.begins_with("tree_") and _quality != "low" and not OS.has_feature("web")
-		_emit_proto_multimesh(batch.node, mid, entry["xforms"], entry["colors"], vis_end, shadow)
+		# Only the close roadside canopy casts cutout shadows on low and Web.
+		if mid.begins_with(LonghuGrove.TREE_PREFIX):
+			shadow = shadow or mid.trim_prefix(LonghuGrove.TREE_PREFIX) in LonghuGrove.ROADSIDE
+			if _track.has_drive_area:
+				vis_end = 360.0 if _quality == "low" or OS.has_feature("web") else 500.0
+		_emit_proto_multimesh(batch.node, group, mid, entry["xforms"], entry["colors"], vis_end, shadow)
+	if not batch.planted:
+		if deadline and Time.get_ticks_usec() >= deadline:
+			return false
+		_woodland.plant_cell(batch.key, batch.node)
+		batch.planted = true
 	if _world.stage_scenery != null and not _world.stage_scenery.advance_region(batch, deadline):
 		return false
 	batch.node.show()
@@ -1813,6 +1716,7 @@ func _uses_instance_color(mid: String) -> bool:
 
 func _emit_proto_multimesh(
 	parent: Node3D,
+	group: String,
 	mid: String,
 	xforms: Array[Transform3D],
 	colors: Array[Color],
@@ -1855,7 +1759,7 @@ func _emit_proto_multimesh(
 			if use_col:
 				mm.set_instance_color(i, colors[i] * palette)
 		var mmi := MultiMeshInstance3D.new()
-		mmi.name = mid + "_far" if far_tree else "%s_p%d" % [mid, pi]
+		mmi.name = group + "_far" if far_tree else "%s_p%d" % [group, pi]
 		mmi.multimesh = mm
 		if distant:
 			mmi.custom_aabb = bounds
@@ -1863,11 +1767,18 @@ func _emit_proto_multimesh(
 			# Preserve the near silhouette, but let the imported branch LODs
 			# take over before the whole region switches to crossed cards.
 			mmi.lod_bias = 0.34
+		elif group != mid:
+			mmi.lod_bias = 0.68
 		mmi.material_override = p["mat"] as Material
 		if far_tree or not cast_shadow:
 			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mmi.visibility_range_begin = switch_at if far_tree else 0.0
 		mmi.visibility_range_end = switch_at if distant and not far_tree else vis_end
+		if cast_shadow and not far_tree and mid.begins_with(LonghuGrove.TREE_PREFIX):
+			mmi.add_to_group(&"longhu_casters")
+		# Streamed replacements must also appear in the road mirror.
+		if _track and _track.has_drive_area and (mid.begins_with("tree_") or mid == LonghuGrove.THICKET):
+			mmi.layers |= LonghuGrove.MIRROR_LAYER
 		parent.add_child(mmi)
 
 

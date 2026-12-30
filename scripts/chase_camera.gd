@@ -1,9 +1,6 @@
 class_name ChaseCamera
 extends Camera3D
 
-# Default chase previews bends with a narrower lens. The distant view
-# retains the wide lens and the original camera position.
-const MAX_BEND_YAW := deg_to_rad(6.0)
 const BUMPER_MARGIN := 0.035  # Screen height reserved below the estimated bumper.
 const DOWNHILL_PITCH_PERCENT: float = 1.08
 const DOWNHILL_PITCH_MIN_RAD: float = -0.314159  # -18 deg cap for steep mountain grades
@@ -27,9 +24,8 @@ var _smooth_lat: float = 0.0
 var _smooth_long_z: float = 0.0
 var _target_long_z: float = 0.0
 var _smooth_nitro_z: float = 0.0
-var _airflow := MultiMeshInstance3D.new()
-var _airflow_material := ShaderMaterial.new()
-var _airflow_travel := 0.0
+var _airflow := NitroAirflow.new()
+var _opponent_airflows: Array[NitroAirflow] = []
 var _framing_back := 0.0
 var _smooth_roll: float = 0.0
 var _smooth_speed_frac_sq: float = 0.0
@@ -71,7 +67,8 @@ func _ready() -> void:
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_ON
 	_probe_ray.collision_mask = 1
 	_shake_rng.seed = 0x17A5F017
-	_setup_airflow()
+	_airflow.multimesh = _make_streams(6)
+	add_child(_airflow)
 	_build_presets()
 	view_mode = clampi(GameState.camera_view_mode, 0, maxi(_presets.size() - 1, 0))
 	fov = float(_presets[view_mode]["fov_low"])
@@ -80,46 +77,70 @@ func _ready() -> void:
 	far = 900.0
 
 
-func _setup_airflow() -> void:
-	# One subdivided strip per stream, all six in a single instanced draw.
+class NitroAirflow extends MultiMeshInstance3D:
+	var car: ArcadeCar
+	var travel := 0.0
+	var flow_material := ShaderMaterial.new()
+
+	func _init() -> void:
+		name = "NitroAirflow"
+		flow_material.shader = preload("res://shaders/nitro_airflow.gdshader")
+		material_override = flow_material
+		cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		top_level = true
+		hide()
+
+	func follow(delta: float, local_v: Vector2) -> void:
+		# Follow the road after collision resolution, independent of camera shake.
+		global_transform = Transform3D(
+			Basis.from_euler(Vector3(car.get_road_pitch_rad(), car.get_heading_rad(), 0.0)),
+			car.global_position
+		)
+		if not visible:
+			travel = 0.0
+			flow_material.set_shader_parameter("half_width", car.get_obb_half_extents().x)
+			show()
+			reset_physics_interpolation()
+		var speed := local_v.length()
+		travel += delta * (8.0 + speed * 0.36)
+		var intensity := 0.55 + 0.45 * smoothstep(0.0, 55.0, speed) + 0.6 * car.boost_kick
+		flow_material.set_shader_parameter("travel", travel)
+		flow_material.set_shader_parameter("slip", clampf(local_v.x * 0.025, -0.35, 0.35))
+		flow_material.set_shader_parameter("power", maxf(car.boost_power, car.flight.flow) * intensity)
+
+
+static func _make_streams(count: int) -> MultiMesh:
+	# One subdivided strip per stream, one instanced draw per active car.
 	var strip := PlaneMesh.new()
 	strip.subdivide_depth = 35
 	var streams := MultiMesh.new()
 	streams.transform_format = MultiMesh.TRANSFORM_3D
 	streams.mesh = strip
-	streams.instance_count = 6
+	streams.instance_count = count
 	for i in streams.instance_count:
 		streams.set_instance_transform(i, Transform3D.IDENTITY)
-	streams.custom_aabb = AABB(Vector3(-5.0, -1.0, -5.0), Vector3(10.0, 3.0, 11.0))
-	_airflow_material.shader = preload("res://shaders/nitro_airflow.gdshader")
-	_airflow.name = "NitroAirflow"
-	_airflow.multimesh = streams
-	_airflow.material_override = _airflow_material
-	_airflow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_airflow.top_level = true
-	_airflow.hide()
-	add_child(_airflow)
+	streams.custom_aabb = AABB(Vector3(-6.0, -1.0, -5.0), Vector3(12.0, 3.0, 12.0))
+	return streams
 
 
-func _update_airflow(delta: float, is_hood: bool, speed: float, lateral_speed: float) -> void:
-	if is_hood or target.boost_power <= 0.0:
-		_airflow.hide()
-		return
-	# Follow the road, independent of camera shake and suspension bounce.
-	_airflow.global_transform = Transform3D(
-		Basis.from_euler(Vector3(target.get_road_pitch_rad(), target.get_heading_rad(), 0.0)),
-		target.global_position
-	)
-	if not _airflow.visible:
-		_airflow_travel = 0.0
-		_airflow_material.set_shader_parameter("half_width", target.get_obb_half_extents().x)
-		_airflow.show()
-		_airflow.reset_physics_interpolation()
-	_airflow_travel += delta * (8.0 + speed * 0.36)
-	var intensity := 0.55 + 0.45 * smoothstep(0.0, 55.0, speed) + 0.6 * target.boost_kick
-	_airflow_material.set_shader_parameter("travel", _airflow_travel)
-	_airflow_material.set_shader_parameter("slip", clampf(lateral_speed * 0.025, -0.35, 0.35))
-	_airflow_material.set_shader_parameter("power", target.boost_power * intensity)
+func add_opponent_airflow(car: ArcadeCar) -> void:
+	var flow := NitroAirflow.new()
+	flow.car = car
+	# Six flank streams plus eight local speed streaks in place of the player's HUD pass.
+	flow.multimesh = _make_streams(14) if _opponent_airflows.is_empty() else _opponent_airflows[0].multimesh
+	flow.flow_material.set_shader_parameter("opponent", true)
+	flow.visibility_range_end = 110.0
+	_opponent_airflows.append(flow)
+	add_child(flow)
+
+
+func _update_opponent_airflows(delta: float) -> void:
+	for flow in _opponent_airflows:
+		var car := flow.car
+		if not is_instance_valid(car) or maxf(car.boost_power, car.flight.flow) <= 0.0 or car == target:
+			flow.hide()
+		else:
+			flow.follow(delta, car.get_local_velocity_si())
 
 
 func _build_presets() -> void:
@@ -152,7 +173,6 @@ func _build_presets() -> void:
 			"lift_low": deg_to_rad(2.4),
 			"lift_high": deg_to_rad(0.9),
 			"accel_pull_scale": 0.20,
-			"bend_preview": true,
 			"scenic_fov_add": 16.0,
 			"scenic_back": lf_lo_z,
 			"scenic_height": lf_lo_y,
@@ -212,6 +232,7 @@ func _build_presets() -> void:
 
 func set_target(car: ArcadeCar) -> void:
 	target = car
+	_airflow.car = car
 	if _presets.is_empty():
 		_build_presets()
 	_initialized = false
@@ -227,7 +248,7 @@ func cycle_view() -> int:
 		var preset: Dictionary = _presets[view_mode]
 		if bool(preset["is_hood"]):
 			_airflow.hide()
-		_smooth_pitch = _road_angles(target.get_local_velocity_si().length(), bool(preset["is_hood"])).x
+		_smooth_pitch = _compute_goal_pitch(target.get_local_velocity_si().length(), bool(preset["is_hood"]))
 		var pose := _compute_pose(preset, _cam_yaw, _smooth_lat, _smooth_long_z + _smooth_nitro_z, _smooth_speed_frac_sq)
 		look_at_from_position(pose["pos"], pose["look"], Vector3.UP)
 		_keep_bumper_in_frame(preset, 0.0)
@@ -258,6 +279,8 @@ func get_motion_center_uv() -> Vector2:
 
 func snap_immediately() -> void:
 	_airflow.hide()
+	# A restart can move the entire grid before the next physics tick.
+	_update_opponent_airflows(0.0)
 	if target == null or not is_instance_valid(target):
 		return
 	_wreck_mode = false
@@ -268,7 +291,7 @@ func snap_immediately() -> void:
 	_smooth_anchor_y = target.get_camera_anchor().y
 	_prev_anchor_y = _smooth_anchor_y
 	_smooth_anchor_vy = 0.0
-	_smooth_pitch = _road_angles(0.0, bool(preset["is_hood"])).x
+	_smooth_pitch = _compute_goal_pitch(0.0, bool(preset["is_hood"]))
 	_smooth_lat = 0.0
 	_smooth_long_z = 0.0
 	_target_long_z = 0.0
@@ -450,8 +473,7 @@ func _sample_raycast_slope_lookahead(view_fwd: Vector3, local_slope: float) -> D
 	return {"valid": true, "near_slope_rad": near_slope, "far_slope_rad": far_slope}
 
 
-# Pitch and yaw offset in radians, from the same road samples.
-func _road_angles(spd_si: float, is_hood: bool) -> Vector2:
+func _compute_goal_pitch(spd_si: float, is_hood: bool) -> float:
 	# Hybrid NFS17 Pitch Look-Ahead (`0x957a0`) + Free Roam stage-network & terrain fallback:
 	# - Looks ahead 0.75s (16..65m) on both main tracks and all 8 open mountain/branch routes.
 	# - Falls back to local 4-wheel road pitch + chained raycast probes off-network.
@@ -476,7 +498,6 @@ func _road_angles(spd_si: float, is_hood: bool) -> Vector2:
 	var look_near := clampf(spd_si * 0.32, 10.0, 24.0)
 	var look_far := clampf(spd_si * 0.75, 16.0, 65.0)
 	var eff_slope := local_slope
-	var bend := 0.0
 	var tb: HuandaoTrackBuilder = target.get_track_builder()
 	var road_q: Dictionary = (
 		tb.query_road_slope_lookahead(target.global_position, view_fwd, look_near, look_far, target.get_track_hint_idx())
@@ -487,13 +508,6 @@ func _road_angles(spd_si: float, is_hood: bool) -> Vector2:
 		var near_s := float(road_q.get("near_slope_rad", local_slope))
 		var far_s := float(road_q.get("far_slope_rad", near_s))
 		var align_w := clampf((float(road_q.get("align_abs", 1.0)) - 0.25) / 0.55, 0.0, 1.0)
-		if bool(_presets[view_mode].get("bend_preview", false)):
-			# Reject crossing roads, distant verges and other bridge decks.
-			var hw := float(road_q.half_width)
-			var confidence := smoothstep(0.75, 0.96, float(road_q.align_abs))
-			confidence *= 1.0 - smoothstep(hw, hw + 3.0, sqrt(float(road_q.dist_sq)))
-			confidence *= 1.0 - smoothstep(1.5, 4.0, absf(target.global_position.y - float(road_q.cur_y)))
-			bend = clampf(float(road_q.bend_rad) * 0.85, -MAX_BEND_YAW, MAX_BEND_YAW) * confidence
 		var ahead_s := lerpf(near_s, far_s, 0.55)
 		if near_s < -0.015 or far_s < -0.015:
 			# Anticipate downhill crests early while keeping valley transitions smooth.
@@ -513,19 +527,20 @@ func _road_angles(spd_si: float, is_hood: bool) -> Vector2:
 			eff_slope = lerpf(local_slope, ahead_r, 0.72)
 
 	if is_hood:
-		return Vector2(clampf(eff_slope, deg_to_rad(-16.0), deg_to_rad(14.0)), 0.0)
+		return clampf(eff_slope, deg_to_rad(-16.0), deg_to_rad(14.0))
 
 	if eff_slope < 0.0:
 		# Do not damp downhill pitch during Nitro: losing elevation at high speed would re-occlude the road.
-		return Vector2(clampf(eff_slope * DOWNHILL_PITCH_PERCENT, DOWNHILL_PITCH_MIN_RAD, 0.0), bend)
+		return clampf(eff_slope * DOWNHILL_PITCH_PERCENT, DOWNHILL_PITCH_MIN_RAD, 0.0)
 
 	var pitch_pct := float(_cfg.get("pitch_percent", 0.60))
 	if target.is_boosting:
 		pitch_pct *= (1.0 - float(_cfg.get("nitro_pitch_damping", 0.20)))
-	return Vector2(clampf(eff_slope * pitch_pct, 0.0, UPHILL_PITCH_MAX_RAD), bend)
+	return clampf(eff_slope * pitch_pct, 0.0, UPHILL_PITCH_MAX_RAD)
 
 
-func _update_nfs17_pitch(delta: float, goal_pitch: float, is_hood: bool) -> void:
+func _update_nfs17_pitch(delta: float, spd_si: float, is_hood: bool) -> void:
+	var goal_pitch := _compute_goal_pitch(spd_si, is_hood)
 	var pitch_spd := float(_cfg.get("pitch_speed", 3.0))
 	if is_hood:
 		pitch_spd = maxf(pitch_spd * 2.2, 6.5)
@@ -555,6 +570,8 @@ func _enforce_camera_ground_clearance(cam_pos: Vector3, back_dist: float) -> Vec
 
 
 func _physics_process(delta: float) -> void:
+	# Opponents remain visible in hood view and while the player's camera changes mode.
+	_update_opponent_airflows(delta)
 	if target == null or not is_instance_valid(target):
 		_airflow.hide()
 		return
@@ -580,7 +597,10 @@ func _physics_process(delta: float) -> void:
 	var v_lat := local_v.x
 	var v_fwd := local_v.y
 	var spd_mag := local_v.length()
-	_update_airflow(delta, is_hood, spd_mag, v_lat)
+	if is_hood or maxf(target.boost_power, target.flight.flow) <= 0.0:
+		_airflow.hide()
+	else:
+		_airflow.follow(delta, local_v)
 	var max_kph := maxf(target.get_max_speed_kmh(), 240.0)
 	var fov_max_frac := float(_cfg.get("fov_max_speed_fraction", 0.85))
 	var norm_spd := clampf(target.displayed_kmh / max_kph, 0.0, 1.0)
@@ -608,6 +628,7 @@ func _physics_process(delta: float) -> void:
 	var shake_vec := _sample_nfs17_shake(delta, is_hood)
 	var extra_fov := float(preset["fov_nitro"]) * target.boost_power - 1.8 * _smooth_grid_tension
 	extra_fov += (launch_kick + target.boost_kick) * 3.8
+	extra_fov += target.flight.flow * (1.0 - target.boost_power) * (2.0 if is_hood else 5.0)
 	# Widen quickly on ignition, then settle into the preset's sustained FOV.
 	# Keep the lower views gentler and leave the normal release filter intact.
 	# Cap rapid re-presses at the normal peak of a full-power ignition.
@@ -617,8 +638,7 @@ func _physics_process(delta: float) -> void:
 	fov_rate += surge * (20.0 if is_hood else 32.0)
 	var fov_weight := 1.0 - exp(-fov_rate * delta)
 
-	var angles := _road_angles(spd_mag, is_hood)
-	_update_nfs17_pitch(delta, angles.x, is_hood)
+	_update_nfs17_pitch(delta, spd_mag, is_hood)
 	if is_hood:
 		_cam_yaw = target.get_heading_rad()
 		var roll_src := clampf(target.get_steer_visual() * 0.65, -1.0, 1.0) * t_spd
@@ -633,7 +653,7 @@ func _physics_process(delta: float) -> void:
 		fov = _smooth_fov
 		return
 
-	# 1. Blend the bend into the existing yaw filter to avoid abrupt camera cuts.
+	# 1. Follow the car and its travel direction. Road look-ahead only affects pitch.
 	var car_fwd := target.get_forward_dir()
 	var vel_dir := target.get_world_velocity_dir()
 	var signed_spd := (spd_mag if v_fwd > 0.0 else (-spd_mag if v_fwd < 0.0 else 0.0))
@@ -657,8 +677,6 @@ func _physics_process(delta: float) -> void:
 		target_dir = _slerp_dir_xz(car_fwd, vel_dir, speed_blend * vel_factor)
 
 	var target_yaw := atan2(-target_dir.x, -target_dir.z)
-	var preview_weight := smoothstep(6.0, 18.0, v_fwd) * (1.0 - target.get_drift_factor())
-	target_yaw += angles.y * preview_weight
 	var yaw_err := wrapf(target_yaw - _cam_yaw, -PI, PI)
 	var yaw_speed := float(_cfg.get("yaw_speed", 5.0))
 	_cam_yaw = wrapf(_cam_yaw + clampf(delta * yaw_speed, 0.0, 1.0) * yaw_err, -PI, PI)

@@ -1,25 +1,33 @@
 extends Node3D
 
+const MapStream := preload("res://scripts/xiamen_stream.gd")
 const RainFxScript := preload("res://scripts/rain_fx_controller.gd")
 const WebDriveWarmup := preload("res://scripts/web_drive_warmup.gd")
 
+var _jump_request := 0
+var _jump_status := ""
 var _world: XiamenWorldManager
 var _huandao: HuandaoTrackBuilder
 var _env_bundle: Dictionary = {}
 var _player_car: ArcadeCar
 var _camera: ChaseCamera
+var _profile_far := 1050.0
 var _rain_fx: Node3D = null
 var _pause_overlay: PauseOverlay
 var _touch_controls: TouchControls
 var _touch_user_enabled: bool = false
 var _scene_ready: bool = false
-var _track_wp_hint: int = HuandaoTrackBuilder.START_SAMPLE_IDX
+var _track_wp_hint: int = HuandaoTrackBuilder.ROUTE_START_IDX
 var _hud_area_accum: float = 1.0
 var _last_hud_zone: String = "演武大桥"
 var _time_hours: float = XiamenTimeOfDay.HOUR_DAY
 var _tod_update_accum: float = 0.0
 var _rain_intensity: float = 0.0
 var _accum_drive_dist_m: float = 0.0
+
+# A trial launcher can supply the spawn followed by views along its route
+# on scene_changed, before the asynchronous world build starts.
+var trial_views: Array[Transform3D] = []
 
 @onready var _hud: RacingHud = $HUD/RacingHud
 
@@ -39,6 +47,9 @@ func _ready() -> void:
 	if not is_inside_tree():
 		return
 
+	if not await MapStream.ensure_core(self):
+		await MapStream.return_on_error(self)
+		return
 	_setup_environment()
 
 	LoadingOverlay.set_progress(0.50, "正在构建厦门环岛主赛道与隧道…")
@@ -70,11 +81,17 @@ func _ready() -> void:
 	if not is_inside_tree():
 		return
 
-	await _world.build_world_async(
+	var trial := not trial_views.is_empty()
+	var start_xform := trial_views[0] if trial else _huandao.get_start_transform()
+	var world_ready := await _world.build_world_async(
 		func(p: float, msg: String) -> void:
-			LoadingOverlay.set_progress(lerpf(0.62, 0.84, p), msg)
+			LoadingOverlay.set_progress(lerpf(0.62, 0.84, p), msg),
+		start_xform.origin
 	)
 	if not is_inside_tree():
+		return
+	if not world_ready:
+		await MapStream.return_on_error(self)
 		return
 
 	var car_id := GameState.selected_car_id
@@ -108,9 +125,9 @@ func _ready() -> void:
 	# Free Roam: hide both Rank and Countdown; keep speedometer, curved nitro bar, floating minimap & pause icon.
 	_hud.configure_mode(false, false)
 
-	var start_xform := _huandao.get_start_transform()
 	_hud.minimap.load_xiamen_overview(_world.overview)
 	if _huandao.has_drive_area:
+		_hud.minimap.radar_streets = _world.radar_streets
 		for stage in _huandao.get_map_stages():
 			_hud.minimap.open_routes.append(stage.line)
 	_hud.minimap.main_track_polyline = _huandao.route_polyline_2d
@@ -183,8 +200,13 @@ func _ready() -> void:
 		GameState.graphics_quality_changed.connect(_on_graphics_quality_changed)
 	_on_time_mode_changed(GameState.time_of_day)
 
-	if OS.has_feature("web"):
-		await WebDriveWarmup.run(_world, _huandao, _player_car, _camera, _hud)
+	preload("res://scripts/longhu_temporal.gd").install(_camera, _world, _env_bundle, trial)
+	if trial or OS.has_feature("web"):
+		await WebDriveWarmup.run(_world, _huandao, _player_car, _camera, _hud, trial_views)
+		if not is_inside_tree():
+			return
+	if trial and LoadingOverlay.is_showing():
+		await _warm_trial_weather()
 		if not is_inside_tree():
 			return
 
@@ -221,7 +243,8 @@ func _apply_graphics_quality() -> void:
 	var prof := GameState.get_graphics_profile(false)
 	XiamenTimeOfDay.apply_graphics_quality(_env_bundle, prof)
 	if _camera != null:
-		_camera.far = float(prof.get("camera_far", 1050.0))
+		_profile_far = float(prof.get("camera_far", 1050.0))
+		_update_scenic_view()
 	var q := GameState.graphics_quality
 	var ripple_q := 0.0 if q == GameState.GRAPHICS_QUALITY_LOW else (
 		0.52 if q == GameState.GRAPHICS_QUALITY_MEDIUM else 1.0
@@ -235,12 +258,13 @@ func _apply_graphics_quality() -> void:
 
 
 func _update_scenic_view() -> void:
-	# Keep the tower crowns in frame while parked at Yanwu. Fade to the
-	# driving lens as we move off, even if we stay near the start.
-	var start := _huandao.get_sample_pos(HuandaoTrackBuilder.START_SAMPLE_IDX)
+	# Frame the tower crowns while stationary at the Yanwu overlook. Restore
+	# the normal chase lens as the car pulls away, including on Low (820 m).
+	var start := _huandao.get_sample_pos(HuandaoTrackBuilder.ROUTE_START_IDX)
 	var distance := _player_car.global_position.distance_to(start)
 	var near_start := 1.0 - smoothstep(5.0, 75.0, distance)
 	_camera.scenic_weight = near_start * (1.0 - smoothstep(1.0, 12.0, _player_car.current_speed_mps))
+	_camera.far = lerpf(_profile_far, maxf(_profile_far, 930.0), near_start)
 
 
 func _toggle_rain_weather() -> void:
@@ -254,19 +278,36 @@ func _on_time_mode_changed(_mode: String) -> void:
 	_apply_time_hours(_time_hours)
 
 
-func _apply_time_hours(hours: float) -> void:
+func _warm_trial_weather() -> void:
+	# At night the headlight cones reach more meshes around the bends.
+	# Sample every other view without changing the user's time or rain state.
+	var views := trial_views.slice(0, trial_views.size(), 2)
+	_apply_time_hours(XiamenTimeOfDay.HOUR_NIGHT, 0.88)
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+	await WebDriveWarmup.run(_world, _huandao, _player_car, _camera, _hud, views)
+	if not is_inside_tree():
+		return
+	_apply_time_hours(_time_hours)
+	await get_tree().process_frame
+	if is_inside_tree():
+		await RenderingServer.frame_post_draw
+
+
+func _apply_time_hours(hours: float, rain: float = _rain_intensity) -> void:
 	var cars: Array = [_player_car] if _player_car != null else []
 	var state := XiamenTimeOfDay.apply_time_to_scene(
-		_env_bundle, hours, _world, _huandao, cars, _rain_intensity
+		_env_bundle, hours, _world, _huandao, cars, rain
 	)
 	if _rain_fx != null and is_instance_valid(_rain_fx):
-		_rain_fx.set_rain_intensity(_rain_intensity)
+		_rain_fx.set_rain_intensity(rain)
 		_rain_fx.apply_time_of_day(state)
 	if _hud != null:
 		var clk := XiamenTimeOfDay.format_clock(hours)
 		var phase := str(state.get("phase_name", ""))
 		var suffix := " · 动态" if GameState.is_dynamic_time_mode() else ""
-		if _rain_intensity > 0.05:
+		if rain > 0.05:
 			suffix += " · 雨"
 		_hud.set_time_label("%s %s%s" % [clk, phase, suffix])
 
@@ -293,8 +334,12 @@ func _sync_touch_controls() -> void:
 func _jump_to_track_waypoint(wp_idx: int) -> void:
 	if _player_car == null:
 		return
+	_jump_request += 1
+	_jump_status = ""
 	var xform := _huandao.get_waypoint_transform(wp_idx)
+	_track_wp_hint = _huandao.get_closest_sample_index(xform.origin)
 	_player_car.reset_to_transform(xform)
+	_hud_area_accum = 1.0
 	_world.update_streaming(xform.origin)
 	_update_scenic_view()
 	_camera.snap_immediately()
@@ -305,7 +350,22 @@ func _on_landmark_selected(idx: int) -> void:
 	if _player_car == null or not _world.can_teleport_to(idx):
 		return
 	var xform := _world.get_teleport_transform(idx)
+	_jump_request += 1
+	var request := _jump_request
+	_jump_status = "正在加载目的地街区…"
+	var ready_to_jump := await _world.prepare_destination(xform.origin)
+	if request != _jump_request or not is_inside_tree():
+		return
+	_jump_status = ""
+	if not ready_to_jump:
+		_jump_status = "目的地加载失败，请重试"
+		await get_tree().create_timer(2.0).timeout
+		if request == _jump_request:
+			_jump_status = ""
+		return
+	_track_wp_hint = _huandao.get_closest_sample_index(xform.origin)
 	_player_car.reset_to_transform(xform)
+	_hud_area_accum = 1.0
 	_world.update_streaming(xform.origin)
 	_update_scenic_view()
 	_camera.snap_immediately()
@@ -382,8 +442,12 @@ func _teleport_home_from_pause() -> void:
 func _teleport_home() -> void:
 	if _player_car == null:
 		return
+	_jump_request += 1
+	_jump_status = ""
 	var hs := _huandao.get_start_transform()
+	_track_wp_hint = HuandaoTrackBuilder.ROUTE_START_IDX
 	_player_car.reset_to_transform(hs)
+	_hud_area_accum = 1.0
 	_world.update_streaming(hs.origin)
 	_update_scenic_view()
 	_camera.snap_immediately()
@@ -398,10 +462,23 @@ func _update_hud(delta: float = 0.08) -> void:
 		var sec := _huandao.get_section_info(_player_car.global_position, _track_wp_hint)
 		if sec.has("sample_idx"):
 			_track_wp_hint = int(sec["sample_idx"])
-		if bool(sec.get("on_track", false)):
+		var on_main := bool(sec.get("on_track", false)) and absf(
+			_player_car.global_position.y - _huandao.get_sample_pos(_track_wp_hint).y
+		) <= 6.5
+		if not _jump_status.is_empty():
+			_hud.set_road_hint(_jump_status)
+		elif on_main:
+			_hud.set_road_hint(_huandao.get_road_hint(
+				_track_wp_hint, _player_car.get_forward_dir(), _player_car.current_speed_mps
+			))
 			_last_hud_zone = str(sec.get("label", "环岛干道"))
 		else:
-			_last_hud_zone = _world.get_zone_name(_player_car.global_position)
+			var forward := _player_car.get_forward_dir()
+			var branch := _huandao.get_branch_info(
+				_player_car.global_position, forward, _player_car.current_speed_mps
+			)
+			_hud.set_road_hint(branch.hint)
+			_last_hud_zone = _world.get_zone_name(_player_car.global_position, forward, branch.label)
 
 	_hud.update_condition(_player_car, delta)
 	_hud.update_telemetry(

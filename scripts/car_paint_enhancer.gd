@@ -2,6 +2,7 @@ class_name CarPaintEnhancer
 extends RefCounted
 
 const CAR_PAINT_SHADER_PATH: String = "res://shaders/car_paint.gdshader"
+const CARBON_SHADER := preload("res://shaders/car_carbon.gdshader")
 
 static var _cached_shader: Shader = null
 
@@ -42,8 +43,9 @@ static func set_studio_mode(root: Node, is_studio: bool) -> void:
 					var mat := mi.get_surface_override_material(s)
 					if mat is ShaderMaterial:
 						var sm := mat as ShaderMaterial
-						if sm.shader == _cached_shader:
+						if sm.shader == _cached_shader or sm.shader == CARBON_SHADER:
 							sm.set_shader_parameter("studio_mode", 1.0 if is_studio else 0.0)
+						if sm.shader == _cached_shader:
 							sm.set_shader_parameter("reflection_boost", 0.44 if is_studio else 0.24)
 		for child in node.get_children():
 			stack.push_back(child)
@@ -83,6 +85,8 @@ static func _walk_and_enhance(node: Node, paint_shader: Shader, is_studio: bool)
 				if mat == null or not (mat is StandardMaterial3D):
 					continue
 				var std := mat as StandardMaterial3D
+				if std.albedo_texture == null:
+					continue
 				var mname := std.resource_name.to_lower()
 				var is_paint := (
 					mname == "carpaint" or mname.begins_with("carpaint_") or mname.contains("skin1")
@@ -92,7 +96,17 @@ static func _walk_and_enhance(node: Node, paint_shader: Shader, is_studio: bool)
 				)
 				# The 488's stripes and numbers are separate raised surfaces.
 				var is_trim := mname == "livery_white" or mname == "livery_number"
-				if is_paint and std.albedo_texture != null:
+				# The wing and mirrors share the weave but never enter the road falloff.
+				if mname == "tiled_carbon" and mi.get_aabb().position.y < 0.50:
+					var carbon := ShaderMaterial.new()
+					carbon.shader = CARBON_SHADER
+					carbon.set_shader_parameter("albedo_tex", std.albedo_texture)
+					carbon.set_shader_parameter("albedo_tint", std.albedo_color)
+					carbon.set_shader_parameter("metallic_base", std.metallic)
+					carbon.set_shader_parameter("roughness_base", std.roughness)
+					carbon.set_shader_parameter("studio_mode", 1.0 if is_studio else 0.0)
+					mi.set_surface_override_material(s, carbon)
+				elif is_paint:
 					var sm := ShaderMaterial.new()
 					sm.shader = paint_shader
 					sm.set_shader_parameter("albedo_tex", std.albedo_texture)
@@ -106,7 +120,7 @@ static func _walk_and_enhance(node: Node, paint_shader: Shader, is_studio: bool)
 					sm.set_shader_parameter("flop_strength", 0.34)
 					sm.set_shader_parameter("flake_strength", 0.015)
 					mi.set_surface_override_material(s, sm)
-				elif (is_carbon_livery or is_trim) and std.albedo_texture != null:
+				elif is_carbon_livery or is_trim:
 					var csm := ShaderMaterial.new()
 					csm.shader = paint_shader
 					csm.set_shader_parameter("albedo_tex", std.albedo_texture)

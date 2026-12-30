@@ -8,13 +8,16 @@ import json
 import math
 import struct
 from pathlib import Path
+
+from xiamen_geo import MAP, unproject
 from typing import List, Optional, Tuple
 
 import numpy as np
+import shapely as sh
 from PIL import Image, ImageDraw
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-OUT_DIR = REPO_ROOT / "resources" / "xiamen"
+OUT_DIR = MAP
 HMAP_BIN = OUT_DIR / "xiamen_heightmap.bin"
 HMAP_META = OUT_DIR / "xiamen_heightmap.json"
 OVERVIEW_JSON = OUT_DIR / "xiamen_overview.json"
@@ -25,11 +28,6 @@ TERRAIN_BIN = OUT_DIR / "xiamen_terrain_mesh.bin"
 DEM_Z14_NPY = REPO_ROOT / "tools" / "xiamen" / "raw" / "dem_z14" / "xiamen_south_dem_z14.npy"
 DEM_Z14_META = REPO_ROOT / "tools" / "xiamen" / "raw" / "dem_z14" / "meta.json"
 
-REF_LAT = 24.492
-REF_LON = 118.126
-METERS_PER_DEG_LAT = 110760.0
-METERS_PER_DEG_LON = 111320.0 * math.cos(math.radians(REF_LAT))
-WORLD_SCALE = 0.5
 
 SEA_Y = -1.6
 SKIRT_BOTTOM_Y = -3.8
@@ -38,7 +36,7 @@ TRACK_Y_OFFSET = 0.18
 TUNNEL_CLEAR_H = 7.4
 PORTAL_BEAM_TOP_H = 13.6  # Matches HuandaoTrackBuilder: 7.4m vault + 6.2m concrete headwall
 FINE_CELL = 12.0   # Local terrain grid spacing around mountain tunnels & Qianpu underpass
-COARSE_CELL = 36.0 # Exact 3x multiple of FINE_CELL
+COARSE_CELL = 60.0  # Integer multiple of FINE_CELL
 
 
 class HeightSampler:
@@ -148,8 +146,7 @@ class DemZ14Sampler:
     def sample_vec(self, xx: np.ndarray, zz: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         if not self.available:
             return np.zeros_like(xx, dtype=np.float32), np.zeros(xx.shape, dtype=bool)
-        lat = REF_LAT - (zz / WORLD_SCALE) / METERS_PER_DEG_LAT
-        lon = REF_LON + (xx / WORLD_SCALE) / METERS_PER_DEG_LON
+        lat, lon = unproject(xx, zz)
         n = 2.0 ** self.z
         fx = (lon + 180.0) / 360.0 * n
         lat_r = np.radians(lat)
@@ -210,25 +207,25 @@ def compute_base_elevation(
     city_road_segs: List[dict],
     portal_guards: List[dict],
 ) -> np.ndarray:
-    """Base 0.5x heightmap everywhere + smooth 1:1 real-world Terrarium z=14 uplift on mountain tunnel ridges."""
+    """Base z=13 heightmap everywhere + smooth 1:1 real-world Terrarium z=14 uplift on mountain tunnel ridges."""
     base_y = hmap.sample_vec(xx, zz)
     if not dem_z14.available or not tunnel_segs:
         return base_y
 
     z14_y, in_b = dem_z14.sample_vec(xx, zz)
-    # Only evaluate uplift where z=14 covers the point and sits taller than 0.5x base
+    # Only evaluate uplift where z=14 covers the point and sits taller than z=13 base
     cand = in_b & (z14_y > base_y)
     if not np.any(cand):
         return base_y
 
     d_tun = min_dist_to_segments_grid(xx, zz, xs, zs, tunnel_segs, max_pad=620.0)
     # Full 1:1 real-world height across each tunnel ridge & nearby peak (e.g. Baicheng 75m / north peak 148m),
-    # tapering cleanly back to 0.5x city datum between 260m and 580m outside the tunnel line.
+    # tapering cleanly back to z=13 city datum between 260m and 580m outside the tunnel line.
     w_prox = 1.0 - smoothstep_vec(260.0, 580.0, d_tun)
     w_elev = smoothstep_vec(10.0, 22.0, z14_y)
     w_lift = w_prox * w_elev
 
-    # Keep non-excluded city roads on hillside flanks aligned with their baked 0.5x elevations.
+    # Keep non-excluded city roads on hillside flanks aligned with their baked z=13 elevations.
     if city_road_segs and np.any(w_lift > 0.001):
         d_city = min_dist_to_segments_grid(xx, zz, xs, zs, city_road_segs, max_pad=76.0)
         w_city = smoothstep_vec(22.0, 68.0, d_city)
@@ -263,7 +260,8 @@ def build_grid_surface(
     park_mask_fn,
     beach_mask_fn,
     cutout_polys: List[dict],
-    exclude_rects: List[Tuple[float, float, float, float]],
+    fine_cells: np.ndarray,
+    coarse_y: np.ndarray,
     open_samples: List[dict],
     covered_samples: List[dict],
     all_tunnel_segs: List[dict],
@@ -272,7 +270,7 @@ def build_grid_surface(
     stage_open_segs: Optional[List[dict]] = None,
     is_fine: bool = False,
     recess_open: bool = True,
-    snap_border_to_coarse: bool = False,
+    streets: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Build a vertex-indexed triangle surface for a rectangular (xs, zs) grid."""
     nx, nz = len(xs), len(zs)
@@ -354,7 +352,7 @@ def build_grid_surface(
     # so diagonal terrain triangles NEVER poke up through the asphalt deck or bury the car!
     # Crucially, never let approach road segments recess mountain vertices BEHIND a tunnel portal plane!
     if recess_open and open_samples:
-        extra_core = 8.0 if is_fine else 24.0
+        extra_core = 8.0 if is_fine else 42.0
         sh_width = 12.0 if is_fine else 14.0
         min_d_arr = np.full(yy.shape, 999.0, dtype=np.float32)
         ref_y_arr = yy.copy()
@@ -416,7 +414,7 @@ def build_grid_surface(
         st_min_d = np.full(yy.shape, 999.0, dtype=np.float32)
         st_ref_y = yy.copy()
         st_hw = np.full(yy.shape, 6.5, dtype=np.float32)
-        extra_core = 6.2 if is_fine else 15.0
+        extra_core = 6.2 if is_fine else 38.0
         sh_w_st = 16.0 if is_fine else 20.0
         for seg in stage_open_segs:
             ax, az, ay = seg["ax"], seg["az"], seg["ay"]
@@ -473,28 +471,38 @@ def build_grid_surface(
             target_sh = np.minimum(yy[in_sh_st], st_ref_y[in_sh_st] - 0.55)
             yy[in_sh_st] = yy[in_sh_st] * (1.0 - w) + target_sh * w
 
-    # Snap intermediate border vertices of fine 12m patches linearly to their enclosing 36m coarse corners
-    # so the coarse-to-fine seam is 100% watertight with zero T-junction cracks.
-    if snap_border_to_coarse and nx >= 4 and nz >= 4 and (nx - 1) % 3 == 0 and (nz - 1) % 3 == 0:
-        for row_idx in (0, nz - 1):
-            for c0 in range(0, nx - 1, 3):
-                y0, y1 = float(yy[row_idx, c0]), float(yy[row_idx, c0 + 3])
-                yy[row_idx, c0 + 1] = y0 + (y1 - y0) * (1.0 / 3.0)
-                yy[row_idx, c0 + 2] = y0 + (y1 - y0) * (2.0 / 3.0)
-        for col_idx in (0, nx - 1):
-            for r0 in range(0, nz - 1, 3):
-                y0, y1 = float(yy[r0, col_idx]), float(yy[r0 + 3, col_idx])
-                yy[r0 + 1, col_idx] = y0 + (y1 - y0) * (1.0 / 3.0)
-                yy[r0 + 2, col_idx] = y0 + (y1 - y0) * (2.0 / 3.0)
+    # Lower the ground only where a terrain triangle would cover a road.
+    # One correction per vertex, taking the worst overlap across all samples.
+    if streets is not None:
+        step = xs[1] - xs[0]
+        u, v = (streets[:, 0] - xs[0]) / step, (streets[:, 1] - zs[0]) / step
+        ix, iz = u.astype(int), v.astype(int)
+        fx, fz = u - ix, v - iz
+        mid_x, mid_z = ix + (fx > fz), iz + (fz >= fx)
+        ground = (yy[iz, ix] * (1 - np.maximum(fx, fz)) +
+                  yy[mid_z, mid_x] * np.abs(fx - fz) + yy[iz + 1, ix + 1] * np.minimum(fx, fz))
+        drop = np.maximum(ground - streets[:, 2] + 0.36, 0)
+        lower = np.zeros_like(yy)
+        for row, col in ((iz, ix), (mid_z, mid_x), (iz + 1, ix + 1)):
+            np.maximum.at(lower, (row, col), drop)
+        yy -= lower
 
-    # Cell mask: quad (iz, ix) is kept if at least one corner is land
     c_land = land[:-1, :-1] | land[:-1, 1:] | land[1:, :-1] | land[1:, 1:]
-    cx = 0.25 * (xx[:-1, :-1] + xx[:-1, 1:] + xx[1:, :-1] + xx[1:, 1:])
-    cz = 0.25 * (zz[:-1, :-1] + zz[:-1, 1:] + zz[1:, :-1] + zz[1:, 1:])
-
-    keep = c_land.copy()
-    for rx0, rx1, rz0, rz1 in exclude_rects:
-        keep &= ~((cx >= rx0) & (cx <= rx1) & (cz >= rz0) & (cz <= rz1))
+    if not is_fine:
+        coarse_y[:] = yy
+        keep = c_land & ~fine_cells
+    else:
+        # Snap only external patch edges, using the actual adjacent coarse heights.
+        # Internal edges of overlapping road and portal patches remain full detail.
+        ratio = int(COARSE_CELL / FINE_CELL)
+        assert ratio * FINE_CELL == COARSE_CELL
+        keep = c_land & fine_cells.repeat(ratio, 0).repeat(ratio, 1)
+        for cells, heights, target in ((fine_cells, coarse_y, yy), (fine_cells.T, coarse_y.T, yy.T)):
+            rows, cols = np.nonzero(np.diff(np.pad(cells, ((1, 1), (0, 0))), axis=0))
+            for k in range(ratio + 1):
+                target[rows * ratio, cols * ratio + k] = (
+                    heights[rows, cols] * (1 - k / ratio) + heights[rows, cols + 1] * (k / ratio)
+                )
 
     # Compute vertex-based cutout mask (used to drop trench/portal quads AND build watertight rock-cut skirts).
     c_cut = np.zeros(keep.shape, dtype=bool)
@@ -789,15 +797,17 @@ def load_city_road_segments(excl_way_ids: set, bounds: Tuple[float, float, float
     segs: List[dict] = []
     for ch in manifest.get("chunks", []):
         cx, cz = int(ch["cx"]), int(ch["cz"])
-        if (cx + 1) * 500.0 < bx0 or cx * 500.0 > bx1 or (cz + 1) * 500.0 < bz0 or cz * 500.0 > bz1:
+        # A road is stored only once, in its first cell, and can reach the next one.
+        if ((cx + 2) * 500.0 < bx0 or (cx - 1) * 500.0 > bx1 or
+                (cz + 2) * 500.0 < bz0 or (cz - 1) * 500.0 > bz1):
             continue
-        cf = REPO_ROOT / str(ch["file"]).replace("res://", "")
+        cf = OUT_DIR / "chunks" / Path(ch["file"]).name
         if not cf.exists():
             continue
         cd = json.loads(cf.read_text(encoding="utf-8"))
         for r in cd.get("roads", []):
-            rid = int(r.get("id", -1))
-            if rid in excl_way_ids or (rid // 10) in excl_way_ids:
+            rid = int(r.get("way_id", r["id"]))
+            if rid in excl_way_ids or r.get("tunnel"):
                 continue
             pts = r.get("pts", [])
             for k in range(len(pts) - 1):
@@ -823,8 +833,8 @@ def main() -> int:
     min_x, max_x = float(meta["min_x"]), float(meta["max_x"])
     min_z, max_z = float(meta["min_z"]), float(meta["max_z"])
 
-    # High-res 2D mask lookup (1024x1024 -> ~8.5m precision!)
-    MW, MH = 1024, 1024
+    # High-res 2D mask lookup (2048x2048 -> ~8.5m precision!)
+    MW, MH = 2048, 2048
     island_poly = overview["island_polygon"]
     islet_polys = [isl["pts"] for isl in overview.get("islets", []) if len(isl.get("pts", [])) >= 3]
     park_polys = [pk["pts"] for pk in overview.get("parks", []) if len(pk.get("pts", [])) >= 3]
@@ -924,7 +934,9 @@ def main() -> int:
     # 2) Add crisp 12m fine terrain patches along steep mountain switchbacks for clean roadbed molding!
     stage_open_segs: List[dict] = []
     stage_hill_rects: List[Tuple[float, float, float, float]] = []
-    if STAGE_NET_JSON.exists():
+    if not STAGE_NET_JSON.exists():
+        raise FileNotFoundError("Rebuild the stage network before baking terrain")
+    else:
         snet = json.loads(STAGE_NET_JSON.read_text(encoding="utf-8"))
         # Include every stage's exact smoothed spline (captures joint seams & runoff ends cleanly)
         for st_obj in snet.get("stages", []):
@@ -1034,38 +1046,10 @@ def main() -> int:
             add_cutout_range(g0, g1, 2.0)
             add_patch_for_range(g0 - 3, g1 + 3, pad=72.0)
 
-    # Include mountain stage fine patches in the 12m watertight patch set (snaps to exact 36m coarse grid!)
+    # Include mountain stage fine patches in the 12m watertight patch set (snaps to exact 60m coarse grid!)
     fine_rects.extend(stage_hill_rects)
 
-    # Deduplicate/merge overlapping fine_rects so patches don't overlap each other
-    merged_rects: List[Tuple[float, float, float, float]] = []
-    for r in fine_rects:
-        merged = False
-        for idx, m in enumerate(merged_rects):
-            if not (r[1] < m[0] or r[0] > m[1] or r[3] < m[2] or r[2] > m[3]):
-                merged_rects[idx] = (min(m[0], r[0]), max(m[1], r[1]), min(m[2], r[2]), max(m[3], r[3]))
-                merged = True
-                break
-        if not merged:
-            merged_rects.append(r)
-
-    changed = True
-    while changed:
-        changed = False
-        out_m: List[Tuple[float, float, float, float]] = []
-        for r in merged_rects:
-            hit = False
-            for idx, m in enumerate(out_m):
-                if not (r[1] < m[0] or r[0] > m[1] or r[3] < m[2] or r[2] > m[3]):
-                    out_m[idx] = (min(m[0], r[0]), max(m[1], r[1]), min(m[2], r[2]), max(m[3], r[3]))
-                    hit = True
-                    changed = True
-                    break
-            if not hit:
-                out_m.append(r)
-        merged_rects = out_m
-
-    # Build coarse 36m global terrain (excluding fine_rects)
+    # Union in coarse cell space. Never fill a bounding box around a whole mountain.
     cx0 = math.floor(min_x / COARSE_CELL) * COARSE_CELL
     cx1 = math.ceil(max_x / COARSE_CELL) * COARSE_CELL
     cz0 = math.floor(min_z / COARSE_CELL) * COARSE_CELL
@@ -1089,36 +1073,112 @@ def main() -> int:
         all_idx.append(idx + v_offset)
         v_offset += len(pos)
 
-    p, n, c, i = build_grid_surface(
-        c_xs, c_zs, hmap, dem_z14, land_fn, park_fn, beach_fn,
-        cutout_polys=[], exclude_rects=merged_rects,
-        open_samples=open_segs, covered_samples=covered_segs,
-        all_tunnel_segs=all_tunnel_segs, city_road_segs=city_road_segs,
-        portal_guards=portal_guards, stage_open_segs=stage_open_segs,
-        is_fine=False, snap_border_to_coarse=False,
-    )
-    append_part(p, n, c, i)
+    fine_cells = np.zeros((len(c_zs) - 1, len(c_xs) - 1), dtype=bool)
+    for x0, x1, z0, z1 in fine_rects:
+        i0, i1 = np.searchsorted(c_xs, [x0, x1])
+        j0, j1 = np.searchsorted(c_zs, [z0, z1])
+        fine_cells[j0:j1, i0:i1] = True
+    coarse_y = np.empty((len(c_zs), len(c_xs)), dtype=np.float32)
+    streets = []
+    # Free Roam lowers overlapping side streets under the stage deck.
+    # Match the actual timed splines and reserve room for the lowered
+    # collision surface as well, including the transition out of a junction.
+    with (OUT_DIR / "xiamen_drive_area.bin").open("rb") as deck:
+        magic, size = struct.unpack("<4sI", deck.read(8))
+        if magic != b"XDA3":
+            raise ValueError("Rebuild the XDA3 drive area before baking terrain")
+        joins = {}
+        for x, z, y, radius, way_id in json.loads(deck.read(size))["roam_openings"]:
+            joins.setdefault(way_id, []).append((x, z, y))
+    timed = np.array([(p[0], p[2], p[1], p[5]) for stage in snet["stages"]
+                      for p in stage["pts"][stage["start_idx"]:stage["finish_idx"] + 1]])
+    stage_index = sh.STRtree(sh.points(timed[:, :2]))
+    bores, galleries = [], []
+    for entry in json.loads(MANIFEST_JSON.read_text())["chunks"]:
+        chunk = json.loads((OUT_DIR / "chunks" / Path(entry["file"]).name).read_text())
+        for strip in chunk.get("medians", []):
+            p = np.asarray(strip["sections"])[:, 1:].reshape(-1, 2, 3)
+            if strip["tunnel"]:
+                galleries.append(p)
+            elif not strip["bridge"] or strip["ids"][0] == 177694985:
+                streets.extend(p.mean(axis=1))
+        for road in chunk["roads"]:
+            if road.get("tunnel"):
+                bores.append(road)
+                continue
+            if road.get("way_id", road["id"]) in excl_way_ids or road.get("stage_network"):
+                continue
+            pts = np.array(road["pts"])
+            if road.get("preserve_y"):
+                # Engineered ramps retain their own level under a flyover.
+                # Clear both shoulders on the bank as well as the centre.
+                if "merge" in road or ("shared_left" in road and (not road["bridge"] or road["id"] in (177694982, 177694985))):
+                    tangent = np.gradient(pts, axis=0)
+                    normal = tangent[:, ::-1] * [-1, 1] / np.linalg.norm(tangent, axis=1)[:, None]
+                    for side in (-0.5, 0, 0.5):
+                        edge = pts + normal * side * road["width"]
+                        streets.extend(np.column_stack((edge, road["ys"])))
+                continue
+            near = timed[stage_index.nearest(sh.points(pts))]
+            overlap = np.linalg.norm(near[:, :2] - pts, axis=1) < near[:, 3] + road["width"] * 0.5 + 3.5
+            # 0.90 m deck clearance and up to 0.27 m of per-way height offset.
+            heights = np.where(overlap, np.minimum(road["ys"], near[:, 2] + TRACK_Y_OFFSET - 1.17), road["ys"])
+            # Mirror the 9..32 m blend at open junctions. Take the lower
+            # surface so closed-race scenery is also clear of the ground.
+            for x, z, y in joins.get(road.get("way_id", road["id"]), ()):
+                t = np.clip((np.linalg.norm(pts - [x, z], axis=1) - 9.0) / 23.0, 0.0, 1.0)
+                t = t * t * (3.0 - 2.0 * t)
+                heights = np.minimum(heights, (y - 0.31) * (1.0 - t) + heights * t)
+            # Probe the interpolated asphalt between samples as well. A road
+            # crossing a coarse triangle edge can be buried even at a clear pair of ends.
+            for i, ((x, z), y) in enumerate(zip(road["pts"], heights)):
+                if not (cx0 < x < cx1 and cz0 < z < cz1):
+                    continue
+                streets.append((x, z, y))
+                if i:
+                    a, b = road["pts"][i - 1]
+                    if cx0 < a < cx1 and cz0 < b < cz1:
+                        for t in (0.25, 0.5, 0.75):
+                            streets.append((x + t * (a - x), z + t * (b - z),
+                                            y + t * (heights[i - 1] - y)))
+    common = dict(hmap=hmap, dem_z14=dem_z14, land_mask_fn=land_fn, park_mask_fn=park_fn,
+                  beach_mask_fn=beach_fn, open_samples=open_segs, covered_samples=covered_segs,
+                  all_tunnel_segs=all_tunnel_segs, city_road_segs=city_road_segs,
+                  portal_guards=portal_guards, stage_open_segs=stage_open_segs)
+    append_part(*build_grid_surface(c_xs, c_zs, cutout_polys=[], fine_cells=fine_cells,
+                                   coarse_y=coarse_y, streets=np.asarray(streets), **common))
 
-    # Build crisp 12m local patches covering all 4 mountain tunnels, Qianpu underpass ramps,
-    # and the steep mountain switchback corridors of the 8-stage network.
-    # (12m divides 36m exactly by 3, with border vertices snapped linearly for watertight seams!)
-    for rx0, rx1, rz0, rz1 in merged_rects:
-        f_xs = np.arange(rx0, rx1 + 1.0, FINE_CELL, dtype=np.float32)
-        f_zs = np.arange(rz0, rz1 + 1.0, FINE_CELL, dtype=np.float32)
-        p, n, c, i = build_grid_surface(
-            f_xs, f_zs, hmap, dem_z14, land_fn, park_fn, beach_fn,
-            cutout_polys=cutout_segs, exclude_rects=[],
-            open_samples=open_segs, covered_samples=covered_segs,
-            all_tunnel_segs=all_tunnel_segs, city_road_segs=city_road_segs,
-            portal_guards=portal_guards, stage_open_segs=stage_open_segs,
-            is_fine=True, snap_border_to_coarse=True,
-        )
-        append_part(p, n, c, i)
+    # Evaluate the southern relief once and compact just the marked cells.
+    rows, cols = np.nonzero(fine_cells)
+    lo, hi = rows.min(), rows.max() + 1
+    left, right = cols.min(), cols.max() + 1
+    f_xs = np.arange(c_xs[left], c_xs[right] + 1, FINE_CELL, dtype=np.float32)
+    f_zs = np.arange(c_zs[lo], c_zs[hi] + 1, FINE_CELL, dtype=np.float32)
+    # A runoff may pass a higher hairpin. Nearest-spline sculpting alone
+    # can select the wrong branch at a triangle corner. Check both ends and
+    # the midpoint of every non-bridge segment on the actual fine grid.
+    roadbed = np.array([(seg["ax"] + t * (seg["bx"] - seg["ax"]),
+                         seg["az"] + t * (seg["bz"] - seg["az"]),
+                         seg["ay"] + t * (seg["by"] - seg["ay"]))
+                        for seg in stage_open_segs for t in (0.0, 0.5, 1.0)])
+    # Southern neighbourhoods use the fine surface too. Protect city
+    # streets here as well as on the coarse grid, keeping tunnel cuts.
+    roadbed = np.vstack((roadbed, np.asarray(streets)))
+    within = ((roadbed[:, 0] > f_xs[0]) & (roadbed[:, 0] < f_xs[-1]) &
+              (roadbed[:, 1] > f_zs[0]) & (roadbed[:, 1] < f_zs[-1]))
+    append_part(*build_grid_surface(f_xs, f_zs, cutout_polys=cutout_segs, is_fine=True,
+                                   streets=roadbed[within],
+                                   fine_cells=fine_cells[lo:hi, left:right],
+                                   coarse_y=coarse_y[lo:hi + 1, left:right + 1], **common))
 
     pos_all = np.concatenate(all_pos, axis=0).astype(np.float32)
     nrm_all = np.concatenate(all_nrm, axis=0).astype(np.float32)
     col_all = np.concatenate(all_col, axis=0).astype(np.uint8)
     idx_all = np.concatenate(all_idx, axis=0).astype(np.uint32)
+
+    if bores:
+        from city_tunnels import cut_terrain
+        pos_all, nrm_all, col_all, idx_all = cut_terrain(bores, galleries, pos_all, nrm_all, col_all, idx_all)
 
     # Binary layout: magic "XMTR", version u32=1, num_verts u32, num_indices u32,
     # followed by positions (3*f32*V), normals (3*f32*V), colors (4*u8*V), indices (u32*I).
@@ -1133,7 +1193,7 @@ def main() -> int:
 
     print(
         f"Saved {TERRAIN_BIN} ({TERRAIN_BIN.stat().st_size / 1048576:.2f} MB): "
-        f"{len(pos_all)} verts, {len(idx_all) // 3} tris, {len(merged_rects)} fine portal/trench patches"
+        f"{len(pos_all)} verts, {len(idx_all) // 3} tris, {fine_cells.sum()} refined cells"
     )
     return 0
 

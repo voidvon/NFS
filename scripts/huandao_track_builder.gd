@@ -22,8 +22,14 @@ const CURB_HEIGHT := 0.06
 const GUARDRAIL_LAYER := 1 << 2
 const CHEVRON_SIZE := Vector3(5.4, 2.65, 0.16)
 const CHEVRON_HEIGHT := 2.95
+const CHEVRON_MIN_TURN := deg_to_rad(35.0)
 const START_SAMPLE_IDX: int = 46  # Yanwu Bridge scenic start (full Twin Towers view ahead)
 const TWIN_TOWERS_GANTRY_IDX: int = 114  # Twin Towers plaza gantry & race furniture (clear of overpass)
+# Keep the original landmark indices in 12 m units. The 1:1 alignment
+# samples the same route every 6 m, including the scenic start and gantry.
+const ROUTE_START_IDX := START_SAMPLE_IDX * 2
+const ROUTE_GANTRY_IDX := TWIN_TOWERS_GANTRY_IDX * 2
+
 const FINISH_SAMPLE_IDX_OFFSET: int = 16
 const TUNNEL_CLEAR_HEIGHT: float = 7.4
 const TUNNEL_ARCH_SEGS: int = 8
@@ -31,6 +37,9 @@ const TUNNEL_ARCH_SEGS: int = 8
 var track_data: Dictionary = {}
 var samples: Array = []
 var tunnels: Array = []
+# Shared with the streaming world. Removing a cell also retires its light sites.
+const TunnelCell := preload("res://scripts/xiamen_radar_cell.gd")
+var city_cells: Dictionary[Vector2i, TunnelCell] = {}
 var _bg_tunnel_samples: Array = []
 var _bg_tunnels: Array = []
 var waypoints: Array = []
@@ -38,8 +47,8 @@ var excluded_way_ids: Dictionary = {}  # int -> true
 var total_length_m: float = 0.0
 var road_half_width: float = 11.0
 var route_polyline_2d: PackedVector2Array = PackedVector2Array()
-var route_bounds_2d: Rect2 = Rect2(-3200.0, -3900.0, 7000.0, 7800.0)
-var start_sample_idx: int = START_SAMPLE_IDX
+var route_bounds_2d: Rect2 = Rect2(-6400.0, -7800.0, 14000.0, 15600.0)
+var start_sample_idx: int = ROUTE_START_IDX
 var finish_sample_idx: int = 0
 var start_gantry_title: String = "起点 · 演武大桥（双子塔）"
 var finish_gantry_title: String = "终点 · 软件园二期"
@@ -53,8 +62,16 @@ var stage_clear_hw := 0.0
 var stage_edges: Dictionary = {}  # Canonical direction, independent of race start and reversal.
 var is_stage_track: bool = false
 var has_drive_area := false
+var street_aprons: Dictionary = {}  # Chunk segment -> [replaced spans, [vertex, height] pairs]
+var street_joins: Dictionary = {}  # Original way -> X, deck Y, Z, opening radius
+var _street_cells: Dictionary = {}
+var _overpass_cells: Dictionary = {}
+const SAMPLE_BLOCK := 64
+var _sample_bounds: Array[Rect2] = []
 var lamp_indices := PackedInt32Array()
+var curve_boards: Array[Transform3D] = []  # Keep the survey for sight-line clearance.
 var _race_blocks := PackedByteArray()
+var flight_strips := preload("res://scripts/flight_strips.gd").new()
 var potholes := RoadPotholes.new()
 var obstacles: RoadObstacles = null
 
@@ -225,7 +242,7 @@ func build_track() -> void:
 	stage_edges.clear()
 	_bg_tunnel_samples.clear()
 	_bg_tunnels.clear()
-	start_sample_idx = START_SAMPLE_IDX
+	start_sample_idx = ROUTE_START_IDX
 	start_gantry_title = "起点 · 演武大桥（双子塔）"
 	finish_gantry_title = "终点 · 软件园二期"
 	_load_data()
@@ -242,6 +259,7 @@ func build_track() -> void:
 	_build_race_furniture(barriers)
 	_build_start_and_finish_gantries()
 	_build_road_obstacles()
+	flight_strips.build(self)
 
 
 func build_stage_track(stage_id: String, road_only: bool = false) -> bool:
@@ -271,6 +289,7 @@ func build_stage_track(stage_id: String, road_only: bool = false) -> bool:
 	if not road_only:
 		_build_stage_start_finish_furniture()
 		_build_road_obstacles()
+		flight_strips.build(self)
 	return true
 
 
@@ -429,7 +448,23 @@ func get_closest_sample_index(world_pos: Vector3, hint_idx: int = -1, window: in
 				best_idx = i
 		if best_d2 < 1600.0:
 			return best_idx
-	return _scan_samples(world_pos, 0, n, best_idx, best_d2)
+	if is_stage_track or _sample_bounds.is_empty():
+		return _scan_samples(world_pos, 0, n, best_idx, best_d2)
+	# North of the main road the hint never comes within 40 m. Reject
+	# whole sections before looking up samples for car, camera and weather.
+	var xz := Vector2(world_pos.x, world_pos.z)
+	for block in _sample_bounds.size():
+		var box := _sample_bounds[block]
+		if xz.distance_squared_to(xz.clamp(box.position, box.end)) > best_d2:
+			continue
+		var start := block * SAMPLE_BLOCK
+		for i in range(start, mini(start + SAMPLE_BLOCK, n)):
+			var s: Dictionary = samples[i]
+			var d2 := xz.distance_squared_to(Vector2(s.x, s.z))
+			if d2 < best_d2:
+				best_d2 = d2
+				best_idx = i
+	return best_idx
 
 
 # A bridge can rule out coarse samples beyond its search cells. Fall back
@@ -477,13 +512,94 @@ func get_section_info(world_pos: Vector3, hint_idx: int = -1) -> Dictionary:
 	var best_hw := get_sample_half_width(best_i)
 	return {
 		"sample_idx": best_i,
-		"on_track": best_d2 <= (best_hw + 7.5) * (best_hw + 7.5),
+		"on_track": best_d2 <= (best_hw + 7.5) * (best_hw + 7.5) and absf(world_pos.y - float(bs["y"])) < 4.0,
 		"dist_m": sqrt(best_d2),
 		"label": str(bs.get("label", "环岛干道")),
 		"kind": str(bs.get("kind", "open")),
 		"s_m": float(bs.get("s", 0.0)),
 		"progress_pct": (float(bs.get("s", 0.0)) / maxf(total_length_m, 1.0)) * 100.0,
 	}
+
+
+# Called at the HUD area refresh rate. Free roam can follow the route either way.
+func get_road_hint(idx: int, heading: Vector3, speed_mps: float, finish_idx: int = -1) -> String:
+	if idx < 0 or idx >= samples.size() or speed_mps < 5.0:
+		return ""
+	var alignment := heading.dot(get_sample_fwd(idx))
+	if absf(alignment) < 0.5 or (finish_idx >= 0 and alignment < 0.0):
+		return ""
+	var step := 1 if alignment > 0.0 else -1
+	var end := mini(finish_idx, samples.size() - 1) if finish_idx >= 0 else samples.size() - 1
+	var origin := get_sample_distance(idx)
+	var ahead := clampf(speed_mps * 2.7, 38.0, 145.0)
+	var kind := str(samples[idx].get("kind", "open"))
+	var section := ""
+	var i := idx + step
+	while i >= 0 and i <= end and absf(get_sample_distance(i) - origin) <= ahead:
+		var bend := _hint_peak(i, end)
+		if bend != 0.0:
+			# Group tight switchbacks so the sign does not flip with each apex.
+			var j := i + step
+			var apex := get_sample_distance(i)
+			var gap := clampf(speed_mps * 2.0, 40.0, 80.0)
+			while j >= 0 and j <= end and absf(get_sample_distance(j) - apex) <= gap:
+				if _hint_peak(j, end) * bend < 0.0:
+					return "前方连续弯道  ·  控制车速"
+				j += step
+			return _bend_hint(bend * step)
+		var next_kind := str(samples[i].get("kind", "open"))
+		if next_kind != kind and section.is_empty():
+			if kind == "tunnel":
+				section = "即将驶出隧道  ·  注意光线变化"
+			elif next_kind == "tunnel":
+				section = "前方隧道  ·  保持车距"
+			elif next_kind == "ramp":
+				section = "前方匝道  ·  提前减速"
+			elif next_kind == "bridge":
+				section = "前方上桥  ·  注意两侧护栏"
+		i += step
+	return section
+
+
+func get_branch_info(pos: Vector3, heading: Vector3, speed_mps: float) -> Dictionary:
+	var result := {"label": "", "hint": ""}
+	var ahead := clampf(speed_mps * 2.7, 38.0, 110.0)
+	var road := _query_free_roam_route_slope_lookahead(pos, heading, ahead * 0.42, ahead)
+	if not road.valid or road.dist_sq > pow(road.half_width + 3.0, 2):
+		return result
+	for section in _map_stages[road.route_idx].sections:
+		if road.sample_idx >= section.first and road.sample_idx <= section.last:
+			result.label = section.label
+			break
+	if speed_mps < 5.0 or road.align_abs < 0.65:
+		return result
+	if absf(road.bend_rad) >= deg_to_rad(20.0):
+		result.hint = _bend_hint(road.bend_rad)
+	elif road.far_slope_rad < deg_to_rad(-6.0):
+		result.hint = "前方下坡  ·  控制车速"
+	return result
+
+
+static func _bend_hint(bend: float) -> String:
+	var side := "左" if bend > 0.0 else "右"
+	if absf(bend) >= deg_to_rad(28.0):
+		return "前方%s急弯  ·  提前减速" % side
+	return "前方%s弯  ·  注意入弯速度" % side
+
+
+# Same six-sample bend window as the apex markers. Only announce local peaks.
+func _hint_peak(idx: int, end: int) -> float:
+	if idx < 4 or idx + 4 > end:
+		return 0.0
+	var bend := _sample_bend(idx)
+	var angle := absf(bend)
+	if angle < deg_to_rad(20.0) or angle < absf(_sample_bend(idx - 1)) or angle < absf(_sample_bend(idx + 1)):
+		return 0.0
+	return bend
+
+
+func _sample_bend(idx: int) -> float:
+	return get_sample_fwd(idx - 3).signed_angle_to(get_sample_fwd(idx + 3), Vector3.UP)
 
 
 func _load_data() -> void:
@@ -505,6 +621,12 @@ func _load_data() -> void:
 			s["hw"] = road_half_width
 		if not s.has("lane_sig"):
 			s["lane_sig"] = -1.0
+	_sample_bounds.clear()
+	for start in range(0, samples.size(), SAMPLE_BLOCK):
+		var box := Rect2(Vector2(samples[start].x, samples[start].z), Vector2.ZERO)
+		for i in range(start + 1, mini(start + SAMPLE_BLOCK, samples.size())):
+			box = box.expand(Vector2(samples[i].x, samples[i].z))
+		_sample_bounds.append(box)
 	for wid in track_data.get("excluded_way_ids", []):
 		excluded_way_ids[int(wid)] = true
 
@@ -546,10 +668,40 @@ func is_within_stage_corridor(px: float, pz: float, margin: float, chord_pad: fl
 	return false
 
 
+func _index_clearance(cells: Dictionary, join: Vector4) -> void:
+	var cell := Vector2i(floori(join.x / 40.0), floori(join.z / 40.0))
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			var key := cell + Vector2i(dx, dz)
+			if not cells.has(key):
+				cells[key] = []
+			cells[key].append(join)
+
+
+func under_overpass(pos: Vector3, margin: float, height: float) -> bool:
+	var key := Vector2i(floori(pos.x / 40.0), floori(pos.z / 40.0))
+	for point: Vector4 in _overpass_cells.get(key, []):
+		if point.y < pos.y - 0.5 or point.y > pos.y + height + 1.1:
+			continue
+		# Half the six-metre spacing covers the gap between deck samples.
+		var reach := point.w + margin
+		if Vector2(point.x - pos.x, point.z - pos.z).length_squared() < reach * reach + 9.0:
+			return true
+	return false
+
+
+func at_street_join(pos: Vector3, margin: float, height_margin := 2.2) -> bool:
+	var key := Vector2i(floori(pos.x / 40.0), floori(pos.z / 40.0))
+	for point: Vector4 in _street_cells.get(key, []):
+		if absf(point.y - pos.y) < height_margin and Vector2(point.x - pos.x, point.z - pos.z).length() < point.w + margin:
+			return true
+	return false
+
+
 func at_open_junction(pos: Vector3, margin: float) -> bool:
 	if not has_drive_area:
 		return false
-	return is_within_stage_corridor(pos.x, pos.z, margin + 0.8)
+	return at_street_join(pos, margin) or is_within_stage_corridor(pos.x, pos.z, margin + 0.8)
 
 
 func nearest_stage_sample(px: float, pz: float, max_r: float) -> Vector4:
@@ -606,6 +758,7 @@ func _read_stage_network() -> Dictionary:
 		var line := PackedVector2Array()
 		var hws := PackedFloat32Array()
 		var route_pts := PackedVector3Array()
+		var elevated := PackedByteArray()
 		var stage_fb_hw := float(stage.get("width_m", 13.0)) * 0.5
 		if not is_stage_track:
 			stage_clear_hw = maxf(stage_clear_hw, stage_fb_hw + 0.8)
@@ -622,6 +775,7 @@ func _read_stage_network() -> Dictionary:
 				var p3 := Vector3(pt[0], h, pt[2])
 				var local_i := route_pts.size()
 				route_pts.append(p3)
+				elevated.append(int(pt[3]))
 				_cache_stage_point(p3, pt_hw)
 				if (local_i & 1) == 0 or i == s_end:
 					var cell := Vector2i(floori(p3.x / 40.0), floori(p3.z / 40.0))
@@ -631,7 +785,17 @@ func _read_stage_network() -> Dictionary:
 		if not is_stage_track and route_pts.size() >= 2:
 			_free_roam_routes.append(route_pts)
 			_free_roam_route_hws.append(hws)
+		# Label spans use the full racing spline, including start and runoff.
+		# Store local offsets so shared streets can be planted exactly once.
+		var sections: Array[Dictionary] = []
+		if not is_stage_track:
+			for k in mini(stage.label_spans.size(), stage.edges.size()):
+				var span: Array = stage.label_spans[k]
+				sections.append({"id": stage.edges[k].id, "label": span[2],
+					"first": maxi(0, int(span[0]) - s_start),
+					"last": mini(s_end, int(span[1])) - s_start})
 		_map_stages.append({
+			"sections": sections, "elevated": elevated,
 			"id": stage.id, "title": stage.card_title, "location": stage.location,
 			"length_km": stage.length_km, "line": line, "hws": hws,
 		})
@@ -852,6 +1016,8 @@ func _query_free_roam_route_slope_lookahead(
 		"near_slope_rad": near_slope,
 		"far_slope_rad": far_slope,
 		"bend_rad": _road_bend(start_p, near_res["pos"], far_res["pos"]),
+		"route_idx": best_r,
+		"sample_idx": best_i,
 		"half_width": _free_roam_route_hws[best_r][best_i],
 		"align_abs": absf(best_align),
 		"dist_sq": best_d2,
@@ -1249,7 +1415,7 @@ func _build_drive_area(
 		hw_off = vn_off + vertices * 2
 		ls_off = hw_off + vertices
 		mk_off = ls_off + vertices
-		pools = lamps.bake_branches(points, data.slice(flags, indices), data.slice(mk_off))
+		pools = lamps.bake_branches(points, data.slice(flags, indices), data.slice(mk_off), under_overpass)
 		# The branch deck has no side beam. Return its edge down to each
 		# bracket, following the slope, in the existing opaque curb batch.
 		curbs.set_color(Color(0.38, 0.40, 0.44))
@@ -1285,6 +1451,8 @@ func _build_drive_area(
 	var mesh := deck.commit()
 	var asphalt := _roam_asphalt()
 	_mats["roam_asphalt"] = asphalt
+	_mats["asphalt"].set_shader_parameter("open_road", true)
+	asphalt.set_shader_parameter("open_road", true)
 	_road_materials.append(asphalt)
 	mesh.surface_set_material(0, asphalt)
 	var surface := MeshInstance3D.new()
@@ -1335,7 +1503,7 @@ func _collect_lamp_indices(barriers: Dictionary) -> PackedInt32Array:
 	# Advance a pair to the next clear sample, keeping the light pools and
 	# street-name sign exclusions tied to the final positions.
 	var occupied := barriers.duplicate()
-	var start := get_start_sample_index() if is_stage_track else TWIN_TOWERS_GANTRY_IDX
+	var start := get_start_sample_index() if is_stage_track else ROUTE_GANTRY_IDX
 	for gate: int in [start, get_finish_sample_index()]:
 		occupied[gate] = true
 		if is_stage_track:
@@ -1518,6 +1686,10 @@ func _build_road_curbs_and_colliders() -> void:
 	var block_mat := ShaderMaterial.new()
 	block_mat.shader = preload("res://shaders/road_closed.gdshader")
 	_race_blocks.clear()
+	street_joins.clear()
+	street_aprons.clear()
+	_street_cells.clear()
+	_overpass_cells.clear()
 	has_drive_area = false
 	var file := FileAccess.open(DRIVE_AREA_PATH, FileAccess.READ)
 	var magic := file.get_buffer(4).get_string_from_ascii() if file else ""
@@ -1530,6 +1702,21 @@ func _build_road_curbs_and_colliders() -> void:
 				if int(slot) >= 0 and int(slot) < _race_blocks.size():
 					_race_blocks[int(slot)] = 1
 		else:
+			var info: Dictionary = JSON.parse_string(header)
+			street_aprons = info.get("roam_aprons", {})
+			for op in info.get("roam_openings", []):
+				var join := Vector4(op[0], op[2], op[1], op[3])
+				var rid := int(op[4])
+				if not street_joins.has(rid):
+					street_joins[rid] = []
+				street_joins[rid].append(join)
+				_index_clearance(_street_cells, join)
+			# Extra asphalt inside the bend needs a flat curb and no lamp or
+			# plant roots. Only the original openings affect street heights.
+			for corner in info.get("roam_corners", []):
+				_index_clearance(_street_cells, Vector4(corner[0], corner[2], corner[1], corner[3]))
+			for deck in info.get("roam_overpasses", []):
+				_index_clearance(_overpass_cells, Vector4(deck[0], deck[2], deck[1], deck[3]))
 			has_drive_area = _build_drive_area(
 				file, curb_st, rail_st, wall_col_st, block_st, magic == "XDA3", lamps
 			)
@@ -1572,10 +1759,12 @@ func _build_road_curbs_and_colliders() -> void:
 		var wall_off_b := hw_b + CURB_WIDTH
 		var uv2_a := Vector2(hw_a, get_sample_lane_sig(i))
 		var uv2_b := Vector2(hw_b, get_sample_lane_sig(i + 1))
-		# Only the underside casts shadows. Keep it local to each shadow cascade
-		# without splitting the driving surface or changing the physics bodies.
+		# Cull road and underside in short sections. Collision stays continuous.
 		var section := floori(sa / 480.0)
 		if section != bridge_section:
+			_commit_road_surface(road_st, "AsphaltSection_%d" % bridge_section, _mats["asphalt"])
+			road_st = SurfaceTool.new()
+			road_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 			_commit_road_surface(deck_skirt_st, "MainBridgeSkirts_%d" % bridge_section, _mats["concrete"], true)
 			deck_skirt_st = SurfaceTool.new()
 			deck_skirt_st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -1639,13 +1828,16 @@ func _build_road_curbs_and_colliders() -> void:
 			var c_out_a: Vector3 = pa + ra * (side * wall_off_a)
 			var c_in_b: Vector3 = pb + rb * (side * hw_b)
 			var c_out_b: Vector3 = pb + rb * (side * wall_off_b)
+			# Share the height of each curb vertex with its neighbouring quad.
+			var flat_a := has_drive_area and at_street_join(c_out_a, 1.0)
+			var flat_b := has_drive_area and at_street_join(c_out_b, 1.0)
 			var lift_in := Vector3.ZERO
 			var lift_out := Vector3.UP * CURB_HEIGHT
 			_push_up_quad_uv(
 				curb_st,
 				c_in_a + lift_in,
-				c_out_a + lift_out,
-				c_out_b + lift_out,
+				c_out_a if flat_a else c_out_a + lift_out,
+				c_out_b if flat_b else c_out_b + lift_out,
 				c_in_b + lift_in,
 				Vector2(0.0, sa * 0.12),
 				Vector2(1.0, sa * 0.12),
@@ -1657,8 +1849,8 @@ func _build_road_curbs_and_colliders() -> void:
 			_push_up_quad_uv(
 				curb_col_st,
 				c_in_a + lift_in,
-				c_out_a + lift_out,
-				c_out_b + lift_out,
+				c_out_a if flat_a else c_out_a + lift_out,
+				c_out_b if flat_b else c_out_b + lift_out,
 				c_in_b + lift_in,
 				Vector2.ZERO,
 				Vector2.RIGHT,
@@ -1802,7 +1994,7 @@ func _build_bridge_piers() -> void:
 		var px := float(s["x"])
 		var pz := float(s["z"])
 		# Keep piers clear of the Yanwu Interchange lower underpass ramps crossing beneath the viaduct.
-		if Vector2(px, pz).distance_to(Vector2(-2051.0, 3120.0)) < 24.0:
+		if Vector2(px, pz).distance_to(Vector2(-4102.0, 6240.0)) < 24.0:
 			continue
 		last_s = cur_s
 		var p := Vector3(px, 0.0, pz)
@@ -2107,19 +2299,27 @@ func _process(_delta: float) -> void:
 	if _tunnel_light_positions.is_empty() or _tunnel_omni_pool.is_empty():
 		return
 	var focus := cam.global_position - cam.global_basis.z * 14.0
-	update_tunnel_lights(focus)
+	update_tunnel_lights(focus, cam.global_position)
 
 
-func update_tunnel_lights(focus_pos: Vector3) -> void:
-	var n := _tunnel_light_positions.size()
-	if n == 0 or _tunnel_omni_pool.is_empty():
+func update_tunnel_lights(focus_pos: Vector3, eye := Vector3.INF) -> void:
+	var sites := _tunnel_light_positions
+	var city := eye.is_finite() and _city_shelters(eye)
+	if city:
+		sites = PackedVector3Array()
+		for cell in city_cells.values():
+			if not cell.lights.is_empty() and cell.bounds.grow(60).has_point(Vector2(eye.x, eye.z)):
+				sites.append_array(cell.lights)
+		focus_pos = eye.lerp(focus_pos, 0.58)
+	var n := sites.size()
+	if _tunnel_omni_pool.is_empty():
 		return
 	const MAX_DIST_SQ: float = 95.0 * 95.0
 	var best_idx: Array[int] = [-1, -1, -1]
 	var best_d2: Array[float] = [MAX_DIST_SQ, MAX_DIST_SQ, MAX_DIST_SQ]
 
 	for i in range(n):
-		var d2 := focus_pos.distance_squared_to(_tunnel_light_positions[i])
+		var d2 := focus_pos.distance_squared_to(sites[i])
 		if d2 < best_d2[2]:
 			if d2 < best_d2[0]:
 				best_d2[2] = best_d2[1]
@@ -2137,7 +2337,7 @@ func update_tunnel_lights(focus_pos: Vector3) -> void:
 				best_d2[2] = d2
 				best_idx[2] = i
 
-	var base_energy := lerpf(2.8, 4.8, _lights_factor)
+	var base_energy := lerpf(2.8, 4.8, _lights_factor) * (0.34 if city else 1.0)
 	for slot in range(mini(_tunnel_omni_pool.size(), 3)):
 		var ol := _tunnel_omni_pool[slot]
 		var li := best_idx[slot]
@@ -2148,7 +2348,8 @@ func update_tunnel_lights(focus_pos: Vector3) -> void:
 		var fade := clampf(1.0 - (dist - 55.0) / 40.0, 0.0, 1.0)
 		ol.visible = fade > 0.02
 		if ol.visible:
-			ol.global_position = _tunnel_light_positions[li]
+			ol.omni_range = 10.0 if city else 34.0
+			ol.global_position = sites[li]
 			ol.light_energy = base_energy * fade
 
 
@@ -3045,7 +3246,9 @@ func _build_streetlamps(data: PackedColorArray, lamps: RoadLamps) -> void:
 			var edge := pos - inward * (get_sample_half_width(i) + CURB_WIDTH)
 			# Keep the entire mounting bracket out of open junctions.
 			var base := edge - inward * RoadLamps.SETBACK
-			if has_drive_area and is_within_stage_corridor(base.x, base.z, 0.8 + RoadLamps.SETBACK, 2.55):
+			if has_drive_area and under_overpass(base, RoadLamps.LENS.x, RoadLamps.LENS.y):
+				continue
+			if has_drive_area and (at_street_join(base, 3.0) or is_within_stage_corridor(base.x, base.z, 0.8 + RoadLamps.SETBACK, 2.55)):
 				continue
 			lamps.place(edge, inward)
 			if not is_stage_track:
@@ -3183,12 +3386,21 @@ func set_rain_ripple_quality(strength: float) -> void:
 
 
 ## Zero-raycast tunnel shelter check so overhead rain curtains fade cleanly inside tunnels.
+func _city_shelters(pos: Vector3) -> bool:
+	for cell in city_cells.values():
+		if cell.shelters(pos):
+			return true
+	return false
+
+
 func is_position_in_tunnel(pos: Vector3, hint_idx: int = -1) -> bool:
+	if _city_shelters(pos):
+		return true
 	if samples.is_empty() or tunnels.is_empty():
 		return false
 	var idx := get_closest_sample_index(pos, hint_idx, 24)
 	var s: Dictionary = samples[idx]
-	if str(s.get("kind", "")) != "tunnel":
+	if str(s.get("kind", "")) != "tunnel" or absf(pos.y - float(s["y"])) > TUNNEL_CLEAR_HEIGHT:
 		return false
 	var dx := pos.x - float(s["x"])
 	var dz := pos.z - float(s["z"])
@@ -3205,8 +3417,8 @@ func _collect_stage_chevrons() -> Array:
 		var s := get_sample_distance(i)
 		if s - last_s < 9.0:
 			continue
-		var bend := get_sample_fwd(i - 3).signed_angle_to(get_sample_fwd(i + 3), Vector3.UP)
-		if absf(bend) < deg_to_rad(20.0):
+		var bend := _sample_bend(i)
+		if absf(bend) < CHEVRON_MIN_TURN:
 			continue
 		var side := int(signf(bend)) # positive yaw turns left, outside on the right
 		var local := get_sample_fwd(i - 1).signed_angle_to(get_sample_fwd(i + 1), Vector3.UP)
@@ -3257,6 +3469,14 @@ func _build_roam_chevrons(points: PackedVector3Array, flags: PackedByteArray) ->
 		var bend := a.signed_angle_to(b, Vector3.UP)
 		if bend < deg_to_rad(11.0) or bend > deg_to_rad(47.0):
 			continue
+		# Compare entry and exit headings like _sample_bend. A short kink
+		# in the rail alone shouldn't advertise a sharp turn.
+		var entry := points[mid - 2] - points[mid - 4]
+		var exit := points[mid + 4] - points[mid + 2]
+		entry.y = 0.0
+		exit.y = 0.0
+		if entry.signed_angle_to(exit, Vector3.UP) < CHEVRON_MIN_TURN:
+			continue
 		var prev := points[mid] - points[mid - 1]
 		var next := points[mid + 1] - points[mid]
 		prev.y = 0.0
@@ -3281,6 +3501,7 @@ func _chevron_transform(edge: Vector3, outward: Vector3, face: Vector3, left: bo
 
 
 func _build_chevron_meshes(boards: Array[Transform3D]) -> void:
+	curve_boards = boards
 	if boards.is_empty():
 		return
 	var posts: Array[Transform3D] = []
@@ -3331,11 +3552,11 @@ func _race_barrier_samples() -> Dictionary:
 	var finish_idx := get_finish_sample_index()
 	# Concrete red/white chevron barriers along outer shoulders of key corners & start/finish corridors
 	var barrier_spans := [
-		[TWIN_TOWERS_GANTRY_IDX - 14, TWIN_TOWERS_GANTRY_IDX + 16, 0, 12.0],  # Twin Towers corridor both sides
-		[178, 214, 1, 12.5],  # Yanwu Bridge sea-side sweeping curve
-		[392, 424, 0, 13.0],  # Zengcuo'an open sprint
-		[855, 912, 1, 13.0],  # Huandao East coastal curve 1
-		[968, 1020, 1, 13.0],  # Huandao East coastal curve 2
+		[ROUTE_GANTRY_IDX - 14, ROUTE_GANTRY_IDX + 16, 0, 12.0],  # Twin Towers corridor both sides
+		[356, 428, 1, 12.5],  # Yanwu Bridge sea-side sweeping curve
+		[784, 848, 0, 13.0],  # Zengcuo'an open sprint
+		[1710, 1824, 1, 13.0],  # Huandao East coastal curve 1
+		[1936, 2040, 1, 13.0],  # Huandao East coastal curve 2
 		[finish_idx - 16, finish_idx + 8, 0, 12.0],  # Software Park II finish corridor
 	]
 	for span_var in barrier_spans:
@@ -3375,7 +3596,7 @@ func _build_race_furniture(barriers: Dictionary) -> void:
 
 	# Metal spectator mesh fences flanking Start & Finish gantries
 	var fence_spans := [
-		[TWIN_TOWERS_GANTRY_IDX - 6, TWIN_TOWERS_GANTRY_IDX + 8],
+		[ROUTE_GANTRY_IDX - 6, ROUTE_GANTRY_IDX + 8],
 		[finish_idx - 8, finish_idx + 4],
 	]
 	for fspan_var in fence_spans:
@@ -3397,14 +3618,15 @@ func _build_race_furniture(barriers: Dictionary) -> void:
 			for sv in [-1.0, 1.0]:
 				var sd: float = float(sv)
 				var pos := p + r * (sd * (hw_f + 2.68))
-				fence_xforms.append(Transform3D(b_mat, pos))
+				if not at_street_join(pos, 5.0):
+					fence_xforms.append(Transform3D(b_mat, pos))
 
 	# Festive vertical banners framing Start, Yanwu Curve, Huandao East Showcase & Finish
 	for b_idx_var in [
-		TWIN_TOWERS_GANTRY_IDX - 4,
-		TWIN_TOWERS_GANTRY_IDX + 4,
-		195,
-		895,
+		ROUTE_GANTRY_IDX - 4,
+		ROUTE_GANTRY_IDX + 4,
+		390,
+		1790,
 		finish_idx - 4,
 		finish_idx + 4,
 	]:
@@ -3419,7 +3641,8 @@ func _build_race_furniture(barriers: Dictionary) -> void:
 		for sv in [-1.0, 1.0]:
 			var sd: float = float(sv)
 			var pos := p + r * (sd * (hw_b + 3.15))
-			banner_xforms.append(Transform3D(b_mat, pos))
+			if not at_street_join(pos, 2.0):
+				banner_xforms.append(Transform3D(b_mat, pos))
 
 	_emit_prop_multimesh("HuandaoRaceBarriers", "race_barrier_concrete", barrier_xforms, false)
 	_emit_prop_multimesh("HuandaoRaceFences", "race_barrier_fence", fence_xforms, false)
@@ -3462,10 +3685,10 @@ func _build_road_obstacles() -> void:
 			s_idx
 		)
 		# Twin Towers start gantry corridor: alternating red/white water barriers + crash drums.
-		var tt_s := get_sample_distance(TWIN_TOWERS_GANTRY_IDX)
+		var tt_s := get_sample_distance(ROUTE_GANTRY_IDX)
 		for side: int in [-1, 1]:
-			_place_water_barrier_run(tt_s - 26.0, tt_s - 12.0, side, 0.56, TWIN_TOWERS_GANTRY_IDX - 6, true)
-			_place_water_barrier_run(tt_s + 12.0, tt_s + 26.0, side, 0.56, TWIN_TOWERS_GANTRY_IDX, false)
+			_place_water_barrier_run(tt_s - 26.0, tt_s - 12.0, side, 0.56, ROUTE_GANTRY_IDX - 6, true)
+			_place_water_barrier_run(tt_s + 12.0, tt_s + 26.0, side, 0.56, ROUTE_GANTRY_IDX, false)
 	else:
 		# Stage launch & finish corridors: frame only when road is wide enough (>= 8.5m half-width).
 		if get_sample_half_width(s_idx) >= 8.5:
@@ -3480,7 +3703,7 @@ func _build_road_obstacles() -> void:
 	var max_tapers := 3 if is_stage_track else 5
 	var last_taper_s := start_s + 220.0 - 720.0
 	var taper_side := 1 if (rng.randi() & 1) == 0 else -1
-	var scan_start := s_idx + 28 if is_stage_track else START_SAMPLE_IDX + 24
+	var scan_start := s_idx + 28 if is_stage_track else ROUTE_START_IDX + 24
 	var scan_end := f_idx - 28 if is_stage_track else n - 32
 	var i := scan_start
 	while i < scan_end and taper_ranges.size() < max_tapers:
@@ -3508,13 +3731,13 @@ func _build_road_obstacles() -> void:
 		var cs := get_sample_distance(ci)
 		if _in_any_range(cs, taper_ranges):
 			continue
-		var bend := get_sample_fwd(ci - 3).signed_angle_to(get_sample_fwd(ci + 3), Vector3.UP)
+		var bend := _sample_bend(ci)
 		var abs_bend := absf(bend)
 		if abs_bend < deg_to_rad(15.0):
 			continue
 		# Wait for local curvature peak so cones hug the true apex.
-		var prev_bend := absf(get_sample_fwd(ci - 4).signed_angle_to(get_sample_fwd(ci + 2), Vector3.UP))
-		var next_bend := absf(get_sample_fwd(ci - 2).signed_angle_to(get_sample_fwd(ci + 4), Vector3.UP))
+		var prev_bend := absf(_sample_bend(ci - 1))
+		var next_bend := absf(_sample_bend(ci + 1))
 		if abs_bend < prev_bend or abs_bend < next_bend:
 			continue
 		var outside_side := 1 if bend > 0.0 else -1
@@ -3613,13 +3836,15 @@ func _sample_pose_at_s(target_s: float, hint_i: int) -> Dictionary:
 	}
 
 
-func _can_place_at(pose: Dictionary, side: int, _pos: Vector3) -> bool:
+func _can_place_at(pose: Dictionary, side: int, pos: Vector3) -> bool:
 	if pose.is_empty() or bool(pose.get("tunnel", false)):
 		return false
 	var idx: int = int(pose["idx"])
 	if is_stage_track:
 		if has_roadblock(idx, side) or has_roadblock(mini(idx + 1, samples.size() - 1), side):
 			return false
+	elif at_street_join(pos, 4.0):
+		return false
 	elif str(pose.get("kind", "open")) == "open":
 		# Probe 3.4m beyond the curb so parallel shared highways still allow shoulder props
 		# while perpendicular side-street junctions stay completely unobstructed.
@@ -3700,9 +3925,9 @@ func _can_place_taper_zone(start_i: int, side: int) -> bool:
 			return false
 		if is_stage_track and has_roadblock(j, side):
 			return false
-		if not is_stage_track and kind == "open":
+		if not is_stage_track:
 			var probe := get_sample_pos(j) + get_sample_right(j) * (float(side) * (get_sample_half_width(j) + 3.4))
-			if at_open_junction(probe, 1.5):
+			if at_street_join(probe, 4.0) or (kind == "open" and at_open_junction(probe, 1.5)):
 				return false
 		var local := absf(get_sample_fwd(j - 1).signed_angle_to(get_sample_fwd(j + 1), Vector3.UP))
 		if local > deg_to_rad(5.0):
@@ -3736,7 +3961,7 @@ func _place_taper_zone(s0: float, side: int, hint_i: int) -> void:
 
 
 func _build_start_and_finish_gantries() -> void:
-	var start_gantry_idx := get_start_sample_index() if is_stage_track else TWIN_TOWERS_GANTRY_IDX
+	var start_gantry_idx := get_start_sample_index() if is_stage_track else ROUTE_GANTRY_IDX
 	_add_gantry(start_gantry_idx, start_gantry_title, _mats["start_banner"])
 	_add_gantry(get_finish_sample_index(), finish_gantry_title, _mats["finish_banner"])
 

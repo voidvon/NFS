@@ -1,6 +1,7 @@
 class_name HudMinimap
 extends Control
 
+const RadarCell := preload("res://scripts/xiamen_radar_cell.gd")
 const BAKE_MAX_DIM_DESKTOP: int = 2048
 const BAKE_MAX_DIM_MOBILE: int = 1280
 const FADE_SHADER_PATH: String = "res://shaders/hud_minimap_fade.gdshader"
@@ -41,9 +42,10 @@ var islets: Array[PackedVector2Array] = []
 var lakes: Array[PackedVector2Array] = []
 var parks: Array[PackedVector2Array] = []
 var beaches: Array[PackedVector2Array] = []
+var radar_streets: Dictionary[Vector2i, RadarCell] = {}
 var major_roads: Array = []  # [{"class": String, "pts": PackedVector2Array}]
 var landmarks: Array[Dictionary] = []
-var _place_labels: Dictionary[String, Vector2] = {}
+var place_labels: Dictionary[String, Vector2] = {}
 var open_routes: Array[PackedVector2Array] = []
 var main_track_polyline: PackedVector2Array = PackedVector2Array():
 	set(value):
@@ -180,17 +182,17 @@ func load_xiamen_overview(overview: Dictionary) -> void:
 	landmarks.clear()
 	for lm_var in overview.get("landmarks", []):
 		landmarks.append(lm_var as Dictionary)
-	_place_labels.clear()
+	place_labels.clear()
 	var places: Dictionary = overview.get("radar_places", {})
 	for caption in places:
 		var point: Array = places[caption]
-		_place_labels[caption] = Vector2(point[0], point[1])
+		place_labels[caption] = Vector2(point[0], point[1])
 
 	var b: Dictionary = overview.get("bounds", {})
-	var min_x := float(b.get("min_x", -3200.0))
-	var max_x := float(b.get("max_x", 3800.0))
-	var min_z := float(b.get("min_z", -3900.0))
-	var max_z := float(b.get("max_z", 3900.0))
+	var min_x := float(b.get("min_x", -6400.0))
+	var max_x := float(b.get("max_x", 7600.0))
+	var min_z := float(b.get("min_z", -7800.0))
+	var max_z := float(b.get("max_z", 7800.0))
 	world_bounds = Rect2(min_x, min_z, max_x - min_x, max_z - min_z)
 	_invalidate_map_cache()
 
@@ -204,7 +206,7 @@ func load_track_only_route(polyline: PackedVector2Array, bounds: Rect2) -> void:
 	beaches.clear()
 	major_roads.clear()
 	landmarks.clear()
-	_place_labels.clear()
+	place_labels.clear()
 	world_bounds = bounds
 	main_track_polyline = polyline
 	_invalidate_map_cache()
@@ -406,6 +408,25 @@ func _draw_floating_radar_on(canvas: Control) -> void:
 	var scale_px := (minf(csz.x, csz.y) * 0.5) / maxf(radar_radius, 1.0)
 	var view := Transform2D(heading, Vector2.ONE * scale_px, 0.0, anchor).translated_local(-center)
 
+	var ui_s := clampf(minf(csz.x, csz.y) / 236.0, 0.65, 1.8)
+	# The forward edge of the mask is farther from the car than the rear edge.
+	var extent := Vector2.ONE * radar_radius * 1.2
+	var visible_area := Rect2(center - extent, extent * 2.0)
+	var nearby: Array[RadarCell] = []
+	for cell: RadarCell in radar_streets.values():
+		if cell.bounds.intersects(visible_area):
+			nearby.append(cell)
+	for cell in nearby:
+		if not cell.tunnel_lines.is_empty():
+			canvas.draw_multiline(view * cell.tunnel_lines, Color(0.37, 0.79, 1.0, 0.94), 2.8 * ui_s, true)
+	for cell in nearby:
+		if not cell.minor.is_empty():
+			canvas.draw_multiline(view * cell.minor, Color(0.68, 0.84, 0.91, 0.82), 1.65 * ui_s, true)
+		if not cell.local.is_empty():
+			canvas.draw_multiline(view * cell.local, Color(0.77, 0.88, 0.95, 0.92), 2.5 * ui_s, true)
+		if not cell.major.is_empty():
+			canvas.draw_multiline(view * cell.major, Color(0.88, 0.95, 1.0, 0.96), 3.4 * ui_s, true)
+
 	if _bake_vp != null:
 		var tex := _bake_vp.get_texture()
 		if tex != null:
@@ -413,8 +434,7 @@ func _draw_floating_radar_on(canvas: Control) -> void:
 			canvas.draw_texture_rect(tex, world_bounds, false)
 			canvas.draw_set_transform_matrix(Transform2D.IDENTITY)
 
-	var ui_s := clampf(minf(csz.x, csz.y) / 236.0, 0.65, 1.8)
-	_draw_place_labels(canvas, view, ui_s)
+	_draw_place_labels(canvas, view, ui_s, nearby)
 
 	# Draw rival markers as glossy pearl-white dots with dark metallic ring (1:1 reference)
 	for i in range(markers.size()):
@@ -435,23 +455,68 @@ func _draw_floating_radar_on(canvas: Control) -> void:
 		canvas.draw_circle(rp + Vector2(-0.8 * ui_s, -1.0 * ui_s), r * 0.58, Color(0.98, 1.0, 1.0, 0.92))
 
 
-func _draw_place_labels(canvas: Control, view: Transform2D, ui_s: float) -> void:
-	# Use the road transform for the center only so glyphs stay upright through turns.
-	var font_size := maxi(11, roundi(14.0 * ui_s))
-	var outline := maxi(2, roundi(4.0 * ui_s))
-	for caption in _place_labels:
-		var p := view * _place_labels[caption]
-		var radius := (p / canvas.size - Vector2(0.5, 0.5)).length()
-		if radius >= FLOATING_FADE_RADIUS:
+func _draw_place_labels(canvas: Control, view: Transform2D, ui_s: float, nearby: Array[RadarCell]) -> void:
+	var center := canvas.size * 0.5
+	var radius := minf(canvas.size.x, canvas.size.y) * FLOATING_FADE_RADIUS
+	var anchor := _floating_anchor(canvas.size)
+	var reserved: Array[Rect2] = [Rect2(anchor, Vector2.ZERO).grow(15.0 * ui_s)]
+	# The bottom of the floating viewport overlaps the HUD section title.
+	reserved.append(Rect2(0.0, canvas.size.y * 0.86, canvas.size.x, canvas.size.y * 0.14))
+	for marker in markers:
+		if not marker.has("heading"):
+			reserved.append(Rect2(view * (marker.pos as Vector2), Vector2.ZERO).grow(7.0 * ui_s))
+
+	# Place names have priority. Keep street anchors on the actual loaded runs
+	# and show just one copy when a road crosses cells or has two carriageways.
+	var labels: Array[Dictionary] = []
+	for caption in place_labels:
+		var p := view * place_labels[caption]
+		var distance := p.distance_to(center)
+		if distance < radius:
+			labels.append({"text": caption, "p": p, "priority": distance, "street": false})
+	for cell in nearby:
+		for road in cell.streets:
+			if road.name.is_empty() or road.bounds.size.length_squared() < 60.0 * 60.0:
+				continue
+			var p := view * road.points[road.points.size() >> 1]
+			var distance := p.distance_to(center)
+			if distance < radius and p.distance_to(anchor) > 36.0 * ui_s:
+				labels.append({"text": road.name, "p": p, "priority": radius + distance, "street": true})
+	labels.sort_custom(func(a, b): return a.priority < b.priority)
+
+	var drawn := {}
+	var street_count := 0
+	for label in labels:
+		var caption: String = label.text
+		if drawn.has(caption) or (label.street and street_count >= 2):
 			continue
-		# Fade the whole name before the radar mask leaves a single stray character.
-		var alpha := 1.0 - smoothstep(0.37, FLOATING_FADE_RADIUS, radius)
+		# Transform only the center, so the glyphs stay upright through turns.
+		var font_size := maxi(11, roundi((13.0 if label.street else 15.0) * ui_s))
+		var outline := maxi(2, roundi(4.0 * ui_s))
 		var extent := PLACE_FONT.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)
-		var baseline := (p - extent * 0.5 + Vector2(0.0, PLACE_FONT.get_ascent(font_size))).round()
+		var box := Rect2(label.p - extent * 0.5, extent)
+		if not label.street and box.grow(outline).intersects(reserved[0]):
+			box.position.y = reserved[0].position.y - extent.y - outline
+		# Pull long names slightly inward before the vignette clips an end glyph.
+		var limit := maxf(0.0, radius * 0.85 - extent.x * 0.5)
+		var dx := box.get_center().x - center.x
+		box.position.x += clampf(clampf(dx, -limit, limit) - dx, -18.0 * ui_s, 18.0 * ui_s)
+		var edge := (box.get_center() - center).abs() + extent * 0.5
+		var alpha := 1.0 - smoothstep(0.90, 1.04, edge.length() / radius)
+		if alpha < 0.2 or reserved.any(func(r: Rect2): return r.intersects(box.grow(outline))):
+			continue
+		var baseline := (box.position + Vector2(0.0, PLACE_FONT.get_ascent(font_size))).round()
+		var ink := Color("#bfe5f4") if label.street else Color("#f0faff")
 		canvas.draw_string_outline(PLACE_FONT, baseline, caption, HORIZONTAL_ALIGNMENT_LEFT,
 			-1, font_size, outline, Color(0.025, 0.065, 0.11, 0.90 * alpha))
 		canvas.draw_string(PLACE_FONT, baseline, caption, HORIZONTAL_ALIGNMENT_LEFT,
-			-1, font_size, Color(0.89, 0.96, 1.0, 0.96 * alpha))
+			-1, font_size, Color(ink, alpha))
+		reserved.append(box.grow(outline + 2))
+		drawn[caption] = true
+		if label.street:
+			street_count += 1
+		if drawn.size() >= 4:
+			break
 
 
 func _draw_player_chevron_on(canvas: Control) -> void:
@@ -492,11 +557,13 @@ func _draw_player_chevron_on(canvas: Control) -> void:
 
 
 func _draw_floating_roads_on(canvas: Control, xform: Callable, w_mult: float) -> void:
-	# Dim city context underneath the continuously fenced driving network.
-	for road in major_roads:
-		var pts: PackedVector2Array = road.pts
-		if pts.size() >= 2 and road["class"] != "runway":
-			canvas.draw_polyline(_map_poly(pts, xform), Color(0.31, 0.40, 0.49, 0.42), 2.0 * w_mult, true)
+	# Only races need the overview as a backdrop. Free roam draws the live
+	# street ribbons instead, without closed ways or duplicate overview lines.
+	if open_routes.is_empty():
+		for road in major_roads:
+			var pts: PackedVector2Array = road.pts
+			if pts.size() >= 2 and road["class"] != "runway":
+				canvas.draw_polyline(_map_poly(pts, xform), Color(0.31, 0.40, 0.49, 0.42), 2.0 * w_mult, true)
 	for line in open_routes:
 		canvas.draw_polyline(_map_poly(line, xform), Color(0.89, 0.95, 1.0), 4.2 * w_mult, true)
 

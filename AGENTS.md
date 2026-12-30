@@ -10,7 +10,7 @@
   - **版权边界**：仅限本地个人开发与测试使用，切勿用于公开发布或商业分发。
 
 ## 车辆与场景资产分工（现状）
-- **操控物理基准**：`Need for Speed Most Wanted C/GLOBAL/attributes.bin`（NFS:MW 2005，`resources/nfsmw_handling.json`），保持 **严格仅漂移充氮气**（起始 `nitro_amount = 0.0`，无被动直行充能）。
+- **操控物理基准**：`Need for Speed Most Wanted C/GLOBAL/attributes.bin`（NFS:MW 2005，`resources/nfsmw_handling.json`），**前进行驶缓慢充氮，漂移额外充氮**（起始 `nitro_amount = 0.0`，静止、倒车和喷射期间不充能）。
 - **赛事规模规则**：所有竞速赛事的同场参赛车辆数量**至少为 5 辆及以上**（默认玩家 1 辆 + AI 对手 5 辆，共 6 辆，严禁少于 5 辆）。
 - **环境贴图来源**：《狂野飙车8》环境贴图（`assets/textures/env/`）。
 - **主赛道起点**：自由模式默认出生在演武大桥贴海高架观景段（`HuandaoTrackBuilder.START_SAMPLE_IDX = 46`，可完整远眺双子塔全貌）；双子塔下方起跑门架与赛道护栏保留在 `HuandaoTrackBuilder.TWIN_TOWERS_GANTRY_IDX = 114`。

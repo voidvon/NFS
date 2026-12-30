@@ -154,7 +154,7 @@ func _resolve_pair(car_a: ArcadeCar, car_b: ArcadeCar) -> bool:
 		var j_t := clampf(-rel_t / eff_inv_sum, -TANGENT_FRICTION * j_n, TANGENT_FRICTION * j_n)
 		var impulse := normal * j_n + tangent * j_t
 		var contact := Vector3.INF
-		if closing > 2.2:
+		if closing > ArcadeCar.CollisionSparks.MIN_HIT or absf(rel_t) > ArcadeCar.CollisionSparks.MIN_SLIDE:
 			# Midpoint of the overlapping faces. At an angle one face reduces
 			# to the striking corner. Work relative to A to retain precision.
 			var offset := pos_b - pos_a
@@ -164,6 +164,15 @@ func _resolve_pair(car_a: ArcadeCar, car_b: ArcadeCar) -> bool:
 			var along := (maxf(edge_a.x, edge_b.x) + minf(edge_a.y, edge_b.y)) * 0.5
 			var depth := absf(normal.dot(right_a)) * ext_a.x + absf(normal.dot(fwd_a)) * ext_a.y
 			contact = pos_a + normal * (depth - min_overlap * 0.5) + tangent * along
+			# Emit once for the pair, before either impulse can start a wreck.
+			var emitter := car_b if car_b.is_player else car_a
+			var other := car_a if emitter == car_b else car_b
+			if not (emitter.controls_locked or emitter.on_start_grid or emitter.finish_auto_braking):
+				var point := contact
+				point.y = (pos_a.y + pos_b.y) * 0.5 + 0.62
+				var carry := ((vel_a + vel_b) * (0.25 / ArcadeCar.WORLD_SPEED_DIVISOR)).limit_length(12.0)
+				var travel := tangent if carry.dot(tangent) >= 0.0 else -tangent
+				emitter.sparks.contact(point, normal, travel, closing, absf(rel_t), other.get_instance_id(), carry)
 		car_a.apply_car_collision_impulse(-impulse * eff_inv_a, closing, true, contact)
 		car_b.apply_car_collision_impulse(impulse * eff_inv_b, closing, true, contact)
 

@@ -9,6 +9,7 @@ uniform vec3 extent;
 uniform bool blossom;
 uniform bool needles;
 uniform bool breeze;
+uniform bool canopy_fill;
 
 varying vec3 crown_normal;
 varying vec3 tint;
@@ -22,6 +23,11 @@ void vertex() {
 	float sky = smoothstep(-0.72, 0.95, p.y + length(p.xz) * 0.34);
 	tint = COLOR.rgb * mix(vec3(0.31, 0.44, 0.54), vec3(1.14, 1.11, 0.85), sky);
 	float d = distance(CAMERA_POSITION_WORLD, MODEL_MATRIX[3].xyz);
+	// Draw the skyline continuously. Let the lower canopy recede before its
+	// 250 m region leaves the streaming ring (at least 750 m away).
+	if (canopy_fill) {
+		VERTEX *= 1.0 - smoothstep(485.0, 720.0, d);
+	}
 	// Only nearby crowns move. A world-space gust travels along the coast
 	// while each root stays fixed, independent of the tree's random yaw.
 	if (breeze && d < 95.0) {

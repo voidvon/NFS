@@ -1,5 +1,6 @@
 extends Node3D
 
+const MapStream := preload("res://scripts/xiamen_stream.gd")
 const RainFxScript := preload("res://scripts/rain_fx_controller.gd")
 const WebDriveWarmup := preload("res://scripts/web_drive_warmup.gd")
 const CarCollisionSolverScript := preload("res://scripts/car_collision_solver.gd")
@@ -95,7 +96,7 @@ func _ready() -> void:
 			stage_banner,
 			"正在初始化天空与光照环境…",
 			0.08,
-			"提示：仅漂移可充氮气 · 按 Shift 释放氮气 · 按 R 复位赛道"
+			"提示：行驶积攒氮气，漂移充得更快 · 按 Shift 释放氮气 · 按 R 复位赛道"
 		)
 	else:
 		LoadingOverlay.set_progress(0.42, "正在初始化天空与光照环境…")
@@ -103,6 +104,9 @@ func _ready() -> void:
 	if not is_inside_tree():
 		return
 
+	if not await MapStream.ensure_core(self):
+		await MapStream.return_on_error(self)
+		return
 	_setup_environment()
 
 	LoadingOverlay.set_progress(0.50, "正在构建 %s 完整公路…" % stage_banner)
@@ -138,11 +142,14 @@ func _ready() -> void:
 	)
 	if not is_inside_tree():
 		return
-	await _world.build_world_async(
+	var world_ready := await _world.build_world_async(
 		func(p: float, msg: String) -> void:
 			LoadingOverlay.set_progress(lerpf(0.62, 0.74, p), msg)
 	)
 	if not is_inside_tree():
+		return
+	if not world_ready:
+		await MapStream.return_on_error(self)
 		return
 
 	var player_id := GameState.selected_car_id
@@ -576,7 +583,6 @@ func _get_ai_difficulty_profile(diff: int) -> Dictionary:
 				"rb_catch_speed": 1.06,
 				"rb_wait_accel": 0.87,
 				"rb_wait_speed": 0.92,
-				"nitro_rate": 0.018,
 			}
 		3:
 			return {
@@ -588,7 +594,6 @@ func _get_ai_difficulty_profile(diff: int) -> Dictionary:
 				"rb_catch_speed": 1.08,
 				"rb_wait_accel": 0.90,
 				"rb_wait_speed": 0.94,
-				"nitro_rate": 0.022,
 			}
 		4:
 			return {
@@ -600,7 +605,6 @@ func _get_ai_difficulty_profile(diff: int) -> Dictionary:
 				"rb_catch_speed": 1.09,
 				"rb_wait_accel": 0.92,
 				"rb_wait_speed": 0.96,
-				"nitro_rate": 0.026,
 			}
 		_:
 			return {
@@ -612,7 +616,6 @@ func _get_ai_difficulty_profile(diff: int) -> Dictionary:
 				"rb_catch_speed": 1.10,
 				"rb_wait_accel": 0.94,
 				"rb_wait_speed": 0.97,
-				"nitro_rate": 0.030,
 			}
 
 
@@ -790,38 +793,35 @@ func _drive_ai(r: Dictionary, player_progress: float) -> void:
 		speed_scale = lerpf(base_speed, rb_wait_speed, t_wait)
 	car.set_ai_pace_scales(accel_scale, speed_scale)
 
-	# 5. AI tactical nitro recharge & straight-line boost (NFS17-inspired)
-	var nitro_rate := float(_ai_profile.get("nitro_rate", 0.022))
-	if kmh > 65.0 and not car.is_boosting:
-		var corner_bonus := 1.35 if near_min_r < 55.0 else 1.0
-		var chase_bonus := 1.20 if rel_gap > 22.0 else 1.0
-		car.add_ai_nitro(nitro_rate * corner_bonus * chase_bonus * _physics_delta)
-
+	# Allow corner exits and passing moves, but cut immediately for braking or loss of grip.
 	var prev_burst_t := float(r.get("nitro_burst_t", 0.0))
 	var burst_t := maxf(prev_burst_t - _physics_delta, 0.0)
 	var nitro_cd := maxf(float(r.get("nitro_cd", 0.0)) - _physics_delta, 0.0)
-	var open_straight := (
-		brake < 0.01
-		and throttle > 0.85
-		and target_kmh > kmh + 18.0
-		and absf(steer) < 0.26
-		and absf(slip_deg) < 12.0
-		and kmh > 105.0
+	var can_boost := (
+		not _race_finished
+		and brake < 0.01
+		and throttle > 0.8
+		and target_kmh > kmh + 8.0
+		and absf(steer) < 0.42
+		and absf(slip_deg) < 14.0
+		and kmh > 75.0
 	)
 	if prev_burst_t > 0.0:
-		if burst_t <= 0.0 or not open_straight or car.nitro_amount <= 0.03:
+		if burst_t <= 0.0 or not can_boost or car.nitro_amount <= ArcadeCar.NITRO_MIN_AMOUNT:
 			burst_t = 0.0
-			nitro_cd = 6.5
-	elif open_straight and nitro_cd <= 0.0:
-		var want_chase_boost := rel_gap > 16.0 and car.nitro_amount >= 0.38
-		var want_race_boost := car.nitro_amount >= 0.78 and (dist_to_finish < 1100.0 or int(r.get("grid_rank", 3)) <= 2)
-		if want_chase_boost or want_race_boost:
+			nitro_cd = 1.6
+	elif can_boost and near_min_r > 55.0 and nitro_cd <= 0.0:
+		# Vary the charge target by slot so cars can attack in succession.
+		var threshold := 0.18 + 0.025 * float(NUM_AI - int(r["grid_rank"]))
+		if dist_to_finish < 360.0:
+			threshold = 0.10
+		elif rel_gap > 16.0:
+			threshold -= 0.04
+		if car.nitro_amount >= threshold:
 			burst_t = 1.65
 	r["nitro_burst_t"] = burst_t
 	r["nitro_cd"] = nitro_cd
-	var use_nitro := burst_t > 0.0 and car.nitro_amount > 0.02
-
-	car.set_controls(throttle, brake, steer, false, use_nitro)
+	car.set_controls(throttle, brake, steer, false, burst_t > 0.0)
 
 
 func _spawn_racers() -> void:
@@ -906,6 +906,8 @@ func _spawn_racers() -> void:
 			if _world != null:
 				_world.update_streaming(xf.origin)
 			_camera.set_target(car)
+		else:
+			_camera.add_opponent_airflow(car)
 
 	if _car_collision_solver == null:
 		_car_collision_solver = CarCollisionSolverScript.new()
@@ -1250,7 +1252,6 @@ func _update_hud(delta: float) -> void:
 	if _player_car == null or _hud == null:
 		return
 	var rank := _compute_player_rank()
-	_hud.update_condition(_player_car, delta)
 	_hud.update_race_info(rank, _racers.size(), 1, 1)
 
 	var p_wp := _start_idx
@@ -1265,12 +1266,18 @@ func _update_hud(delta: float) -> void:
 	if _hud_area_accum >= 0.12:
 		_hud_area_accum = 0.0
 		if not _huandao.samples.is_empty():
+			var distance := _player_car.global_position.distance_to(_huandao.get_sample_pos(p_wp))
+			var on_route := distance <= _huandao.get_sample_half_width(p_wp) + 7.5
+			_hud.set_road_hint(_huandao.get_road_hint(
+				p_wp, _player_car.get_forward_dir(), _player_car.current_speed_mps, _finish_idx
+			) if on_route and _race_started and not _race_finished else "")
 			_last_area_name = str(
 				(_huandao.samples[clampi(p_wp, 0, _huandao.samples.size() - 1)] as Dictionary).get(
 					"label", str(_stage.get("card_title", "鹭岛赛道"))
 				)
 			)
 
+	_hud.update_condition(_player_car, delta)
 	_hud.update_telemetry(
 		_player_car.displayed_kmh,
 		_player_car.nitro_amount,

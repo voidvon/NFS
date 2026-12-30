@@ -26,7 +26,8 @@ func place(edge: Vector3, inward: Vector3) -> Vector3:
 # XDA3 stores the outside perimeter of the union of all driveable roads. Walk
 # that edge once, even where several routes share the same piece of asphalt.
 func bake_branches(
-	points: PackedVector3Array, flags: PackedByteArray, markings: PackedByteArray
+	points: PackedVector3Array, flags: PackedByteArray, markings: PackedByteArray,
+	under_overpass: Callable
 ) -> PackedFloat32Array:
 	var cells := {}
 	var distance := 0.0
@@ -43,7 +44,10 @@ func bake_branches(
 		if Vector2(span.x, span.z).length_squared() < 1.0:
 			continue
 		var inward := Vector3.UP.cross(span).normalized()
-		var center := place(points[i].lerp(points[i + 1], 0.5), inward)
+		var edge := points[i].lerp(points[i + 1], 0.5)
+		if under_overpass.call(edge - inward * SETBACK, LENS.x, LENS.y):
+			continue
+		var center := place(edge, inward)
 		branch_mounts.append(i)
 		distance = 0.0
 		# Register the footprint in neighbouring cells at build time. Each deck

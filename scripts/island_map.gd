@@ -48,20 +48,27 @@ func _load_roads() -> void:
 	if not layers is Dictionary:
 		push_error("Missing island road data. Rebuild with build_xiamen_data.py --map-only")
 		return
+	var streets := PackedVector2Array()
+	var side_streets := PackedVector2Array()
 	for tier in layers:
 		var segments := PackedVector2Array()
 		for road in layers[tier]:
 			if XiamenWorldManager.is_way_excluded(int(road[0]), excluded):
 				continue
+			var dest := segments
+			if tier != "tunnel" and not radar.open_routes.is_empty() and road.size() > 2 and road[2]:
+				dest = side_streets if tier == "neighbourhood" else streets
 			var points: Array = road[1]
 			var prev := Vector2(points[0][0], points[0][1])
 			for i in range(1, points.size()):
 				var next := Vector2(points[i][0], points[i][1])
 				if next != prev:
-					segments.append(prev)
-					segments.append(next)
+					dest.append(prev)
+					dest.append(next)
 				prev = next
 		_roads[tier] = segments
+	_roads["connected"] = streets
+	_roads["side_streets"] = side_streets
 
 
 func _projection() -> Transform2D:
@@ -78,7 +85,7 @@ func fit_route() -> void:
 	for point in route:
 		bounds = bounds.expand(point)
 	var fit := minf((size.x - 325.0) / bounds.size.x, (size.y - 165.0) / bounds.size.y)
-	_zoom = clampf(fit * _zoom / _projection().x.x, 1.0, 5.0)
+	_zoom = clampf(fit * _zoom / _projection().x.x, 1.0, 10.0)
 	_move_center(bounds.get_center() - _center)
 
 
@@ -87,7 +94,7 @@ func zoom_by(factor: float, focus := Vector2.INF) -> void:
 	if focus == Vector2.INF:
 		focus = old * _center
 	var before := old.affine_inverse() * focus
-	_zoom = clampf(_zoom * factor, 1.0, 5.0)
+	_zoom = clampf(_zoom * factor, 1.0, 10.0)
 	_move_center(before - _projection().affine_inverse() * focus)
 
 
@@ -172,9 +179,14 @@ func _draw() -> void:
 			draw_colored_polygon(view * lake, SEA)
 
 	var width := sqrt(_zoom)
+	var detail := smoothstep(1.0, 3.5, _zoom)
+	_draw_roads(view, "neighbourhood", Color("#354555"), 0.64 * width)
+	_draw_roads(view, "side_streets", Color("#4e6879").lerp(Color("#8ba6b6"), detail), 0.83 * width)
+	_draw_roads(view, "tunnel", Color("#5ba8cc"), 1.32 * width)
 	_draw_roads(view, "local", Color("#394e60"), 0.95 * width)
 	_draw_roads(view, "arterial", Color("#455c70"), 1.32 * width)
 	_draw_roads(view, "express", CLOSED, 1.75 * width)
+	_draw_roads(view, "connected", Color("#97b1c2"), 1.45 * width)
 	for line in radar.open_routes:
 		draw_polyline(view * line, OPEN, 2.8 * width, true)
 	if radar.main_track_polyline.size() > 1:
@@ -228,6 +240,8 @@ func _draw_roads(view: Transform2D, tier: String, color: Color, width: float) ->
 
 func _draw_landmarks(view: Transform2D) -> void:
 	_label_hits.clear()
+	var reserved: Array[Rect2] = []
+	var captions := {}
 	for i in range(radar.landmarks.size()):
 		var lm := radar.landmarks[i]
 		var p := view * Vector2(lm.x, lm.z)
@@ -246,6 +260,8 @@ func _draw_landmarks(view: Transform2D) -> void:
 		var side := -1.0 if left else 1.0
 		var end := p + Vector2(19 * side, 19 if lm.kind == "fort" else -19)
 		var box := Rect2((end - Vector2(w if left else 0.0, 18)).round(), Vector2(w, 36))
+		reserved.append(box.expand(p).grow(10))
+		captions["演武大桥" if lm.kind == "home" else caption] = true
 		draw_line(p, end, ink, 1.0, true)
 		draw_rect(box, Color(SEA, 0.90))
 		draw_string(
@@ -263,6 +279,32 @@ func _draw_landmarks(view: Transform2D) -> void:
 			_label_hits[i] = box.grow(7.0)
 		elif muted:
 			draw_line(p + Vector2(-3, 0), p + Vector2(3, 0), ink, 1.8)
+	if _zoom >= 2.0:
+		_draw_places(view, reserved, captions)
+
+
+func _draw_places(view: Transform2D, reserved: Array[Rect2], captions: Dictionary) -> void:
+	# Text only. Keep the teleport hit targets, cars and map controls clear.
+	var safe := Rect2(12, 12, size.x - 152, size.y - 96)
+	reserved.append(Rect2(0, 0, 92, 110))
+	reserved.append(Rect2(size - Vector2(202, 220), Vector2(202, 220)))
+	for marker in radar.markers:
+		reserved.append(Rect2(view * (marker.pos as Vector2), Vector2.ZERO).grow(21))
+	if route.size() > 1:
+		for point in [route[0], route[-1]]:
+			reserved.append(Rect2(view * (point as Vector2), Vector2.ZERO).grow(25))
+	for caption in radar.place_labels:
+		var p := view * radar.place_labels[caption]
+		if not safe.has_point(p) or captions.has(caption):
+			continue
+		var extent := FONT.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, 17)
+		var box := Rect2((p - extent * 0.5).round(), extent)
+		if not safe.encloses(box) or reserved.any(func(r: Rect2): return r.intersects(box)):
+			continue
+		var baseline := box.position + Vector2(0, FONT.get_ascent(17))
+		draw_string_outline(FONT, baseline, caption, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, 5, SEA)
+		draw_string(FONT, baseline, caption, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color("#c2dbe9"))
+		reserved.append(box.grow(12))
 
 
 func _draw_finish(p: Vector2) -> void:

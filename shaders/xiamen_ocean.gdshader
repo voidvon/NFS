@@ -7,7 +7,7 @@ uniform vec3 deep_color : source_color = vec3(0.018, 0.12, 0.28);
 uniform vec3 sun_tint : source_color = vec3(1.0, 0.96, 0.88);
 uniform float wave_scale = 0.018;
 uniform float wave_speed = 0.45;
-uniform float island_radius = 3400.0;
+uniform float island_radius = 6800.0;
 
 // The existing tileable canopy's red channel is broadband height noise.
 // Cross it at two angles to break up reflections without a new normal map.
@@ -16,7 +16,7 @@ uniform bool use_ocean_mask = false;
 uniform sampler2D ocean_mask : filter_linear, repeat_disable;
 uniform bool use_coast_lut = false;
 uniform sampler2D coast_lut : filter_linear_mipmap, repeat_disable;
-uniform vec4 mask_bounds = vec4(-3800.0, -4500.0, 4300.0, 4400.0); // min_x, min_z, max_x, max_z
+uniform vec4 mask_bounds = vec4(-7600.0, -9000.0, 8600.0, 8800.0); // min_x, min_z, max_x, max_z
 
 // Additional subtropical Taiwan Strait tuning uniforms (defaults work standalone)
 uniform vec3 mid_color : source_color = vec3(0.028, 0.23, 0.42);
@@ -28,7 +28,7 @@ uniform vec3 sky_lower_horizon : source_color = vec3(0.485, 0.691, 0.860);
 uniform vec3 sky_lower_deep : source_color = vec3(0.022, 0.179, 0.420);
 uniform float sss_strength : hint_range(0.0, 2.0) = 1.0;
 uniform float glint_strength : hint_range(0.0, 2.5) = 0.58;
-uniform float ocean_edge_radius = 8400.0;
+uniform float ocean_edge_radius = 12200.0;
 uniform bool mobile_low_cost = false;
 
 varying vec3 world_pos;

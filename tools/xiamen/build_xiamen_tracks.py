@@ -3,14 +3,14 @@
 
 Reads:
   - tools/xiamen/raw/xiamen_twisty_osm.json  (real OSM streets + mountain touge roads)
-  - resources/xiamen/xiamen_heightmap.bin/.json (Free Roam 1:2 DEM heightmap)
+  - resources/xiamen/xiamen_heightmap.bin/.json (Free Roam 1:1 DEM heightmap)
   - resources/xiamen/xiamen_overview.json    (Xiamen Island coastline & lakes)
   - resources/xiamen/huandao_main_track.json (Yanwu Bridge deck reference)
 
 Geometry:
   - Route on connected OSM ways, including grid approaches and runoff. Closed-course races can
     reverse streets. Widening and rounding tight turns can move the centerline off the OSM way.
-  - Report horizontal offsets against the original OSM segments in real meters, before 1:2 scaling.
+  - Report horizontal offsets against the original OSM segments in real meters.
   - Fit elevations to DEM and bridge references, limit grade and check ribbon folding.
   - Exports both the 15 deduplicated `shared_edges` (for Free Roam chunk & terrain alignment)
     and all 8 complete stages with `excluded_way_ids` to `resources/xiamen/xiamen_track_network.json`.
@@ -22,37 +22,35 @@ import heapq
 import json
 import math
 from pathlib import Path
+
+from xiamen_geo import MAP, WORLD_SCALE, project
 from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RAW_OSM = REPO_ROOT / "tools" / "xiamen" / "raw" / "xiamen_twisty_osm.json"
-HMAP_BIN = REPO_ROOT / "resources" / "xiamen" / "xiamen_heightmap.bin"
-HMAP_META = REPO_ROOT / "resources" / "xiamen" / "xiamen_heightmap.json"
-OVERVIEW_JSON = REPO_ROOT / "resources" / "xiamen" / "xiamen_overview.json"
-HUANDAO_JSON = REPO_ROOT / "resources" / "xiamen" / "huandao_main_track.json"
-OUT_JSON = REPO_ROOT / "resources" / "xiamen" / "xiamen_track_network.json"
+HMAP_BIN = MAP / "xiamen_heightmap.bin"
+HMAP_META = MAP / "xiamen_heightmap.json"
+OVERVIEW_JSON = MAP / "xiamen_overview.json"
+HUANDAO_JSON = MAP / "huandao_main_track.json"
+OUT_JSON = MAP / "xiamen_track_network.json"
 
-REF_LAT = 24.492
-REF_LON = 118.126
-METERS_PER_DEG_LAT = 110760.0
-METERS_PER_DEG_LON = 111320.0 * math.cos(math.radians(REF_LAT))
-WORLD_SCALE = 0.5
 
 SAMPLE_STEP = 5.0          # meters between uniform road spline samples
 OPEN_ROAD_CLEARANCE = 0.35 # matches HuandaoMainTrack (cleanly above Free Roam city roads <=0.26m)
-YANWU_BRIDGE_Y = 3.80      # matches HuandaoMainTrack START_SAMPLE_IDX=114 at Twin Towers
+YANWU_BRIDGE_Y = 3.80      # matches HuandaoMainTrack TWIN_TOWERS_GANTRY_IDX=228 at Twin Towers
 LAKE_BRIDGE_Y = 2.60       # clean clearance over Yundang Lake (LAKE_Y=0.15m)
 MAX_GRADE = 0.175          # 17.5% max vertical grade (hugs steep Yunding summit DEM organically)
 LEAD_IN_M = 60.0           # real-road start grid lead-in
 RUNOFF_M = 50.0            # real-road finish runoff
 
 # Real-world 2 / 4 / 6 lane arcade-calibrated full carriageway widths (in metres):
-# - 2 lanes (mountain touge / reservoir hillside / old town): 12.0-12.4 m (~5.5 m/lane, allows 6-car racing & drift)
+# - 2 lanes: 16 m on mountain roads, 12.4 m in town and on foothill approaches.
 # - 4 lanes (urban arterial / divided primary & secondary):   17.5 m      (~4.1 m/lane, classic 4-lane boulevard)
 # - 6 lanes (expressway / Yanwu Bridge / Lujiang / Xiahe):    22.0 m      (~3.5 m/lane, matches Huandao 22.0 m)
-WIDTH_2L_TOUGE = 12.0
+WIDTH_2L_TOUGE = 16.0
+WIDTH_2L_BASE = 12.0  # Original alignment and narrow Huwei approaches
 WIDTH_2L_CITY = 12.4
 WIDTH_4L = 17.5
 WIDTH_6L = 22.0
@@ -86,8 +84,13 @@ def classify_osm_segment(tags: dict, edge_id: str, seg_y: float) -> Tuple[int, f
         return 4, WIDTH_4L
     if edge_id == "F3":
         return 2, WIDTH_2L_CITY
-    if edge_id == "S6" and ("海山路" in nm or seg_y >= 12.0 or hw == "residential"):
-        return 2, WIDTH_2L_TOUGE
+    if edge_id == "S6":
+        if "海山路" in nm:
+            return 2, WIDTH_2L_TOUGE
+        # The elevated urban approaches (including Dongdu Road) share this
+        # edge, but widening them would close the adjacent ramp in Free Roam.
+        if seg_y >= 12.0 or hw == "residential":
+            return 2, WIDTH_2L_BASE
 
     # Real Xiamen arterial overrides where OSM lane tags have local inconsistencies:
     # - 文园路 & 白鹭洲路 are continuous 4-lane urban arterials (OSM splits had 2/4 mixed tags)
@@ -115,13 +118,6 @@ def classify_osm_segment(tags: dict, edge_id: str, seg_y: float) -> Tuple[int, f
         return 4, WIDTH_4L
 
     return 2, WIDTH_2L_CITY
-
-
-def project(lat: float, lon: float) -> Tuple[float, float]:
-    return (
-        (lon - REF_LON) * METERS_PER_DEG_LON * WORLD_SCALE,
-        -(lat - REF_LAT) * METERS_PER_DEG_LAT * WORLD_SCALE,
-    )
 
 
 def point_in_poly(x: float, z: float, poly: List[List[float]]) -> bool:
@@ -230,7 +226,7 @@ def trim_joint_backtrack_with_attrs(
     next_xy: np.ndarray,
     next_l: np.ndarray,
     next_w: np.ndarray,
-    max_trim_pts: int = 130,
+    max_trim_pts: int = 260,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Trim 180-deg OSM junction spur backtracks identically across XY, lanes, and widths."""
     a, al, aw = prev_xy.copy(), prev_l.copy(), prev_w.copy()
@@ -311,25 +307,35 @@ def clean_lane_runs(
 
 
 def smooth_width_and_lanes(
-    lanes: np.ndarray, widths: np.ndarray, step: float = SAMPLE_STEP, sigma_m: float = 20.0
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Apply matched Gaussian highway taper (~50-60m) to half-width, lane count, and signed lane signal.
+    lanes: np.ndarray, widths: np.ndarray, *, min_interior_m: float, min_end_m: float,
+    step: float = SAMPLE_STEP, sigma_m: float = 20.0,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Apply the same taper to pavement, lane count, lane signal and centreline design width.
     `lane_sig` encodes: 0.0 = 2-lane, +1.0 = 4-lane, -1.0 = 6-lane (so 6L<->2L never ghosts 4L dashes)."""
-    hw = widths.astype(np.float64) * 0.5
+    # Use the original profile for alignment and junction cleanup. Otherwise
+    # a wider mountain run straightens bends and changes the median width of
+    # distant urban junctions. Audit the actual widened shoulders below.
+    mountain = widths == WIDTH_2L_TOUGE
+    lanes, base = clean_lane_runs(
+        lanes, np.where(mountain, WIDTH_2L_BASE, widths), step, min_interior_m, min_end_m
+    )
+    alignment_hw = base * 0.5
+    hw = np.where(mountain & (lanes == 2), WIDTH_2L_TOUGE, base) * 0.5
     lf = lanes.astype(np.float64)
     lsig = np.where(lanes >= 6, -1.0, np.where(lanes >= 4, 1.0, 0.0))
     n = len(hw)
     if n < 3:
-        return hw, lf, lsig
+        return hw, lf, lsig, alignment_hw
     sigma_idx = max(1.5, sigma_m / max(step, 1.0))
     rad = int(math.ceil(sigma_idx * 2.6))
     kx = np.arange(-rad, rad + 1, dtype=np.float64)
     ker = np.exp(-0.5 * (kx / sigma_idx) ** 2)
     ker /= np.sum(ker)
-    hw_sm = np.convolve(np.pad(hw, rad, mode="edge"), ker, mode="valid")
-    lf_sm = np.convolve(np.pad(lf, rad, mode="edge"), ker, mode="valid")
-    lsig_sm = np.convolve(np.pad(lsig, rad, mode="edge"), ker, mode="valid")
-    return hw_sm, lf_sm, lsig_sm
+
+    def taper(values):
+        return np.convolve(np.pad(values, rad, mode="edge"), ker, mode="valid")
+
+    return taper(hw), taper(lf), taper(lsig), taper(alignment_hw)
 
 
 def smooth_xy_curvature_safe(
@@ -421,12 +427,13 @@ def compute_aligned_elevation_and_bridges(
         # Match HuandaoMainTrack's Yanwu Bridge exact deck elevation (including Yanwu Interchange overpass!)
         near_yanwu = False
         yanwu_y = YANWU_BRIDGE_Y
-        if len(huandao_bridge_xy) > 0 and x < -1300.0 and z > 2400.0:
+        if len(huandao_bridge_xy) > 0 and x < 0 and z > 4800.0:
             d2 = (huandao_bridge_xy[:, 0] - x) ** 2 + (huandao_bridge_xy[:, 1] - z) ** 2
             mi = int(np.argmin(d2))
             if d2[mi] < 28.0 * 28.0:
-                near_yanwu = True
+                near_yanwu = x < -2600.0
                 yanwu_y = float(huandao_bridge_y[mi])
+                # F2 crosses the open stretch between Baicheng and Zengshan.
                 if d2[mi] < 18.0 * 18.0:
                     yanwu_lock[i] = True
                     yanwu_lock_y[i] = yanwu_y
@@ -441,6 +448,16 @@ def compute_aligned_elevation_and_bridges(
             target_y[i] = max(LAKE_BRIDGE_Y, sy + 1.8)
         else:
             target_y[i] = max(sy + OPEN_ROAD_CLEARANCE, 1.15)
+
+    # F4 runs on the Zhannan flyover. The DEM follows Houdaixi Road
+    # underneath. Set the deck before smoothing, for both race directions
+    # and the shared corridor used by city streets and their guardrails.
+    along = (xy[:, 0] + 2191) * .83 - (xy[:, 1] - 3054) * .56
+    lateral = (xy[:, 0] + 2191) * .56 + (xy[:, 1] - 3054) * .83
+    station = (along > -12) & (along < 207) & (np.abs(lateral) < 42)
+    is_bridge[station] = True
+    target_y[station] = np.maximum(target_y[station],
+                                   np.interp(along[station], [-12, 32, 207], [17.4, 22.7, 22.7]))
 
     # Dilate bridge flag slightly (2 samples) so shore abutments carry clean concrete bridge skirts/piers
     bridge_pad = is_bridge.copy()
@@ -460,35 +477,26 @@ def compute_aligned_elevation_and_bridges(
 
     # Lock stages directly riding Yanwu Bridge to HuandaoMainTrack's exact arch elevation
     # so the Yanwu Interchange overpass keeps full headroom in every stage race as well.
-    sm = np.where(yanwu_lock, np.maximum(sm, yanwu_lock_y), sm)
+    sm = np.where(yanwu_lock, yanwu_lock_y, sm)
 
     # Enforce minimum bridge deck clearance above sea & Yundang Lake
     sm = np.where(is_sea_bridge, np.maximum(sm, YANWU_BRIDGE_Y - 0.15), sm)
     sm = np.where(is_lake_bridge, np.maximum(sm, LAKE_BRIDGE_Y - 0.15), sm)
 
-    # Bidirectional grade clamp (<= 14.5%) so cars never hit vertical steps
-    for _ in range(10):
-        changed = False
-        for i in range(1, n):
-            ds = max(float(arc[i] - arc[i - 1]), 0.5)
-            lim = ds * max_grade
-            if sm[i] - sm[i - 1] > lim:
-                sm[i] = sm[i - 1] + lim
-                changed = True
-            elif sm[i - 1] - sm[i] > lim:
-                sm[i] = sm[i - 1] - lim
-                changed = True
-        for i in range(n - 2, -1, -1):
-            ds = max(float(arc[i + 1] - arc[i]), 0.5)
-            lim = ds * max_grade
-            if sm[i] - sm[i + 1] > lim:
-                sm[i] = sm[i + 1] + lim
-                changed = True
-            elif sm[i + 1] - sm[i] > lim:
-                sm[i] = sm[i + 1] - lim
-                changed = True
-        if not changed:
-            break
+    # Leave room for centimetre rounding of both XZ and height.
+    max_grade -= 0.003
+    # Constrain both envelopes in both directions. A forward-only limiter
+    # biases switchbacks uphill/downhill depending on race direction. Their
+    # midpoint is also grade-limited and invariant under reversing the route.
+    lower = sm.copy()
+    upper = sm.copy()
+    for order in (range(n - 1), range(n - 2, -1, -1)):
+        for i in order:
+            a, b = (i, i + 1) if order.step > 0 else (i + 1, i)
+            limit = segs[i] * max_grade
+            lower[b] = min(lower[b], lower[a] + limit)
+            upper[b] = max(upper[b], upper[a] - limit)
+    sm = (lower + upper) * 0.5
 
     for _ in range(2):
         nxt = sm.copy()
@@ -638,7 +646,7 @@ def main() -> None:
     if HUANDAO_JSON.exists():
         ht = json.loads(HUANDAO_JSON.read_text(encoding="utf-8"))
         for s in ht.get("samples", []):
-            if s.get("kind") == "bridge" and float(s["x"]) < -1300.0 and float(s["z"]) > 2400.0:
+            if s["kind"] in ("bridge", "open") and s["z"] > 4800.0 and s["x"] < 0:
                 hb_xy_list.append([float(s["x"]), float(s["z"])])
                 hb_y_list.append(float(s["y"]))
     huandao_bridge_xy = np.asarray(hb_xy_list, dtype=np.float64) if hb_xy_list else np.zeros((0, 2))
@@ -673,18 +681,6 @@ def main() -> None:
             d = math.hypot(npos[v][0] - npos[u][0], npos[v][1] - npos[u][1])
             adj.setdefault(u, []).append((v, d, nm, hw, tun, wid))
             adj.setdefault(v, []).append((u, d, nm, hw, tun, wid))
-
-    def nearest_nid(x: float, z: float, forbid_hw: Optional[set] = None) -> int:
-        best = -1
-        bd = 1e18
-        for nid, (px, pz) in npos.items():
-            if forbid_hw and all(e[3] in forbid_hw for e in adj.get(nid, [])):
-                continue
-            d = (px - x) ** 2 + (pz - z) ** 2
-            if d < bd:
-                bd = d
-                best = nid
-        return best
 
     def trace_path(
         u0: int,
@@ -755,18 +751,18 @@ def main() -> None:
         return raw_xy, wids, raw_lanes, raw_widths, seg_wids
 
     nodes = {
-        "TWIN":        nearest_nid(-2174.0, 3011.0),
+        "TWIN":        10268972485,
         # Exact OSM north landing of Yanwu Bridge (w127162581) meeting Lujiangdao (w183328702),
-        # flush with HuandaoMainTrack sample[0] (-2519.3, 2429.3) — avoids snapping onto Minzu Rd cul-de-sac.
+        # flush with HuandaoMainTrack sample[0] (-5038.7, 4858.68) — avoids snapping onto Minzu Rd cul-de-sac.
         "SHAPOWEI":    1408154510,
-        "LUJIANG":     nearest_nid(-2770.0, 1910.0, {"trunk"}),
-        "BAILUZHOU":   nearest_nid(-1990.0, 980.0, {"trunk"}),
-        "HUWEI":       nearest_nid(-2415.0, 160.0, {"trunk"}),
-        "ZHENHAI":     nearest_nid(-2050.0, 1950.0, {"trunk"}),
-        "WENPING_IC":  nearest_nid(-942.0, 1679.0, {"trunk"}),
-        "WENZAO_DP":   nearest_nid(-383.0, 1326.0, {"trunk"}),
+        "LUJIANG":     1223210121,
+        "BAILUZHOU":   1426437491,
+        "HUWEI":       1724712875,
+        "ZHENHAI":     4723005320,
+        "WENPING_IC":  2465595348,
+        "WENZAO_DP":   1761713074,
         "GUAIPO":      2815371456,
-        "ZENG":        nearest_nid(-320.0, 3460.0, {"trunk"}),
+        "ZENG":        13625478381,
         "DP_HUB":      2815371446,
         "DS_LAKE":     2815371698,
         "YUNDING_TOP": 5336889903,
@@ -795,13 +791,13 @@ def main() -> None:
                ["文屏路"], ["环岛干道", "成功大道"], None, {"trunk"}, False),
         "F4": ("WENPING_IC", "WENZAO_DP", "文屏立交 · 东坪山西门", "foothill", 13.5,
                ["文屏路", "站东二路", "东坪山路"], None, None, {"trunk"}, False),
-        "M1": ("GUAIPO", "DP_HUB", "龙虎北路 · 19连发卡", "touge", 12.0,
+        "M1": ("GUAIPO", "DP_HUB", "龙虎北路 · 19连发卡", "touge", WIDTH_2L_TOUGE,
                ["龙虎北路"], ["环岛干道", "文屏路"], ["unclassified", "tertiary"], {"trunk"}, True),
-        "M2": ("DP_HUB", "WENZAO_DP", "梅海岭 · 西坡盘山", "touge", 12.0,
+        "M2": ("DP_HUB", "WENZAO_DP", "梅海岭 · 西坡盘山", "touge", WIDTH_2L_TOUGE,
                None, ["龙虎北路", "文屏路"], ["tertiary"], {"trunk", "primary"}, True),
-        "M3": ("DP_HUB", "DS_LAKE", "东坪山顶 · 东山水库", "touge", 12.0,
+        "M3": ("DP_HUB", "DS_LAKE", "东坪山顶 · 东山水库", "touge", WIDTH_2L_TOUGE,
                None, ["龙虎北路"], ["tertiary", "unclassified"], {"trunk", "primary"}, True),
-        "M4": ("DS_LAKE", "YUNDING_TOP", "云顶岩 · 307m全岛极峰", "touge", 12.0,
+        "M4": ("DS_LAKE", "YUNDING_TOP", "云顶岩 · 307m全岛极峰", "touge", WIDTH_2L_TOUGE,
                None, None, ["unclassified", "tertiary"], {"trunk", "primary"}, True),
     }
 
@@ -840,9 +836,10 @@ def main() -> None:
         edge_verts[eid] = (a, b)
 
         # Build smoothed terrain-aligned shared edge with variable 2/4/6-lane half-widths
-        cl_ln, cl_wd = clean_lane_runs(res_ln, res_wd, SAMPLE_STEP, min_interior_m=130.0, min_end_m=100.0)
-        hw_e_pre, lf_e_pre, _lsig_e = smooth_width_and_lanes(cl_ln, cl_wd, SAMPLE_STEP, sigma_m=20.0)
-        min_rad_e = np.maximum(hw_e_pre + 8.5, 16.0)
+        hw_e_pre, lf_e_pre, _lsig_e, alignment_hw = smooth_width_and_lanes(
+            res_ln, res_wd, min_interior_m=130.0, min_end_m=100.0
+        )
+        min_rad_e = np.maximum(alignment_hw + 8.5, 16.0)
         sm_xy = smooth_xy_curvature_safe(res_xy, SAMPLE_STEP, min_radius=min_rad_e, keep_ends=True)
         u_pre = np.linspace(0.0, 1.0, len(hw_e_pre))
         u_sm = np.linspace(0.0, 1.0, len(sm_xy))
@@ -1036,7 +1033,7 @@ def main() -> None:
             "finish_title": "终点 · 云顶岩307m峰顶",
             "difficulty": 5,
             "target_rank": 1,
-            "width_m": 12.0,
+            "width_m": WIDTH_2L_TOUGE,
             "time_mode": "fixed",
             "time_hours": 0.5,
             "is_circuit": False,
@@ -1161,11 +1158,11 @@ def main() -> None:
 
         # Clean brief lane-count slivers & apply smooth 55m highway merge tapers
         acc_xy_r, acc_ln_r, acc_wd_r = resample_profile(acc_xy, acc_ln, acc_wd, SAMPLE_STEP)
-        cl_ln, cl_wd = clean_lane_runs(acc_ln_r, acc_wd_r, SAMPLE_STEP, min_interior_m=145.0, min_end_m=165.0)
-        hw_pre, lf_pre, lsig_pre = smooth_width_and_lanes(cl_ln, cl_wd, SAMPLE_STEP, sigma_m=20.0)
+        hw_pre, lf_pre, lsig_pre, alignment_hw = smooth_width_and_lanes(
+            acc_ln_r, acc_wd_r, min_interior_m=145.0, min_end_m=165.0
+        )
 
-        # Enforce guaranteed non-folding curvature radius using local per-point half-width
-        min_rad_arr = np.maximum(hw_pre + 8.8, 16.0)
+        min_rad_arr = np.maximum(alignment_hw + 8.8, 16.0)
         full_xy = smooth_xy_curvature_safe(acc_xy_r, SAMPLE_STEP, min_radius=min_rad_arr, keep_ends=True)
 
         # Map smoothed half-width & lane signal onto final arc-length parameterized full_xy
@@ -1183,6 +1180,12 @@ def main() -> None:
         )
 
         total_s = float(full_arc[-1])
+        # Curvature smoothing shortens switchbacks. Remap the timed finish
+        # and labels to the final arc, preserving the real runoff distance.
+        unsmoothed = float(pre_arc[-1])
+        race_end_s = total_s - (unsmoothed - race_end_s)
+        if sd["is_circuit"]:
+            label_markers = [(s + LEAD_IN_M, label) for s, label in label_markers]
 
         start_idx = int(np.searchsorted(full_arc, race_start_s))
         finish_idx = int(np.searchsorted(full_arc, race_end_s))
@@ -1209,7 +1212,7 @@ def main() -> None:
 
         label_spans: List[List] = []
         for mi, (ms, lbl) in enumerate(label_markers):
-            idx0 = 0 if mi == 0 else int(np.searchsorted(full_arc, ms))
+            idx0 = 0 if mi == 0 else int(np.searchsorted(full_arc, ms * total_s / unsmoothed))
             idx0 = max(0, min(len(full_xy) - 1, idx0))
             if label_spans:
                 label_spans[-1][1] = max(label_spans[-1][0], idx0 - 1)

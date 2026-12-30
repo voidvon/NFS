@@ -1,6 +1,8 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
 
+#include "res://shaders/car_ground.gdshaderinc"
+
 // WebGL2 / Mobile friendly multi-layer automotive clearcoat shader.
 // Eliminates the flat "white clay / plastic" look without ray tracing via:
 //   1. View-angle metallic flop (deepens grazing angles for liquid-metal depth)
@@ -106,6 +108,7 @@ float scuff_noise(vec2 p) {
 
 void vertex() {
 	v_local_pos = VERTEX;
+	v_car_up = normalize(MODELVIEW_MATRIX[1].xyz);
 	// Shape keys have already crushed the trim, panels and lights together.
 	v_body_pos = (damage_frame * vec4(VERTEX, 1.0)).xyz;
 }
@@ -145,6 +148,8 @@ void fragment() {
 
 	// 4. Virtual studio/sky clearcoat reflection stripe (gives wet-glass sheen without ray tracing)
 	vec3 r_view = reflect(-v, n);
+	float blocked = road_occlusion(v_body_pos.y, r_view) * (1.0 - studio_mode);
+	RADIANCE = vec4(0.0, 0.0, 0.0, blocked);
 	vec3 r_world = normalize((INV_VIEW_MATRIX * vec4(r_view, 0.0)).xyz);
 	vec3 virt_refl = sample_virtual_reflection(r_world, studio_mode);
 	float outdoor_wet = rain_wetness * (1.0 - studio_mode);
@@ -166,9 +171,10 @@ void fragment() {
 	METALLIC = dyn_metallic;
 	ROUGHNESS = mix(dyn_roughness, max(dyn_roughness * 0.72, 0.08), outdoor_wet);
 	SPECULAR = mix(0.72, 0.92, outdoor_wet);
-	CLEARCOAT = clearcoat_amount;
+	// Mobile samples the clearcoat reflection separately from RADIANCE.
+	CLEARCOAT = clearcoat_amount * (1.0 - blocked);
 	CLEARCOAT_ROUGHNESS = mix(clearcoat_rough, 0.018, outdoor_wet);
-	EMISSION = clearcoat_glint;
+	EMISSION = clearcoat_glint * (1.0 - blocked);
 	if (hit_front.w + hit_rear.w + hit_left.w + hit_right.w > 0.0) {
 		// Work per pixel so thin raised stripes and the coarser body below
 		// them share the same chips, even after a change in mesh detail.

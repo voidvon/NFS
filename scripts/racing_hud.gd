@@ -5,6 +5,7 @@ signal pause_pressed
 
 const REF_W: float = 1344.0
 const REF_H: float = 756.0
+const ROAD_HINT_SEC := 2.35
 const NITRO_SEGMENTS: int = 4
 const NITRO_BLUR := preload("res://shaders/nitro_blur.gdshader")
 const NITRO_STREAKS := preload("res://shaders/nitro_streaks.gdshader")
@@ -72,6 +73,11 @@ var _health_ratio := 1.0
 var _damage_time := 0.0
 var _wreck_progress := -1.0
 var _protected := false
+var _road_hint := ""
+var _road_time := 0.0
+var _nitro_time := 0.0
+var _flight_hint := ""
+var _gain_kmh := 0
 
 
 func _ready() -> void:
@@ -175,7 +181,49 @@ func set_pause_button_enabled(enabled: bool) -> void:
 		queue_redraw()
 
 
+func set_road_hint(message: String) -> void:
+	if message == _road_hint:
+		return
+	_road_hint = message
+	_road_time = 0.0 if message.is_empty() else ROAD_HINT_SEC
+	queue_redraw()
+
+
+# Called before update_telemetry, so is_boosting and nitro_ratio are the previous frame.
+func _update_driving_hints(car: ArcadeCar, delta: float) -> void:
+	if _nitro_time > 0.0 or _road_time > 0.0:
+		_nitro_time = maxf(0.0, _nitro_time - delta)
+		_road_time = maxf(0.0, _road_time - delta)
+		queue_redraw()
+	if car.controls_locked or car.finish_auto_braking or car.wreck != null or car.current_gear < 0:
+		set_road_hint("")
+		_nitro_time = 0.0
+		return
+	if car.current_speed_mps < 5.0:
+		set_road_hint("")
+		if not car.is_boosting and car.displayed_kmh < 1.0:
+			_nitro_time = 0.0
+	if car.is_boosting or is_boosting:
+		_gain_kmh = car.boost_gain_kmh
+		_nitro_time = 1.45 if _gain_kmh > 0 else 0.0
+	elif car.nitro_amount >= 1.0 and nitro_ratio < 1.0:
+		_gain_kmh = 0
+		_nitro_time = 2.2
+
+
 func update_condition(car: ArcadeCar, delta: float) -> void:
+	_update_driving_hints(car, delta)
+	var hint := ""
+	if car.flight.active and (car.flight.guided or car.flight.elapsed >= car.flight.MIN_AIR):
+		hint = ("加速飞跃" if car.flight.guided else "腾空") + "  %.2f s" % car.flight.elapsed
+	elif car.flight.result_time > 0.0:
+		var gain := roundi(car.flight.earned * 100.0)
+		hint = "落地  氮气 +%d%%" % gain if gain > 0 else "腾空  %.2f s" % car.flight.elapsed
+	elif car.flight.approaching:
+		hint = "飞跃  %d+ km/h" % car.flight.MIN_KMH
+	if _flight_hint != hint:
+		_flight_hint = hint
+		queue_redraw()
 	var progress := car.wreck.elapsed / ArcadeCar.CarWreck.DURATION if car.wreck != null else -1.0
 	var protected := car.wreck_protection > 0.0
 	if _health_ratio != car.health_ratio:
@@ -205,7 +253,7 @@ func update_telemetry(
 		speed_kmh = kmh_i
 		dirty = true
 	var nr := clampf(p_nitro_ratio, 0.0, 1.0)
-	if absf(nr - nitro_ratio) > 0.0015:
+	if absf(nr - nitro_ratio) > 0.0015 or (nr == 1.0 and nitro_ratio < 1.0):
 		nitro_ratio = nr
 		dirty = true
 	if p_is_boosting != is_boosting:
@@ -709,6 +757,35 @@ func _draw() -> void:
 	_draw_minimap_area_label(s)
 	if _start_seconds > START_GO_END_SEC:
 		_draw_start_lights(s)
+	else:
+		_draw_driving_hints(cx, s)
+
+
+func _draw_driving_hints(cx: float, s: float) -> void:
+	# Share the speedometer's left flank with the higher-priority damage readout.
+	if (_nitro_time > 0.0 or not _flight_hint.is_empty()) and not _protected and _damage_time <= 0.0:
+		var alpha := 1.0 if not _flight_hint.is_empty() else smoothstep(0.0, 0.28, _nitro_time)
+		var cyan := Color(0.32, 0.95, 1.0, alpha)
+		var right := cx - 115.0 * s
+		var text := "+%d km/h" % _gain_kmh if _gain_kmh > 0 else "氮气已满"
+		if not _flight_hint.is_empty():
+			text = _flight_hint
+		var font_size := maxi(12, roundi(23.0 * s))
+		var width := _hud_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+		var band := Rect2(right - width - 10.0 * s, 43.0 * s, width + 19.0 * s, 34.0 * s)
+		draw_rect(band, Color(0.015, 0.055, 0.095, 0.72 * alpha))
+		draw_rect(Rect2(band.end.x, band.position.y, 3.0 * s, band.size.y), cyan)
+		_draw_shadow_string(_hud_font, Vector2(right - width, 69.0 * s), text, font_size, cyan, 0.56 * alpha)
+	if _road_time > 0.0:
+		# Touch reverse occupies y=142..182 at the reference resolution.
+		var alpha := smoothstep(0.0, 0.24, _road_time) * smoothstep(0.08, 0.22, ROAD_HINT_SEC - _road_time)
+		var font_size := maxi(12, roundi(23.0 * s))
+		var width := _hud_font.get_string_size(_road_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+		var x := cx - width * 0.5
+		var amber := Color(1.0, 0.78, 0.34, alpha)
+		draw_rect(Rect2(x - 17.0 * s, 194.0 * s, width + 34.0 * s, 40.0 * s), Color(0.02, 0.04, 0.07, 0.8 * alpha))
+		draw_rect(Rect2(x - 17.0 * s, 194.0 * s, 4.0 * s, 40.0 * s), amber)
+		_draw_shadow_string(_hud_font, Vector2(x, 222.0 * s), _road_hint, font_size, amber, 0.48 * alpha)
 
 
 func _draw_wreck(cx: float, s: float) -> void:
@@ -1440,6 +1517,10 @@ func _draw_minimap_area_label(s: float) -> void:
 		return
 	var lbl_sz := maxi(int(roundf(28.0 * s)), 11)
 	var tw := _hud_font.get_string_size(area_name, HORIZONTAL_ALIGNMENT_LEFT, -1, lbl_sz).x
+	# Long stage names share the same center as short street names.
+	if tw > 286.0 * s:
+		lbl_sz = maxi(10, floori(lbl_sz * 286.0 * s / tw))
+		tw = _hud_font.get_string_size(area_name, HORIZONTAL_ALIGNMENT_LEFT, -1, lbl_sz).x
 	var center_x := (45.0 + 123.0) * s
 	var base_y := _minimap_top_y(s) + 238.0 * s
 	_draw_shadow_string(

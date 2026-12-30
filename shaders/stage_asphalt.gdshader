@@ -1,6 +1,7 @@
 shader_type spatial;
 #include "res://shaders/road_lighting.gdshaderinc"
 #include "res://shaders/road_pothole.gdshaderinc"
+#include "res://shaders/road_water.gdshaderinc"
 
 // Read the two unmarked asphalt tiles as data. Their mid-grey level is ~0.23.
 uniform sampler2D aggregate : repeat_enable, filter_linear_mipmap_anisotropic;
@@ -26,7 +27,12 @@ void fragment() {
 
 	// Align tire wear paths dynamically to real 2 / 4 / 6 lane counts (1 / 2 / 3 lanes per side).
 	float outer = hw - 0.58;
-	float lanes_per_side = 1.0 + smoothstep(6.8, 8.2, hw) + smoothstep(9.3, 10.5, hw);
+	// A 16 m climb has two lanes. Only wider roads can cross zero lane
+	// signal during a four-to-six-lane transition.
+	float w4 = smoothstep(0.18, 0.72, lsig);
+	float w6 = smoothstep(0.18, 0.72, -lsig);
+	float w_double = max(w4 + w6, smoothstep(8.0, 8.75, hw));
+	float lanes_per_side = 1.0 + w_double + smoothstep(9.3, 10.5, hw);
 	float lane = outer / lanes_per_side;
 	// Vertex data follows the road. On stages COLOR.rg stores braking/apex wear;
 	// on the ring road COLOR.rg stores independent left/right streetlamp pools.
@@ -54,15 +60,12 @@ void fragment() {
 	float dash = stripe(mod(s, 9.0) - 4.5, 3.0, pixel.y);
 	dash = mix(dash, 1.0 / 3.0, smoothstep(2.0, 8.0, pixel.y));
 
-	float w_double = smoothstep(6.7, 7.6, hw);
 	float yellow_paint = mix(
 		stripe(x, 0.16, pixel.x),
 		stripe(abs(x) - 0.145, 0.13, pixel.x),
 		w_double
 	);
 
-	float w4 = smoothstep(0.18, 0.72, lsig);
-	float w6 = smoothstep(0.18, 0.72, -lsig);
 	float inner_dash = stripe(abs(x) - outer * 0.5, 0.14, pixel.x) * w4;
 	inner_dash += (
 		stripe(abs(x) - outer * 0.3333, 0.14, pixel.x)
@@ -115,18 +118,16 @@ void fragment() {
 	// Zero-extra-texture rain wetness & organic puddle masks reusing patches/streaks/wheel-paths.
 	// On ring_road COLOR.b marks tunnel interior; keep tunnel asphalt dry inside.
 	float tunnel_dry = ring_road ? smoothstep(0.05, 0.45, COLOR.b) : 0.0;
-	float wet = rain_wetness * (1.0 - tunnel_dry);
-	float puddle = 0.0;
+	vec2 water = road_water(1.0 - tunnel_dry, pit, grit, patches, streaks, polish, verge);
+	float wet = water.x;
+	float puddle = water.y;
+	vec2 slope = vec2(0.0);
 	if (wet > 0.001) {
-		// Natural mottled puddles pool along wheel ruts, low aggregate patches, and curb gutters.
-		float puddle_field = -patches * 2.55 + streaks * 0.95 + polish * 0.22 + verge * 0.14 - grit * 0.45;
-		puddle = max(pit, smoothstep(0.08, 0.48, puddle_field)) * wet;
-		// Wet asphalt darkens due to internal water-film light absorption while lane markings stay legible.
 		float darken = mix(0.60, 0.86, any_paint);
 		col *= mix(1.0, darken, wet * (0.72 + 0.28 * puddle));
 
 		// Near-camera procedural raindrop ripples inside puddles (skipped beyond 36 m).
-		vec2 slope = rain_puddle_slope(road_position.xz, puddle, length(VERTEX));
+		slope = rain_puddle_slope(road_position.xz, puddle, length(VERTEX));
 		if (dot(slope, slope) > 1e-6) {
 			vec3 n_world_rip = normalize(vec3(slope.x, 1.0, slope.y));
 			vec3 n_view_rip = normalize((VIEW_MATRIX * vec4(n_world_rip, 0.0)).xyz);
@@ -145,9 +146,9 @@ void fragment() {
 	float pool = ring_road ? street_light(nx, COLOR.rg) : street_light(nx, COLOR.bb);
 	float visibility;
 	vec3 em = road_light_ex(ALBEDO, pool, puddle, wet, 1.0 - tunnel_dry, visibility);
-	if (wet > 0.001) {
-		em += rain_sky_reflection(normalize(VIEW), normalize(NORMAL), INV_VIEW_MATRIX, puddle, wet);
-	}
+	vec2 bump = vec2(grit + patches, streaks - grit) + slope * 0.65;
+	em += water_reflection(VERTEX, normalize(VIEW), normalize(NORMAL), INV_VIEW_MATRIX,
+			bump, wet, puddle, any_paint, ALBEDO, ROUGHNESS, SPECULAR);
 	if (ring_road) {
 		// Ceiling lights remain on in daytime, including on sloped tunnel approaches.
 		float led = smoothstep(0.0, 1.0, COLOR.b) * (1.0 - 0.64 * nx * nx);

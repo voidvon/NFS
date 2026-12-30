@@ -21,7 +21,7 @@ uniform float tile_rock = 0.048;
 uniform vec3 rock_tint : source_color = vec3(0.90, 0.85, 0.78);
 uniform float rock_tint_strength : hint_range(0.0, 1.0) = 0.35;
 
-// Ecological & cliff controls (tuned for Xiamen Island 1:2 DEM: y in [-3.8, 227.6])
+// Ecological & cliff controls (tuned for Xiamen Island 1:1 DEM)
 uniform float sea_level = -1.6;
 uniform float cliff_start_slope = 0.165;
 uniform float cliff_full_slope = 0.355;

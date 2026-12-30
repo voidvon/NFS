@@ -71,7 +71,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"hero_title": "鹭江老城初试",
 		"subtitle_en": "LUJIANG HARBOR · STAGE 01",
 		"location": "双子塔 → 鹭江道 → 思明老城",
-		"length_km": 3.8,
+		"length_km": 7.6,
 		"difficulty": 2,
 		"target_rank": 3,
 		"time_mode": "fixed",
@@ -91,7 +91,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"hero_title": "白鹭洲狐尾盘山",
 		"subtitle_en": "BAILUZHOU & HUWEI · STAGE 02",
 		"location": "沙坡尾 → 白鹭洲 → 狐尾山顶",
-		"length_km": 3.9,
+		"length_km": 8.0,
 		"difficulty": 2,
 		"target_rank": 3,
 		"time_mode": "fixed",
@@ -109,7 +109,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"hero_title": "上李水库怪坡",
 		"subtitle_en": "SHANGLI RESERVOIR · STAGE 03",
 		"location": "演武大桥 → 上李水库 → 怪坡",
-		"length_km": 3.9,
+		"length_km": 7.7,
 		"difficulty": 3,
 		"target_rank": 3,
 		"time_mode": "fixed",
@@ -127,7 +127,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"hero_title": "日落山城速降",
 		"subtitle_en": "SUNSET DOWNHILL · STAGE 04",
 		"location": "怪坡逆降 → 演武日落 → 鹭江",
-		"length_km": 5.3,
+		"length_km": 10.5,
 		"difficulty": 3,
 		"target_rank": 2,
 		"time_mode": "fixed",
@@ -145,7 +145,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"hero_title": "梅海岭盘山战",
 		"subtitle_en": "MEIHAILING TOUGE · STAGE 05",
 		"location": "文屏 → 梅海岭登顶 → 东山水库",
-		"length_km": 4.2,
+		"length_km": 8.7,
 		"difficulty": 4,
 		"target_rank": 2,
 		"time_mode": "fixed",
@@ -163,7 +163,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"hero_title": "狐尾午夜巡航",
 		"subtitle_en": "MIDNIGHT HARBOR · STAGE 06",
 		"location": "狐尾山夜降 → 白鹭洲 → 双子塔",
-		"length_km": 5.4,
+		"length_km": 11.1,
 		"difficulty": 4,
 		"target_rank": 2,
 		"time_mode": "fixed",
@@ -181,7 +181,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"hero_title": "云顶峰发卡冲顶",
 		"subtitle_en": "YUNDING SUMMIT · STAGE 07",
 		"location": "上李水库 → 龙虎19发卡 → 云顶307m",
-		"length_km": 5.4,
+		"length_km": 11.5,
 		"difficulty": 5,
 		"target_rank": 1,
 		"time_mode": "fixed",
@@ -199,7 +199,7 @@ const RACE_STAGES: Array[Dictionary] = [
 		"hero_title": "鹭岛山海决战",
 		"subtitle_en": "LUDAO GRAND LOOP · STAGE 08",
 		"location": "老城 → 东坪山 → 19发卡速降 → 双子塔",
-		"length_km": 10.1,
+		"length_km": 20.6,
 		"difficulty": 5,
 		"target_rank": 1,
 		"time_mode": "dynamic",
@@ -2140,12 +2140,12 @@ func go_race(transition_host: Control = null) -> void:
 		else ("厦门环岛计时赛" if is_tt else "厦门山海冲刺赛")
 	)
 	var tip := (
-		"提示：在倒计时结束前冲过终点 · 仅漂移可充氮气"
+		"提示：在倒计时结束前冲过终点 · 行驶积攒氮气，漂移充得更快"
 		if is_tt
-		else "提示：仅漂移可充氮气 · 按 Shift 释放氮气 · 按 C 切换视角"
+		else "提示：行驶积攒氮气，漂移充得更快 · 按 Shift 释放氮气 · 按 C 切换视角"
 	)
 	if is_mobile_platform() and not is_tt:
-		tip = "漂移积攒氮气，点击氮气按钮或向上滑动释放"
+		tip = "行驶充氮，漂移更快，点击氮气按钮或向上滑动释放"
 	if transition_host != null:
 		_navigate_async(
 			SCENE_RACE,

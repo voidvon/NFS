@@ -1,28 +1,30 @@
 #!/usr/bin/env python3
-"""Process raw Xiamen Island OSM JSONs into 1:2 compressed, 500m-chunked Godot datasets."""
+"""Process raw Xiamen Island OSM JSONs into 1:1, 500m-chunked Godot datasets."""
 
 from __future__ import annotations
 
 import argparse
+import heapq
 import json
 import math
-import shutil
 from collections import Counter, defaultdict
 from pathlib import Path
+
+from xiamen_geo import MAP, PREVIEWS, REF_LAT, REF_LON, WORLD_SCALE, project
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
+import shapely as sh
 from PIL import Image, ImageDraw
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RAW_DIR = REPO_ROOT / "tools" / "xiamen" / "raw"
-OUT_DIR = REPO_ROOT / "resources" / "xiamen"
+OUT_DIR = MAP
 CHUNKS_DIR = OUT_DIR / "chunks"
-PREVIEW_PNG = REPO_ROOT / "tools" / "xiamen" / "xiamen_1to2_preview.png"
+PREVIEW_PNG = PREVIEWS / "xiamen_1to1_preview.png"
 
-WORLD_SCALE = 0.5  # 1:2 compression
 CHUNK_SIZE = 500.0  # meters per streaming chunk
-SIMPLIFY_EPS_ROAD = 1.8  # meters (in 1:2 world space)
+SIMPLIFY_EPS_ROAD = 1.8  # meters (in 1:1 world space)
 SIMPLIFY_EPS_COAST = 3.0
 SIMPLIFY_EPS_POLY = 2.0
 HMAP_BIN = OUT_DIR / "xiamen_heightmap.bin"
@@ -141,21 +143,13 @@ def build_yanwu_coastal_interchanges(track_samples: List[dict], hmap: HeightSamp
     def track_y(s_val: float) -> float:
         return float(np.interp(s_val, s_arr, y_arr))
 
-    def nearest_s_lat(x: float, z: float) -> Tuple[float, float, float]:
-        d2 = (xy_arr[:, 0] - x) ** 2 + (xy_arr[:, 1] - z) ** 2
-        idx = int(np.argmin(d2))
-        dx, dz = x - float(xy_arr[idx, 0]), z - float(xy_arr[idx, 1])
-        rx, rz = float(rx_arr[idx, 0]), float(rx_arr[idx, 1])
-        l = math.hypot(rx, rz) or 1.0
-        lat = (dx * rx + dz * rz) / l
-        return float(s_arr[idx]), lat, float(y_arr[idx])
+    axis = sh.LineString(xy_arr)
+    station = np.r_[0, np.cumsum(np.linalg.norm(np.diff(xy_arr, axis=0), axis=1))]
+    curb = np.array([s["hw"] + 1.4 for s in track_samples])
 
     def merge_target_y(x: float, z: float) -> float:
-        # Keep ramp asphalt safely below mainline deck across the full curb footprint (|lat| <= 13m)
-        # so tilted quad edges on the 4.5% Yanwu Bridge uphill grade never poke through the lane.
-        _s, lat, ty = nearest_s_lat(x, z)
-        t = _smoothstep01((abs(lat) - 12.5) / 6.0)
-        return ty - 0.22 + 0.16 * t
+        # The trunk_link surface offset is 0.195..0.211 m vs 0.18 on the deck.
+        return float(np.interp(axis.project(sh.Point(x, z)), station, y_arr)) - 0.06
 
     def smooth_ys(ys_raw: np.ndarray, iters: int = 10) -> np.ndarray:
         ys = ys_raw.copy()
@@ -183,12 +177,27 @@ def build_yanwu_coastal_interchanges(track_samples: List[dict], hmap: HeightSamp
             dtype=np.float64,
         )
         ys = smooth_ys(ys_raw, iters=smooth_iters)
-        # Hard-cap any at-grade vertex inside the mainline corridor below mainline deck so
-        # Laplacian smoothing across concave sag curves never lifts ramp asphalt through the road.
-        for i in range(len(xy)):
-            _sv, lat_v, ty_v = nearest_s_lat(float(xy[i, 0]), float(xy[i, 1]))
-            if abs(lat_v) < 16.5 and abs(float(ys[i]) - ty_v) < 2.2:
-                ys[i] = min(float(ys[i]), merge_target_y(float(xy[i, 0]), float(xy[i, 1])))
+        # Walk outwards from the designed centreline tie-in BEFORE chunking.
+        # The outer edge emerges first, then the inner edge leaves the curb.
+        # Later crossings of the same viaduct are on another level.
+        points = sh.points(xy)
+        s = sh.line_locate_point(axis, points)
+        dist = sh.distance(points, axis)
+        direction = 1 if dist[0] < dist[-1] else -1
+        assert min(dist[0], dist[-1]) < 0.1
+        lateral = dist - np.interp(s, station, curb)
+        order = range(len(xy))[::direction]
+        outer = next(i for i in order if lateral[i] >= -width / 2)
+        inner = next(i for i in order if lateral[i] >= width / 2)
+        tangent = xy[outer+1] - xy[outer-1]
+        delta = xy[outer] - np.array(axis.interpolate(s[outer]).coords[0])
+        side = 1 if tangent[0]*delta[1] > tangent[1]*delta[0] else -1
+        # Match the local deck grade across the entire overlap, then ease
+        # into the engineered arch rather than releasing a hard height cap.
+        blend = np.clip((arc - arc[inner]) * direction / 90.0, 0, 1)
+        blend = blend * blend * (3 - 2 * blend)
+        deck = np.interp(s, station, y_arr) - 0.06
+        ys = deck + blend * (ys - deck)
         return {
             "id": rid,
             "name": name,
@@ -197,6 +206,7 @@ def build_yanwu_coastal_interchanges(track_samples: List[dict], hmap: HeightSamp
             "elevation": round(float(np.max(ys)), 1),
             "bridge": True,
             "preserve_y": True,
+            "merge": [outer, inner, side],
             "stub": False,
             "oneway": True,
             "pts": [[round(float(p[0]), 2), round(float(p[1]), 2)] for p in xy],
@@ -206,33 +216,33 @@ def build_yanwu_coastal_interchanges(track_samples: List[dict], hmap: HeightSamp
     out: List[dict] = []
 
     # --- 1. Yanwu Interchange Ramp 1: NW Yanwu Bridge -> outer sea sweep -> under elevated bridge -> Yanwu Rd ---
-    # Diverges cleanly from mainline centerline just past Twin Towers start gantry (s=684m),
-    # crosses the curb at ~20 deg (triggering automatic NO ENTRY roadblock in Free Roam & Stages),
+    # Diverges cleanly from mainline centerline just past Twin Towers start gantry (s=1368m),
+    # crosses the curb at ~20 deg,
     # descends cleanly above water (y=1.95m), passes under elevated HuandaoMainTrack (y=7.60m),
-    # and climbs smoothly onto Yanwu Rd (-2025.0, 3082.4).
-    y_yanwu_r1 = hmap.sample(-2025.02, 3082.38) + 0.08
+    # and climbs smoothly onto Yanwu Rd (-4050.0, 6164.8).
+    y_yanwu_r1 = hmap.sample(-4050.04, 6164.76) + 0.08
     r1_ctrl = [
-        track_pt(698.0, 0.0),
-        track_pt(714.0, 6.2),
-        track_pt(732.0, 12.8),
-        track_pt(756.0, 19.6),
-        (-2122.5, 3119.0),
-        (-2122.0, 3140.0),
-        (-2112.5, 3155.5),
-        (-2094.0, 3162.5),
-        (-2073.5, 3156.0),
-        (-2058.5, 3142.0),
-        (-2047.5, 3122.0),
-        (-2036.0, 3102.0),
-        (-2025.02, 3082.38),
+        track_pt(1396.0, 0.0),
+        track_pt(1428.0, 6.2),
+        track_pt(1464.0, 12.8),
+        track_pt(1512.0, 19.6),
+        (-4245.0, 6238.0),
+        (-4244.0, 6280.0),
+        (-4225.0, 6311.0),
+        (-4188.0, 6325.0),
+        (-4147.0, 6312.0),
+        (-4117.0, 6284.0),
+        (-4095.0, 6244.0),
+        (-4072.0, 6204.0),
+        (-4050.04, 6164.76),
     ]
 
     def r1_elev(a: float, tot: float, x: float, z: float) -> float:
         ym = merge_target_y(x, z)
-        if a <= 44.0:
+        if a <= 88.0:
             return ym
-        if a < 158.0:
-            return ym + (1.95 - ym) * _smoothstep01((a - 44.0) / 114.0)
+        if a < 316.0:
+            return ym + (1.95 - ym) * _smoothstep01((a - 88.0) / 228.0)
         if a <= tot - 50.0:
             return 1.95
         return 1.95 + (y_yanwu_r1 - 1.95) * _smoothstep01((a - (tot - 50.0)) / 50.0)
@@ -243,33 +253,33 @@ def build_yanwu_coastal_interchanges(track_samples: List[dict], hmap: HeightSamp
     # Passes cleanly under elevated HuandaoMainTrack at y=1.95m (3.55m above sea, 4.53m below upper girder),
     # loops clockwise over the water while climbing smoothly to elevated bridge height (y=7.55m),
     # cruises cleanly outside the viaduct (+16..18m), and merges straight INTO HuandaoMainTrack's SE straight
-    # (crossing the curb at ~18 deg for a crisp NO ENTRY barricade in both Free Roam and Race Stages).
-    y_yanwu_r2 = hmap.sample(-2026.79, 3081.30) + 0.08
+    # (crossing the curb at ~18 deg; drive-area generation decides which exits to open).
+    y_yanwu_r2 = hmap.sample(-4053.58, 6162.6) + 0.08
     r2_ctrl = [
-        (-2026.79, 3081.30),
-        (-2040.5, 3099.0),
-        (-2055.0, 3118.0),
-        (-2069.0, 3136.5),
-        (-2080.5, 3147.5),
-        (-2095.5, 3151.5),
-        (-2109.0, 3144.5),
-        (-2113.5, 3132.0),
-        (-2109.0, 3120.5),
-        (-2098.5, 3115.5),
-        track_pt(816.0, 18.2),
-        track_pt(848.0, 17.6),
-        track_pt(884.0, 17.0),
-        track_pt(926.0, 16.4),
-        track_pt(966.0, 15.0),
-        track_pt(990.0, 10.6),
-        track_pt(1010.0, 4.8),
-        track_pt(1028.0, 0.0),
+        (-4053.58, 6162.6),
+        (-4081.0, 6198.0),
+        (-4110.0, 6236.0),
+        (-4138.0, 6273.0),
+        (-4161.0, 6295.0),
+        (-4191.0, 6303.0),
+        (-4218.0, 6289.0),
+        (-4227.0, 6264.0),
+        (-4218.0, 6241.0),
+        (-4197.0, 6231.0),
+        track_pt(1632.0, 18.2),
+        track_pt(1696.0, 17.6),
+        track_pt(1768.0, 18.6),
+        track_pt(1852.0, 17.6),
+        track_pt(1932.0, 15.0),
+        track_pt(1980.0, 10.6),
+        track_pt(2020.0, 4.8),
+        track_pt(2056.0, 0.0),
     ]
     r2_preview = _catmull_rom_resample(r2_ctrl, step=5.0)
     r2_arc_p = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(r2_preview[:, 0]), np.diff(r2_preview[:, 1])))])
     half_r2 = len(r2_preview) // 2
-    under_target = track_pt(846.0, 0.0)
-    over_target = track_pt(855.0, 17.4)
+    under_target = track_pt(1692.0, 0.0)
+    over_target = track_pt(1710.0, 17.4)
     a_under = float(r2_arc_p[int(np.argmin(np.hypot(r2_preview[:half_r2, 0] - under_target[0], r2_preview[:half_r2, 1] - under_target[1])))])
     a_over = float(r2_arc_p[half_r2 + int(np.argmin(np.hypot(r2_preview[half_r2:, 0] - over_target[0], r2_preview[half_r2:, 1] - over_target[1])))])
 
@@ -286,16 +296,16 @@ def build_yanwu_coastal_interchanges(track_samples: List[dict], hmap: HeightSamp
     out.append(make_ramp(127162291, "演武互通匝道", r2_ctrl, 6.8, r2_elev))
 
     # --- 3. Yanwu Interchange Ramp 3: Yanwu Rd -> NW Yanwu Bridge (land-side on-ramp) ---
-    y_yanwu_r3 = hmap.sample(-2029.25, 3078.23) + 0.08
+    y_yanwu_r3 = hmap.sample(-4058.5, 6156.46) + 0.08
     r3_ctrl = [
-        (-2029.25, 3078.23),
-        (-2046.5, 3088.0),
-        (-2067.0, 3089.5),
-        track_pt(786.0, -18.2),
-        track_pt(756.0, -14.8),
-        track_pt(732.0, -9.0),
-        track_pt(710.0, -3.2),
-        track_pt(694.0, 0.0),
+        (-4058.5, 6156.46),
+        (-4093.0, 6176.0),
+        (-4134.0, 6179.0),
+        track_pt(1572.0, -18.2),
+        track_pt(1512.0, -14.8),
+        track_pt(1464.0, -9.0),
+        track_pt(1420.0, -3.2),
+        track_pt(1388.0, 0.0),
     ]
 
     def r3_elev(a: float, tot: float, x: float, z: float) -> float:
@@ -307,16 +317,16 @@ def build_yanwu_coastal_interchanges(track_samples: List[dict], hmap: HeightSamp
     out.append(make_ramp(1178645237, "演武互通匝道", r3_ctrl, 7.6, r3_elev))
 
     # --- 4. Yanwu Interchange Ramp 4: SE Yanwu Bridge -> Yanwu Rd (land-side off-ramp) ---
-    y_yanwu_r4 = hmap.sample(-2022.96, 3083.13) + 0.08
+    y_yanwu_r4 = hmap.sample(-4045.92, 6166.26) + 0.08
     r4_ctrl = [
-        track_pt(1028.0, 0.0),
-        track_pt(1008.0, -5.2),
-        track_pt(986.0, -11.4),
-        track_pt(960.0, -16.2),
-        track_pt(922.0, -18.8),
-        (-2019.0, 3123.0),
-        (-2028.0, 3105.0),
-        (-2022.96, 3083.13),
+        track_pt(2056.0, 0.0),
+        track_pt(2016.0, -5.2),
+        track_pt(1972.0, -11.4),
+        track_pt(1920.0, -16.2),
+        track_pt(1844.0, -18.8),
+        (-4038.0, 6246.0),
+        (-4056.0, 6210.0),
+        (-4045.92, 6166.26),
     ]
 
     def r4_elev(a: float, tot: float, x: float, z: float) -> float:
@@ -328,23 +338,23 @@ def build_yanwu_coastal_interchanges(track_samples: List[dict], hmap: HeightSamp
     out.append(make_ramp(1178645234, "演武互通匝道", r4_ctrl, 7.2, r4_elev))
 
     # --- 5. Chenggong Interchange Flyover A: NW Yanwu Bridge -> sea climb -> flyover OVER bridge -> Chenggong Ave ---
-    y_cg_a_end = hmap.sample(-2287.48, 2597.64) + 0.35
+    y_cg_a_end = hmap.sample(-4574.96, 5195.28) + 0.35
     cg_a_ctrl = [
-        track_pt(52.0, 0.0),
-        track_pt(74.0, 6.0),
-        track_pt(96.0, 12.6),
-        track_pt(130.0, 16.4),
-        track_pt(182.0, 18.2),
-        (-2444.0, 2624.0),
-        (-2422.0, 2644.0),
-        (-2395.0, 2654.0),
-        (-2368.0, 2645.0),
-        (-2330.0, 2623.0),
-        (-2287.48, 2597.64),
+        track_pt(104.0, 0.0),
+        track_pt(148.0, 6.0),
+        track_pt(192.0, 12.6),
+        track_pt(260.0, 16.4),
+        track_pt(364.0, 18.2),
+        (-4888.0, 5248.0),
+        (-4844.0, 5288.0),
+        (-4790.0, 5308.0),
+        (-4736.0, 5290.0),
+        (-4660.0, 5246.0),
+        (-4574.96, 5195.28),
     ]
     cg_a_prev = _catmull_rom_resample(cg_a_ctrl, step=6.0)
     cg_a_arc = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(cg_a_prev[:, 0]), np.diff(cg_a_prev[:, 1])))])
-    cg_a_cross = track_pt(228.0, 0.0)
+    cg_a_cross = track_pt(456.0, 0.0)
     a_cga_cross = float(cg_a_arc[int(np.argmin(np.hypot(cg_a_prev[:, 0] - cg_a_cross[0], cg_a_prev[:, 1] - cg_a_cross[1])))])
 
     def cg_a_elev(a: float, tot: float, x: float, z: float) -> float:
@@ -357,26 +367,27 @@ def build_yanwu_coastal_interchanges(track_samples: List[dict], hmap: HeightSamp
             return 9.4
         return 9.4 + (y_cg_a_end - 9.4) * _smoothstep01((a - (a_cga_cross + 16.0)) / max(tot - (a_cga_cross + 16.0), 1.0))
 
-    out.append(make_ramp(177861882, "成功大道互通匝道", cg_a_ctrl, 7.6, cg_a_elev, step=6.0))
+    cg_a = make_ramp(177861882, "成功大道互通匝道", cg_a_ctrl, 7.6, cg_a_elev, step=6.0)
+    out.append(cg_a)
 
     # --- 6. Chenggong Interchange Flyover B: Chenggong Ave -> upper flyover OVER Flyover A & bridge -> sea merge SE ---
-    y_cg_b_start = hmap.sample(-2292.71, 2594.51) + 0.35
+    y_cg_b_start = hmap.sample(-4585.42, 5189.02) + 0.35
     cg_b_ctrl = [
-        (-2292.71, 2594.51),
-        (-2335.0, 2612.0),
-        (-2365.0, 2628.0),
-        (-2392.0, 2652.0),
-        (-2404.0, 2678.0),
-        track_pt(308.0, 18.0),
-        track_pt(364.0, 17.6),
-        track_pt(424.0, 16.2),
-        track_pt(452.0, 12.2),
-        track_pt(474.0, 6.0),
-        track_pt(496.0, 0.0),
+        (-4585.42, 5189.02),
+        (-4670.0, 5224.0),
+        (-4730.0, 5256.0),
+        (-4784.0, 5304.0),
+        (-4827.0, 5348.0),
+        track_pt(616.0, 18.0),
+        track_pt(728.0, 19.2),
+        track_pt(848.0, 17.4),
+        track_pt(904.0, 12.2),
+        track_pt(948.0, 6.0),
+        track_pt(992.0, 0.0),
     ]
     cg_b_prev = _catmull_rom_resample(cg_b_ctrl, step=6.0)
     cg_b_arc = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(cg_b_prev[:, 0]), np.diff(cg_b_prev[:, 1])))])
-    cg_b_cross = track_pt(270.0, 0.0)
+    cg_b_cross = track_pt(524.0, 0.0)
     a_cgb_cross = float(cg_b_arc[int(np.argmin(np.hypot(cg_b_prev[:, 0] - cg_b_cross[0], cg_b_prev[:, 1] - cg_b_cross[1])))])
 
     def cg_b_elev(a: float, tot: float, x: float, z: float) -> float:
@@ -389,63 +400,76 @@ def build_yanwu_coastal_interchanges(track_samples: List[dict], hmap: HeightSamp
             return ym
         return 13.6 + (ym - 13.6) * _smoothstep01((a - (a_cgb_cross + 16.0)) / max((tot - 48.0) - (a_cgb_cross + 16.0), 1.0))
 
-    out.append(make_ramp(177861933, "成功大道互通匝道", cg_b_ctrl, 7.6, cg_b_elev, step=6.0))
+    cg_b = make_ramp(177861933, "成功大道互通匝道", cg_b_ctrl, 7.6, cg_b_elev, step=6.0)
+    out.append(cg_b)
+
+    # On the city bank each land ramp shares pavement with its flyover
+    # before peeling away towards the two ends of connector 127162536.
+    line_a, line_b = [sh.LineString(np.column_stack((r["pts"], r["ys"]))) for r in (cg_a, cg_b)]
 
     # --- 7. Chenggong Land Ramp SE (106281064): Chenggong Ave -> flush SE merge onto Yanwu Bridge ---
-    y_cg_se_start = hmap.sample(-2287.48, 2597.64) + 0.35
     cg_se_ctrl = [
-        (-2287.48, 2597.64),
-        (-2328.2, 2623.2),
-        (-2362.1, 2646.2),
-        (-2381.9, 2671.3),
-        (-2384.9, 2688.0),
-        (-2376.0, 2716.0),
-        track_pt(352.0, -16.8),
-        track_pt(380.0, -12.0),
-        track_pt(404.0, -5.6),
-        track_pt(426.0, 0.0),
+        (-4574.96, 5195.28),
+        (-4656.4, 5246.4),
+        (-4724.2, 5292.4),
+        (-4763.8, 5342.6),
+        (-4769.8, 5376.0),
+        (-4752.0, 5432.0),
+        track_pt(704.0, -16.8),
+        track_pt(760.0, -12.0),
+        track_pt(808.0, -5.6),
+        track_pt(852.0, 0.0),
     ]
 
     def cg_se_elev(a: float, tot: float, x: float, z: float) -> float:
         ym = merge_target_y(x, z)
         if a >= tot - 56.0:
             return ym
-        return y_cg_se_start + (ym - y_cg_se_start) * _smoothstep01(a / max(tot - 56.0, 1.0))
+        shared = line_a.interpolate(line_a.project(sh.Point(x, z))).z
+        connector = hmap.sample(-4749.54, 5317.44) + 0.35
+        if a < 220:
+            return shared + (connector - shared) * _smoothstep01((a - 170) / 50)
+        return connector + (ym - connector) * _smoothstep01((a - 220) / (tot - 290))
 
     out.append(make_ramp(106281064, "成功大道互通匝道", cg_se_ctrl, 7.6, cg_se_elev, step=6.0))
 
     # --- 8. Chenggong Land Ramp NW (127162577): Chenggong Ave -> flush NW merge onto Yanwu Bridge ---
-    y_cg_nw_start = hmap.sample(-2275.83, 2584.11) + 0.35
+    y_cg_nw_start = hmap.sample(-4551.66, 5168.22) + 0.35
     cg_nw_ctrl = [
-        (-2275.83, 2584.11),
-        (-2318.6, 2603.1),
-        (-2363.4, 2620.2),
-        (-2398.3, 2625.6),
-        (-2422.2, 2614.7),
-        track_pt(174.0, -16.8),
-        track_pt(148.0, -12.0),
-        track_pt(126.0, -5.6),
-        track_pt(106.0, 0.0),
+        (-4551.66, 5168.22),
+        (-4637.2, 5206.2),
+        (-4726.8, 5240.4),
+        (-4796.6, 5251.2),
+        (-4844.4, 5229.4),
+        track_pt(348.0, -16.8),
+        track_pt(296.0, -12.0),
+        track_pt(252.0, -5.6),
+        track_pt(212.0, 0.0),
     ]
 
     def cg_nw_elev(a: float, tot: float, x: float, z: float) -> float:
         ym = merge_target_y(x, z)
         if a >= tot - 56.0:
             return ym
-        return y_cg_nw_start + (ym - y_cg_nw_start) * _smoothstep01(a / max(tot - 56.0, 1.0))
+        shared = line_b.interpolate(line_b.project(sh.Point(x, z))).z
+        shared += (y_cg_nw_start - shared) * (1 - _smoothstep01(a / 45))
+        connector = hmap.sample(-4796.65, 5251.11) + 0.35
+        if a < 258:
+            return shared + (connector - shared) * _smoothstep01((a - 155) / 103)
+        return connector + (ym - connector) * _smoothstep01((a - 268) / (tot - 328))
 
     out.append(make_ramp(127162577, "成功大道互通匝道", cg_nw_ctrl, 7.6, cg_nw_elev, step=6.0))
 
-    # --- 9. Yanwu Bridge continuous coastal backdrop for Race Stages (s = 0..1345m) ---
-    # Split into 5 overlapping ~270m spans so every chunk streams its own local viaduct cleanly.
+    # --- 9. Yanwu Bridge continuous coastal backdrop for Race Stages (s = 0..2690m) ---
+    # Split into 5 overlapping ~540m spans so every chunk streams its own local viaduct cleanly.
     # Skipped in Free Roam (HuandaoMainTrack builds the full 22m ring road) and dynamically
     # clipped around active Race Stages so un-raced halves of Yanwu Bridge never vanish into the sea.
     backdrop_spans = [
-        (9000900, 0.0, 276.0),
-        (9000901, 270.0, 546.0),
-        (9000902, 540.0, 816.0),
-        (9000903, 810.0, 1086.0),
-        (9000904, 1080.0, 1345.0),
+        (9000900, 0.0, 552.0),
+        (9000901, 540.0, 1092.0),
+        (9000902, 1080.0, 1632.0),
+        (9000903, 1620.0, 2172.0),
+        (9000904, 2160.0, 2690.0),
     ]
     for bid, s0, s1 in backdrop_spans:
         n_pts = max(4, int(round((s1 - s0) / 6.0)))
@@ -515,19 +539,17 @@ def build_wenping_interchange(hmap: HeightSampler) -> List[dict]:
 
     # 1. Chenggong Ave Southbound (Wucun Tunnel hillside -> Wanshishan Tunnel hillside)
     sb_ctrl = [
-        (-882.0, 1560.0),
-        (-891.1, 1565.9),
-        (-912.0, 1578.6),
-        (-928.5, 1588.6),
-        (-948.2, 1602.4),
-        (-972.0, 1625.7),
-        (-988.2, 1647.1),
-        (-999.2, 1667.3),
-        (-1007.5, 1683.9),
-        (-1011.5, 1692.0),
+        (-1782.2, 3131.8),
+        (-1824.0, 3157.2),
+        (-1857.0, 3177.2),
+        (-1896.4, 3204.8),
+        (-1944.0, 3251.4),
+        (-1976.4, 3294.2),
+        (-1998.4, 3334.6),
+        (-2015.0, 3367.8),
     ]
-    sb_y0 = 18.8
-    sb_y1 = 23.0
+    sb_y0 = 37.6
+    sb_y1 = 46.0
     out.append(
         make_viaduct(
             177694982,
@@ -542,19 +564,17 @@ def build_wenping_interchange(hmap: HeightSampler) -> List[dict]:
 
     # 2. Chenggong Ave Northbound (Wanshishan Tunnel hillside -> Wucun Tunnel hillside)
     nb_ctrl = [
-        (-1002.0, 1689.5),
-        (-997.7, 1680.3),
-        (-990.0, 1663.6),
-        (-978.0, 1648.0),
-        (-964.2, 1632.0),
-        (-941.2, 1609.8),
-        (-924.5, 1596.1),
-        (-909.8, 1586.0),
-        (-887.8, 1574.1),
-        (-878.5, 1568.2),
+        (-1995.4, 3360.6),
+        (-1980.0, 3327.2),
+        (-1956.0, 3296.0),
+        (-1928.4, 3264.0),
+        (-1882.4, 3219.6),
+        (-1849.0, 3192.2),
+        (-1819.6, 3172.0),
+        (-1775.6, 3148.2),
     ]
-    nb_y0 = 21.6
-    nb_y1 = 18.5
+    nb_y0 = 43.2
+    nb_y1 = 37.0
     out.append(
         make_viaduct(
             177694985,
@@ -569,24 +589,24 @@ def build_wenping_interchange(hmap: HeightSampler) -> List[dict]:
 
     # 3. Wenping Interchange Upper Flyover Ramp (Houdixi/ramp -> Wanshishan Tunnel merge)
     ramp_ctrl = [
-        (-1036.4, 1603.5),
-        (-1028.5, 1610.2),
-        (-1021.7, 1616.0),
-        (-1012.1, 1621.9),
-        (-1004.1, 1628.2),
-        (-996.3, 1639.7),
-        (-997.9, 1647.3),
-        (-1004.4, 1663.4),
-        (-1006.9, 1671.4),
-        (-1005.7, 1680.4),
+        (-2072.8, 3207.0),
+        (-2057.0, 3220.4),
+        (-2043.4, 3232.0),
+        (-2024.2, 3243.8),
+        (-2008.2, 3256.4),
+        (-1992.6, 3279.4),
+        (-1995.8, 3294.6),
+        (-2008.8, 3326.8),
+        (-2013.8, 3342.8),
+        (-2011.4, 3360.8),
     ]
     rm_y0 = hmap.sample(*ramp_ctrl[0]) + 0.10
     rm_y1 = hmap.sample(*ramp_ctrl[-1]) + 0.12
 
     def ramp_elev(a: float, tot: float) -> float:
-        if a <= 52.0:
-            return rm_y0 + (21.5 - rm_y0) * _smoothstep01(a / 52.0)
-        return 21.5 + (rm_y1 - 21.5) * _smoothstep01((a - 52.0) / max(tot - 52.0, 1.0))
+        if a <= 104.0:
+            return rm_y0 + (43.0 - rm_y0) * _smoothstep01(a / 104.0)
+        return 43.0 + (rm_y1 - 43.0) * _smoothstep01((a - 104.0) / max(tot - 104.0, 1.0))
 
     out.append(
         make_viaduct(
@@ -621,7 +641,7 @@ def resample_with_terrain(
             t = s / segs
             out_pts.append((round(x1 + (x2 - x1) * t, 2), round(z1 + (z2 - z1) * t, 2)))
     if not is_bridge:
-        ys = [round(hmap.sample(x, z), 2) for x, z in out_pts]
+        ys = [round(hmap.sample(x, z), 2) if hmap else 0.0 for x, z in out_pts]
         return out_pts, ys
     # Bridges smoothly span between end terrain heights while clearing valleys/water
     y0 = hmap.sample(out_pts[0][0], out_pts[0][1])
@@ -636,11 +656,520 @@ def resample_with_terrain(
         ys.append(round(max(ground_y + 0.35, span_y + bump), 2))
     return out_pts, ys
 
-# Center reference near center of Xiamen Island
-REF_LAT = 24.492
-REF_LON = 118.126
-METERS_PER_DEG_LAT = 110760.0
-METERS_PER_DEG_LON = 111320.0 * math.cos(math.radians(REF_LAT))
+
+def align_northern_bridges(roads: List[dict], hmap: HeightSampler) -> None:
+    """Give the northern viaducts their OSM levels, including across way splits.
+
+    DEM is a ground datum. A separate arch per way used to drop a flyover
+    back into the lower street every time its OSM ID changed. Propagate a
+    maximum 10% approach grade along connected roads only, never across an
+    XZ intersection. The southern stage and tunnel profiles are independent.
+    """
+    adjacent = defaultdict(list)
+    deck = {}
+    for road in roads:
+        if road["class"] in ("apron", "taxiway", "runway"):
+            continue
+        pts = road["pts"]
+        for a, b in zip(pts, pts[1:]):
+            if max(a[1], b[1]) < 0:
+                loss = math.dist(a, b) * 0.10
+                adjacent[a].append((b, loss))
+                adjacent[b].append((a, loss))
+        if road["bridge"] and max(p[1] for p in pts) < -300:
+            for pt in pts:
+                target = hmap.sample(*pt) + road["elevation"]
+                deck[pt] = max(deck.get(pt, 0), target)
+    queue = [(-height, pt) for pt, height in deck.items()]
+    heapq.heapify(queue)
+    while queue:
+        neg_y, pt = heapq.heappop(queue)
+        if -neg_y < deck[pt]:
+            continue
+        for neighbour, loss in adjacent[pt]:
+            height = -neg_y - loss
+            if height > deck.get(neighbour, 0):
+                deck[neighbour] = height
+                heapq.heappush(queue, (-height, neighbour))
+    for road in roads:
+        for i, pt in enumerate(road["pts"]):
+            if pt in deck:
+                road["ys"][i] = max(road["ys"][i], round(deck[pt], 2))
+
+
+def limit_street_grades(roads):
+    """Carve DEM spikes without welding flyovers to the street below.
+
+    Propagate only along shared road nodes. Lowering the high side keeps
+    existing tunnel clearances and does not raise an approach through a deck.
+    """
+    streets = [r for r in roads if not r["bridge"] and r["class"] not in ("runway", "apron", "taxiway")]
+    heights = {}
+    edges = defaultdict(list)
+    for road in streets:
+        for pt, y in zip(road["pts"], road["ys"]):
+            heights[pt] = min(y, heights.get(pt, y))
+        for a, b in zip(road["pts"], road["pts"][1:]):
+            rise = 0.175 * math.dist(a, b)
+            edges[a].append((b, rise))
+            edges[b].append((a, rise))
+    queue = [(y, p) for p, y in heights.items()
+             if any(y + rise < heights[q] for q, rise in edges[p])]
+    heapq.heapify(queue)
+    while queue:
+        y, p = heapq.heappop(queue)
+        if y > heights[p]:
+            continue
+        for q, rise in edges[p]:
+            if y + rise < heights[q]:
+                heights[q] = y + rise
+                heapq.heappush(queue, (y + rise, q))
+    for road in streets:
+        road["ys"] = [round(heights[p], 2) for p in road["pts"]]
+
+
+def fit_hubin_interchange(streets):
+    """Hubin West (OSM layer 1) passes below the two layer 2 loops
+    and above the local approaches to Hubin North. Fit game clearances
+    along complete bridge chains, including the split at the north bank.
+    """
+    roads = {r["id"]: r for r in streets}
+    lower, upper = 17.6, 25.8
+
+    def grade(wid, start, end, profile):
+        r = roads[wid]
+        s = np.r_[0., np.cumsum(np.linalg.norm(np.diff(r["pts"], axis=0), axis=1))]
+        stations = [0., *(t for t, h in profile), s[-1]]
+        levels = [r["ys"][0] if start is None else start, *(h for t, h in profile),
+                  r["ys"][-1] if end is None else end]
+        assert np.all(np.diff(stations) > 0)
+        r.update(ys=np.interp(s, stations, levels).round(2).tolist(), preserve_y=True)
+
+    grade(395908110, None, None, [(225, lower), (319, lower)])
+    grade(474170724, None, lower, [(110, lower)])
+    grade(307466292, lower, None, [(62, lower)])
+    grade(127162393, None, 23., [(110, lower), (202, lower), (424, 23.)])
+    grade(177861876, 23., None, [(35, 23.)])
+    for wid in (177861892, 177861898):
+        r = roads[wid]
+        r.update(ys=np.interp([-p[0] for p in r["pts"]],
+                              [5300, 5340, 5390, 5460], [upper, upper, upper, 23.]).round(2).tolist(),
+                 preserve_y=True)
+    grade(127162306, None, upper, [(216, upper)])
+    grade(177861890, upper, None, [(124, upper)])
+
+
+def fit_street_links(streets):
+    """Restore shared heights where bridge and portal fitting moved only one arm."""
+    roads = {r["id"]: r for r in streets}
+
+    def axis(r):
+        return sh.LineString(np.column_stack((r["pts"], r["ys"])))
+
+    # Near the western Xianyue interchange the three-lane decks are
+    # 12.8 m wide on axes only 6 m apart. Move both carriageways and
+    # their linked ramps together, tapering to the existing outer nodes.
+    for wid in (106281057, 472104818):
+        roads[wid].update(width=12.8, lanes=3)
+    shifted = {}
+    for sign, group in ((1, (472104816, 106281057, 472104829, 472104820, 128827174)),
+                        (-1, (431528750, 472104818, 128827181, 179613783))):
+        for wid in group:
+            for x, z in roads[wid]["pts"]:
+                dz = np.interp(x, [-3800, -3663, -3580, -3460, -3370, -3190],
+                               [0., 2.35, 2.1, 3.85, 3.1, 0.])
+                if dz:
+                    shifted[x, z] = (x, round(float(z + sign*dz), 2))
+    for r in streets:
+        r["pts"] = [shifted.get(tuple(p), p) for p in r["pts"]]
+        for key in ("prev", "next"):
+            if key in r:
+                r[key] = shifted.get(tuple(r[key]), r[key])
+
+    # Single-lane branches running beside the Chenggong frontage road.
+    # Keep the rising outside lane clear until the bridge has headroom.
+    for wid in (761103010, 761103014, 474164518):
+        roads[wid].update(width=5.6, lanes=1)
+    for wid in (761103010, 761103019):
+        r = roads[wid]
+        for i, (x, z) in enumerate(r["pts"]):
+            shift = np.interp(z, [-1320, -1255, -1238, -1220], [0., 2.35, .8, 0.])
+            r["pts"][i] = (round(float(x-shift), 2), z)
+
+    # Xianyue, Chenggong and Huoju North: the slip road shares the crown of the
+    # viaduct until the full width of the two pavements has separated.
+    for main, slip, step in ((472104816, 472104829, -1), (431528750, 474164510, -1),
+                             (472104816, 472104820, -1), (431528750, 128827181, 1),
+                             (472104816, 128827174, -1), (431528750, 179613783, 1),
+                             (177498688, 761103010, 1), (761103010, 761103014, 1),
+                             (773644008, 773644012, 1)):
+        trunk, link = roads[main], roads[slip]
+        line = axis(trunk)
+        for i, xy in enumerate(link["pts"][::step]):
+            p = sh.Point(xy)
+            gap = line.distance(p) - (trunk["width"] + link["width"])*.5
+            if gap > 2. or (i == len(link["pts"])-1 and slip not in (472104820, 128827181)):
+                break
+            j = i if step == 1 else -1-i
+            blend = _smoothstep01((gap + .5) / 2.5)
+            y = line.interpolate(line.project(p)).z
+            link["ys"][j] = round(y + (link["ys"][j]-y)*blend, 2)
+
+    # At the east end of Xianyue, wide default ribbons put two ramps
+    # underneath their own elevated road. Give each a single lane between
+    # the through lanes and frontage road before starting the descent.
+    for wid in (129281109, 129281164, 106281060):
+        roads[wid].update(width=9.2, lanes=2)
+    frontage = roads[129281109]
+    for i, (x, z) in enumerate(frontage["pts"]):
+        shift = np.interp(x, [2469, 2517, 2570, 2600, 2650], [0., 2.7, 3.6, 3.6, 0.])
+        frontage["pts"][i] = (x, round(float(z-shift), 2))
+    side = roads[281268634]["pts"]
+    side[-1] = min(frontage["pts"], key=lambda p: math.dist(p, side[-1]))
+    for main, slip, surface, step in ((177694926, 129281183, 129281109, 1),
+                                      (177861873, 129281192, 129281164, -1)):
+        upper, lower, link = axis(roads[main]), axis(roads[surface]), roads[slip]
+        link.update(width=5.6, lanes=1, bridge=True, preserve_y=True)
+        pts = link["pts"][::step]
+        d = np.r_[0., np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
+        levels = [upper.interpolate(upper.project(sh.Point(pts[2]))).z,
+                  lower.interpolate(lower.project(sh.Point(pts[-3]))).z]
+        for i, (xy, s) in enumerate(zip(pts, d)):
+            p = sh.Point(xy)
+            top = upper.interpolate(upper.project(p))
+            bottom = lower.interpolate(lower.project(p))
+            j = i if step == 1 else -1-i
+            if i and i < len(pts)-1:
+                offset = min(1., s/32., (d[-1]-s)/28.)
+                z = top.y - step*8.15
+                if d[-1]-s < 28:
+                    z = bottom.y + offset*(z-bottom.y)
+                else:
+                    z = top.y + offset*(z-top.y)
+                link["pts"][j] = (xy[0], round(z, 2))
+            if i <= 2:
+                y = top.z
+            elif i >= len(pts)-3:
+                y = bottom.z
+            else:
+                y = np.interp(s, [d[2], d[-3]], levels)
+            link["ys"][j] = round(float(y), 2)
+
+    # One block south of Huoju East. Hold the underground passage level
+    # through the T and ease the three surface approaches into it.
+    north, west, south = (roads[k] for k in (1449314187, 1451413303, 1586866166))
+    h = north["ys"][-1]
+    for r, i in ((north, -2), (west, -1)):
+        r["ys"][i-2:i] = [round(h+4.25, 2), round(h+1.9, 2)]
+        r["ys"][i] = h
+        p, q = np.asarray(r["pts"][i]), np.asarray(r["pts"][i-1])
+        pad = p + (q-p)*(5.5/math.dist(p, q))
+        if "portal_nodes" in r:
+            r["portal_nodes"] = [j + (j >= len(r["pts"])+i) for j in r["portal_nodes"]]
+        r["pts"].insert(i, tuple(pad.round(2).tolist()))
+        r["ys"].insert(i, h)
+    south["ys"][2] = round(h+2.75, 2)
+    for wid in (715353451, 1449314190):
+        r = roads[wid]
+        r["ys"][2] = round(r["ys"][0]+2.75, 2)
+
+
+def grade_street_junctions(streets, bores, stages, coast):
+    """Give ordinary at-grade intersections a short shared landing.
+
+    The DEM agrees at the shared node but not across the width of a sloping
+    street. Fit the touching arms together. Keep the engineered corridors,
+    tunnel roofs, bridge approaches and isolated XZ crossings untouched.
+    """
+    blocked = [sh.LineString(r["pts"]) for r in bores]
+    blocked += [sh.LineString(np.asarray(s["pts"])[:, [0, 2]]) for s in stages]
+    blocked.append(sh.LineString([(p["x"], p["z"]) for p in coast]))
+    ordinary = []
+    for r in streets:
+        if (r["bridge"] or r.get("preserve_y") or r.get("portal_nodes") or "merge" in r
+                or "abutment" in r or "shared_left" in r or "mouths" in r
+                or r["class"] in ("runway", "apron", "taxiway")):
+            blocked.append(sh.LineString(r["pts"]))
+        else:
+            ordinary.append(r)
+    index = sh.STRtree(blocked)
+    arms = defaultdict(list)
+    for r in ordinary:
+        for i, p in enumerate(r["pts"]):
+            for j in (i-1, i+1):
+                if 0 <= j < len(r["pts"]):
+                    arms[(*p, r["ys"][i])].append((r, i, j))
+    pads = {}
+    count = 0
+    for (x, z, _), branches in arms.items():
+        p = (x, z)
+        if len(branches) < 3 or index.query(sh.Point(p), "dwithin", distance=48).size:
+            continue
+        vectors = np.asarray([r["pts"][j] for r, i, j in branches])-p
+        length = np.linalg.norm(vectors, axis=1)
+        unit = vectors/length[:, None]
+        sine = np.sqrt(np.maximum(0, 1-(unit @ unit.T)**2))
+        width = np.array([r["width"]*.5 for r, i, j in branches])
+        reach = np.where(sine > .45, (width+.6)/np.maximum(sine, .6), 0).max(1)
+        slopes = np.array([abs(r["ys"][i]-r["ys"][j]) for r, i, j in branches])/length
+        if np.max(slopes*np.minimum(length, reach)) < .22:
+            continue
+        count += 1
+        for (r, i, j), d in zip(branches, reach):
+            if d:
+                pads[r["id"], i, j] = min(d, 12.)
+
+    # Insert the edge of each landing on the original centreline. Short
+    # stretches between two nearby junctions share one continuous landing.
+    graph = defaultdict(list)
+    initial = {}
+    for r in ordinary:
+        pts, ys = r["pts"], r["ys"]
+        out = [(*pts[0], ys[0])]
+        initial[out[0]] = ys[0]
+        for i, (p, q) in enumerate(zip(pts, pts[1:])):
+            length = math.dist(p, q)
+            a = pads.get((r["id"], i, i+1), 0.)
+            b = pads.get((r["id"], i+1, i), 0.)
+            stops = [d for d in (a, length-b) if 1 < d < length-1] if length-a-b > 1 else []
+            last = 0.
+            for d in stops+[length]:
+                v = tuple(q) if d == length else tuple(round(x+(y-x)*d/length, 2) for x, y in zip(p, q))
+                v = (*v, ys[i+1] if d == length else ys[i]+(ys[i+1]-ys[i])*d/length)
+                u = out[-1]
+                flat = last < a or d > length-b
+                # Preserve the existing grade budget on the rest of the hill.
+                rise = (.006 if flat else .176) * math.dist(u[:2], v[:2])
+                graph[u].append((v, rise))
+                graph[v].append((u, rise))
+                initial[v] = v[2]
+                out.append(v)
+                last = d
+        r["pts"] = out
+
+    # Propagate both the uphill and downhill constraints. Their midpoint
+    # reduces cuts on one side and fill on the other. Do not displace a
+    # protected junction or a crossing that already has separate levels.
+    def envelope(sign):
+        h = {v: sign*y for v, y in initial.items()}
+        heap = [(h[p], p) for p in h if any(h[p]+rise < h[q] for q, rise in graph[p])]
+        heapq.heapify(heap)
+        while heap:
+            y, p = heapq.heappop(heap)
+            if y > h[p]:
+                continue
+            for q, rise in graph[p]:
+                if y+rise < h[q]:
+                    h[q] = y+rise
+                    heapq.heappush(heap, (h[q], q))
+        return h
+
+    lo, hi = envelope(1), envelope(-1)
+    for p, y in initial.items():
+        target = .5*(lo[p]-hi[p])
+        if abs(target-y) > .005:
+            gap = index.geometries[index.nearest(sh.Point(p[:2]))].distance(sh.Point(p[:2]))
+            initial[p] += np.clip(target-y, -1.5, 1.5)*_smoothstep01((gap-25)/20)
+    # Tapering near protected areas can steepen a neighbouring span.
+    # Propagate the remaining budget back towards the original profile.
+    for sign in (1, -1):
+        queue = [(sign*y, p) for p, y in initial.items() if graph[p]]
+        heapq.heapify(queue)
+        while queue:
+            y, p = heapq.heappop(queue)
+            if y > sign*initial[p]:
+                continue
+            for q, _ in graph[p]:
+                rise = max(abs(q[2]-p[2]), .176*math.dist(p[:2], q[:2]))
+                limit = max(y+rise, sign*q[2])
+                if sign*initial[q] > limit:
+                    initial[q] = sign*limit
+                    heapq.heappush(queue, (limit, q))
+    for r in ordinary:
+        r["ys"] = [round(float(initial[p]), 2) for p in r["pts"]]
+        r["pts"] = [p[:2] for p in r["pts"]]
+    print(f"Graded {count} street junctions outside the race and bridge corridors")
+
+
+def fit_chenggong_forks(roads):
+    """Keep both forks level across the gore and clear of the roads below."""
+    by_id = {r["way_id"]: r for r in roads}
+    # The southbound fork is 34 m farther inland. Follow its lower
+    # landing with BOTH main decks before the climb over Siming South.
+    east, west = by_id[127162482], by_id[179613788]
+    line = sh.LineString(east["pts"])
+    fork = line.project(sh.Point(west["pts"][-1]))
+    dist = np.r_[0., np.cumsum(np.linalg.norm(np.diff(east["pts"], axis=0), axis=1))]
+    east["ys"][:7] = np.interp(dist[:7], [0., fork, 50., 80., dist[6]],
+                               [east["ys"][0], west["ys"][-1], 13.82, 16.35, east["ys"][6]]).round(2).tolist()
+    west["ys"][:-1] = np.interp(sh.line_locate_point(line, sh.points(west["pts"][:-1])),
+                                dist, east["ys"]).round(2).tolist()
+    for main, slip, step in ((127162482, 127162514, 1), (179613788, 179613785, -1)):
+        trunk, branch = by_id[main], by_id[slip]
+        axis = sh.LineString(np.column_stack((trunk["pts"], trunk["ys"])))
+        pts = np.asarray(branch["pts"][::step])
+        arc = np.r_[0, np.linalg.norm(np.diff(pts, axis=0), axis=1).cumsum()]
+        # On the return side the lower ramp used to run into the edge
+        # of the upper deck before there was headroom to pass underneath.
+        if step < 0:
+            tangent = np.gradient(pts, axis=0)
+            normal = tangent[:, ::-1] * [1, -1] / np.linalg.norm(tangent, axis=1)[:, None]
+            pts += normal * np.interp(arc, [0, 35, 54, 72, 90], [0, 2.4, 2.4, 1.3, 0])[:, None]
+            branch["pts"][::step] = list(map(tuple, pts.round(2).tolist()))
+        join = 34.0 if step > 0 else 48.0
+        for i, (p, d) in enumerate(zip(pts, arc)):
+            if d >= join + 36:
+                break
+            j = i if step > 0 else -1-i
+            shared = axis.interpolate(axis.project(sh.Point(p))).z
+            blend = _smoothstep01((d - join) / 36)
+            branch["ys"][j] = round(shared + (branch["ys"][j] - shared) * blend, 2)
+
+    # The two carriageways of Siming South Road intersect each slip road
+    # on the ground. Share a short landing across the entire junction,
+    # including the far edges of the two transverse asphalt ribbons.
+    siming = {p for road in roads if road["name"] == "思明南路" for p in road["pts"]}
+    for wid in (127162548, 179613769):
+        link = by_id[wid]
+        nodes = [(p, h) for p, h in zip(link["pts"], link["ys"]) if p in siming]
+        assert len(nodes) == 2, "Check the slip road crossing on Siming South Road"
+        crossing = np.mean([p for p, h in nodes], axis=0)
+        y = sum(h for p, h in nodes) / len(nodes)
+        for road in roads:
+            if road["bridge"] or not any(math.dist(p, crossing) < 34 for p in road["pts"]):
+                continue
+            for i, p in enumerate(road["pts"]):
+                weight = _smoothstep01((math.dist(p, crossing) - 18) / 16)
+                road["ys"][i] = round(y + (road["ys"][i] - y) * weight, 2)
+
+
+def fit_dongdu_forks(roads):
+    """Fit the four one-way links on the Dongdu overpass to one longitudinal grade."""
+    by_id = {r["way_id"]: r for r in roads}
+    east, west = by_id[179613790], by_id[179613789]
+    start, end = np.asarray(east["pts"])[[0, -1]]
+    axis = (end - start) / np.linalg.norm(end - start)
+    normal = axis[::-1] * [-1, 1]
+    fork = by_id[912621820]["pts"][0]
+    assert fork in west["pts"]
+    split = (fork - start) @ axis
+    # Clear S6 including its tall collision walls and ease into both abutments.
+    east["ys"][-1] = by_id[912621818]["ys"][-1] = by_id[179613759]["ys"][0] = 23.45
+    west["ys"][0] = by_id[127162264]["ys"][-1] = 23.7
+    for wid in (179613759, 127162264):
+        by_id[wid].update(lanes=1, width=5.4)
+    # Each ramp occupies a single lane before the two pairs of forks
+    # converge. Keep a clear central barrier and both shared OSM nodes.
+    # Offsets in metres from the eastbound chord, indexed west to east.
+    profiles = {
+        179613790: (2.45, 6.05, 6.75, 4.75),
+        912621818: (8.2, 10.8, 10.9, 7.0),
+        912621820: (-4.45, -0.85, -0.15, -2.15),
+        179613789: (-9.2, -5.6, -4.6, -2.9),
+    }
+    for wid, offsets in profiles.items():
+        r = by_id[wid]
+        p = np.asarray(r["pts"])
+        s = (p - start) @ axis
+        # The westbound through lane continues past the other three links.
+        lo = np.flatnonzero(s < 0)[0] if wid == 912621820 else np.argmin(s)
+        hi = r["pts"].index(fork) if wid == 179613789 else np.argmax(s)
+        offset = (p - start) @ normal
+        if wid == 912621820:
+            offset[lo] = -7.0
+        between = (s >= s[lo]) & (s <= s[hi])
+        offset[between] = np.interp(s[between], [s[lo], 16, 65, 94, 125, s[hi]],
+                                    [offset[lo], *offsets, offset[hi]])
+        p[between] = start + s[between, None]*axis + offset[between, None]*normal
+        r["pts"] = list(map(tuple, p.round(2).tolist()))
+        r.update(width=5.4, preserve_y=True)
+        grade_s = [s[lo], 60, 100, split]
+        grade_y = [r["ys"][lo], 16.75, 20.65, 22.95]
+        end_idx = np.argmax(s)
+        if s[end_idx] > split:
+            grade_s.append(s[end_idx])
+            grade_y.append(r["ys"][end_idx])
+        for i in np.flatnonzero(s >= s[lo]):
+            r["ys"][i] = round(float(np.interp(s[i], grade_s, grade_y)), 2)
+    by_id[912621820]["ys"][0] = west["ys"][west["pts"].index(fork)]
+    for wid in (912621796, 912621817, 912621821, 912621822, 912621823):
+        by_id[wid].update(lanes=1, width=7.0)
+    # Keep the surface roads beside the rising decks until there is
+    # clearance below. All their original junction nodes stay in place.
+    by_id[127162572].update(lanes=2, width=9.2)
+    for wid, ids, limits in ((912621821, slice(1, 6), (14.8, 15.4, 15.5, 14.9, 10.9)),
+                             (127162572, slice(-3, -1), (-17.0, -17.0))):
+        r = by_id[wid]
+        p = np.asarray(r["pts"][ids])
+        p += (limits - (p-start) @ normal)[:, None]*normal
+        r["pts"][ids] = list(map(tuple, p.round(2).tolist()))
+    # The lower slip roads share asphalt at both ends. Seat them on
+    # a common landing until their carriageways separate.
+    for wid, section in ((127162560, slice(4, 13)), (912621821, slice(None)),
+                         (912621822, slice(None)), (912621817, slice(0, 1))):
+        r = by_id[wid]
+        r["ys"][section] = [10.51] * len(r["ys"][section])
+    by_id[127162572]["ys"][1:4] = [13.33, 13.17, 12.06]
+
+
+def fit_bridge_approaches(roads, lane_counts):
+    """Size split carriageways per direction and join the last deck to its approach."""
+    bridge_nodes = {p for r in roads if r["bridge"] for p in (r["pts"][0], r["pts"][-1])}
+    # The two successive slip roads continue alongside the Chenggong decks
+    # before joining the surface network at the far end of the interchange.
+    approaches = {127162473, 183328706, 127162478, 127162516}
+    # At the Siming South overpass the simplified centre lines approach
+    # within 7.9 m. Ease both out by up to 1.3 m to fit two 9.2 m decks
+    # and their median parapets. Keep the four junction coordinates fixed.
+    pair = [r for r in roads if r["way_id"] in (127162482, 179613788)]
+    if len(pair) == 2:
+        axes = [sh.LineString(r["pts"]) for r in pair]
+        for r, opposite in zip(pair, axes[::-1]):
+            p = np.asarray(r["pts"])
+            delta = sh.distance(sh.points(p), opposite)
+            lateral = np.clip((10.5 - delta) / 2, 0, 1.3)
+            tangent = np.gradient(p, axis=0)
+            normal = tangent[:, ::-1] * [-1, 1] / np.linalg.norm(tangent, axis=1)[:, None]
+            p += normal * lateral[:, None]
+            p[1:-1] = (p[:-2] + 2*p[1:-1] + p[2:]) / 4
+            r["pts"][1:-1] = list(map(tuple, p[1:-1].round(2).tolist()))
+        fit_chenggong_forks(roads)
+    ends = defaultdict(list)
+    for r in roads:
+        pts = r["pts"]
+        if not (r["bridge"] or r["way_id"] in approaches or
+                any(p in bridge_nodes for p in pts)):
+            continue
+        if r["oneway"]:
+            lanes = lane_counts.get(r["way_id"])
+            if not lanes and r["bridge"]:
+                lanes = 1 if r["class"].endswith("_link") else 2
+            if lanes:
+                r["width"] = round(min(r["width"], max(7.0, 2.0 + 3.6 * lanes)), 1)
+                r["lanes"] = lanes
+        for end in (0, -1):
+            if pts[end] in bridge_nodes:
+                ends[pts[end]].append((r, end))
+
+    if any(r["way_id"] == 179613790 for r in roads):
+        fit_dongdu_forks(roads)
+    for group in ends.values():
+        # OSM splits a way at the abutment. Remove the 35 cm bridge bias
+        # there, but never flatten levels which merely cross in plan.
+        low = min(r["ys"][i] for r, i in group)
+        for r, i in group:
+            if r["bridge"] and r["ys"][i] - low <= 0.40:
+                r["ys"][i] = low
+        if len(group) != 2:
+            continue
+        (a, i), (b, j) = group
+        if a["class"] == b["class"] and a["width"] == b["width"] and i != j:
+            for road, end, other in ((a, i, b), (b, j, a)):
+                road["prev" if end == 0 else "next"] = other["pts"][-2 if end == 0 else 1]
+            if a["class"] == "trunk" and a["bridge"] != b["bridge"]:
+                approach, end = (b, j) if a["bridge"] else (a, i)
+                approach["abutment"] = end
+
 
 ROAD_WIDTHS = {
     "trunk": 22.0,
@@ -651,6 +1180,12 @@ ROAD_WIDTHS = {
     "primary_link": 12.0,
     "secondary": 15.0,
     "tertiary": 13.0,
+    "secondary_link": 10.5,
+    "tertiary_link": 9.0,
+    "residential": 8.0,
+    "unclassified": 9.0,
+    "living_street": 6.5,
+    "service": 6.0,
     "runway": 36.0,
     "taxiway": 14.0,
     "apron": 16.0,
@@ -662,8 +1197,8 @@ LANDMARKS = [
     ("五缘湾", 24.5250, 118.1745, "bay"),
     ("观音山", 24.4910, 118.1915, "coast"),
     ("仙岳山", 24.4970, 118.1060, "hill"),
-    ("厦门站", 24.4682, 118.1165, "cbd"),
-    ("胡里山炮台", 24.4295, 118.1085, "fort"),
+    ("厦门站", 24.47033, 118.11110, "cbd"),
+    ("胡里山炮台", 24.43154, 118.10158, "fort"),
     ("厦门港 · 演武大桥", 24.4425, 118.0785, "home"),
     ("东渡港区", 24.5025, 118.0785, "port"),
     ("鼓浪屿", 24.4468, 118.0672, "bg_island"),
@@ -729,20 +1264,176 @@ RADAR_PLACES = [
     ("东山社", 24.46420, 118.13771, -100,  155),  # n11423294177
     ("东山水库", 24.47104, 118.13687,   65,  145),  # w253441230
     ("云顶岩", 24.46497, 118.15088,   80,    0),  # n7523722677
+    # Island neighbourhoods, transit stops and sites. OSM nodes from the same
+    # Geofabrik Fujian extract as xiamen_streets.json (2026-12-28), polygons
+    # from the local xiamen_extra and xiamen_buildings extracts.
+    ("万翔物流园", 24.554973, 118.123197, 0, 0),  # n7933339012
+    ("海堤公园", 24.552743, 118.103965, 0, 0),  # w534686043
+    ("嘉福", 24.552029, 118.111179, 0, 0),  # n8410990839
+    ("万翔商务中心", 24.550867, 118.120638, 0, 0),  # n3333949313
+    ("高崎社", 24.550565, 118.105676, 0, 0),  # n12586921915
+    ("高崎工业区", 24.547385, 118.121294, 0, 0),  # n9882846481
+    ("T4航站楼", 24.546461, 118.142086, 0, 0),  # w326732171
+    ("高崎新村", 24.545947, 118.118873, 0, 0),  # n7933344096
+    ("高崎避风坞", 24.543816, 118.101235, 0, 0),  # n7936707680
+    ("高崎", 24.540633, 118.111779, 0, 0),  # n4525575521
+    ("五缘学村", 24.539559, 118.154093, 0, 0),  # n13392842772
+    ("T3航站楼", 24.537028, 118.126327, 0, 0),  # w164670546
+    ("埭辽水库", 24.534177, 118.135360, 0, 0),  # w51807899
+    ("五通客运码头", 24.532893, 118.187182, 0, 0),  # n8410717388
+    ("围里", 24.532072, 118.141090, 0, 0),  # n12431790045
+    ("石湖山", 24.531542, 118.089084, 0, 0),  # n7615532800
+    ("高殿", 24.531008, 118.104717, 0, 0),  # n10197134528
+    ("五通会展中心", 24.530742, 118.187852, 0, 0),  # n8410724979
+    ("殿前", 24.528476, 118.111608, 0, 0),  # n4525575071
+    ("县后社", 24.528324, 118.147930, 0, 0),  # n12431790049
+    ("林后社", 24.528259, 118.131279, 0, 0),  # n10814860238
+    ("神山", 24.528073, 118.106869, 0, 0),  # n7936879716
+    ("象屿保税区", 24.527447, 118.085518, 0, 0),  # n8170336771
+    ("翔鹭花城", 24.527175, 118.098829, 0, 0),  # n8410990959
+    ("钟宅", 24.526721, 118.168212, 0, 0),  # n7089628604
+    ("寨上社", 24.526674, 118.095296, 0, 0),  # n10197134529
+    ("坂上社", 24.526486, 118.141887, 0, 0),  # n12431790046
+    ("五通灯塔公园", 24.526136, 118.186697, 0, 0),  # n8410725040
+    ("湖里创新园", 24.525585, 118.151327, 0, 0),  # n8914223656
+    ("安兜社", 24.523862, 118.131456, 0, 0),  # n10777184777
+    ("台贸中心", 24.523830, 118.101942, 0, 0),  # n1410812009
+    ("长乐村", 24.522908, 118.098130, 0, 0),  # n8478468514
+    ("凤头社", 24.522775, 118.190301, 0, 0),  # n5903076775
+    ("尚忠社", 24.522738, 118.145151, 0, 0),  # n12431790047
+    ("坂尚", 24.522030, 118.141953, 0, 0),  # n8914223654
+    ("坂美社", 24.521524, 118.177288, 0, 0),  # n13094425697
+    ("安兜", 24.520479, 118.133609, 0, 0),  # n8914223652
+    ("店里社", 24.518145, 118.184015, 0, 0),  # n13094425699
+    ("卢厝村", 24.518119, 118.143593, 0, 0),  # n4078014597
+    ("市行政服务中心", 24.517407, 118.154746, 0, 0),  # w474730603
+    ("小东山", 24.516898, 118.121019, 0, 0),  # n6449658395
+    ("枋湖", 24.516173, 118.137478, 0, 0),  # n1853735957
+    ("后浦", 24.516165, 118.109378, 0, 0),  # n13448982747
+    ("火炬园", 24.515232, 118.113614, 0, 0),  # n4525575072
+    ("竹园", 24.514678, 118.181405, 0, 0),  # n13094425698
+    ("五通", 24.514466, 118.184865, 0, 0),  # n7089628608
+    ("高林", 24.514296, 118.175157, 0, 0),  # n10197131674
+    ("海天码头", 24.514056, 118.085201, 0, 0),  # w566032838
+    ("泥金社", 24.513737, 118.188349, 0, 0),  # n13094425700
+    ("园山", 24.513071, 118.126473, 0, 0),  # w51807891
+    ("前头社", 24.512875, 118.165567, 0, 0),  # n13096715827
+    ("国际航运中心", 24.512475, 118.088851, 0, 0),  # n4992547225
+    ("枋湖文旅中心", 24.512021, 118.133789, 0, 0),  # w166429865
+    ("特区纪念馆", 24.512010, 118.091883, 0, 0),  # n13958079471
+    ("穆厝社", 24.511972, 118.152601, 0, 0),  # n12431790069
+    ("洪水头", 24.509697, 118.160822, 0, 0),  # n13095320742
+    ("高林公园", 24.508948, 118.184697, 0, 0),  # n2891287479
+    ("虎头山", 24.508733, 118.150652, 0, 0),  # w474753501
+    ("塘边", 24.508716, 118.117999, 0, 0),  # n4525575070
+    ("竹坑", 24.508173, 118.087441, 0, 0),  # n10745425512
+    ("薛岭山", 24.508170, 118.140471, 0, 0),  # w172600567
+    ("两岸金融中心", 24.508112, 118.189237, 0, 0),  # n7089628610
+    ("西潘社", 24.507318, 118.156255, 0, 0),  # n13095320741
+    ("湖里公园", 24.506928, 118.101211, 0, 0),  # w167146241
+    ("宏山新村", 24.506561, 118.146887, 0, 0),  # n4469979852
+    ("太薇山庄", 24.505642, 118.143821, 0, 0),  # n4469979853
+    ("下湖社", 24.505210, 118.160900, 0, 0),  # n13096715829
+    ("SM城市广场", 24.504565, 118.120655, 0, 0),  # n4928585120
+    ("金山", 24.503476, 118.154804, 0, 0),  # n1408187328
+    ("白果山", 24.502200, 118.126967, 0, 0),  # n4393689409
+    ("东宅", 24.502080, 118.188300, 0, 0),  # n7089628612
+    ("上湖社", 24.501472, 118.166368, 0, 0),  # n13096715831
+    ("马厝社", 24.501386, 118.178418, 0, 0),  # n13094445801
+    ("金尚公园", 24.500284, 118.144297, 0, 0),  # w559948524
+    ("后社", 24.499413, 118.151045, 0, 0),  # n13095320740
+    ("湖边水库", 24.499283, 118.157563, 0, 0),  # w51807897
+    ("濠头", 24.499163, 118.084801, 0, 0),  # n7609676790
+    ("江头公园", 24.497448, 118.125762, 0, 0),  # w166444231
+    ("洪塘", 24.496762, 118.170172, 0, 0),  # n3833672030
+    ("虎仔山", 24.496198, 118.179499, 0, 0),  # w285358315
+    ("金尚", 24.495721, 118.144706, 0, 0),  # n12341952625
+    ("江头", 24.494966, 118.133472, 0, 0),  # n7089628628
+    ("厦门古玩城", 24.494861, 118.081000, 0, 0),  # n4511819901
+    ("屿后南里", 24.494016, 118.115998, 0, 0),  # n4278380907
+    ("吕厝", 24.493747, 118.123295, 0, 0),  # n4525576415
+    ("厦门科技博物馆", 24.493390, 118.103254, 0, 0),  # w168406228
+    ("松柏湖", 24.493338, 118.119295, 0, 0),  # w1123129403
+    ("后埔", 24.492508, 118.141220, 0, 0),  # n7089628626
+    ("松柏", 24.491560, 118.111975, 0, 0),  # n4928587122
+    ("人才中心", 24.491558, 118.098511, 0, 0),  # n8914223646
+    ("蔡塘", 24.489870, 118.148311, 0, 0),  # n7089628624
+    ("育秀", 24.489210, 118.107807, 0, 0),  # n12459526169
+    ("古地石", 24.488388, 118.158921, 0, 0),  # n7089628622
+    ("莲花公园", 24.488335, 118.123435, 0, 0),  # w308994681
+    ("何厝", 24.488209, 118.187702, 0, 0),  # n7089628616
+    ("蔡塘广场", 24.487917, 118.151557, 0, 0),  # w343387729
+    ("莲花路口", 24.486567, 118.118206, 0, 0),  # n4525576429
+    ("体育中心", 24.486288, 118.101310, 0, 0),  # n7089628648
+    ("忠仑公园", 24.484971, 118.143504, 0, 0),  # w308994680
+    ("槟榔", 24.484331, 118.107330, 0, 0),  # n12459616855
+    ("香山", 24.484164, 118.194587, 0, 0),  # w151439805
+    ("龙山", 24.483437, 118.130242, 0, 0),  # w1250822697
+    ("厦门市政府", 24.482358, 118.084345, 0, 0),  # w544546692
+    ("明发商业广场", 24.481466, 118.118349, 0, 0),  # n5658937532
+    ("南湖公园", 24.481376, 118.101236, 0, 0),  # w431429156
+    ("筼筜书院", 24.481257, 118.092449, 0, 0),  # w386933254
+    ("奥林匹克博物馆", 24.480544, 118.190041, 0, 0),  # n3155877824
+    ("石村", 24.480518, 118.163269, 0, 0),  # n3145105554
+    ("滨北东渡", 24.480374, 118.075619, 0, 0),  # n2082251588
+    ("人民会堂", 24.480082, 118.085137, 0, 0),  # w160424443
+    ("加州商业广场", 24.479991, 118.153401, 0, 0),  # w253139186
+    ("岭兜一里", 24.479786, 118.172428, 0, 0),  # n3147061822
+    ("东芳山庄", 24.479292, 118.145089, 0, 0),  # n1408187255
+    ("莲前", 24.479163, 118.120375, 0, 0),  # n4069472182
+    ("莲西", 24.479148, 118.129244, 0, 0),  # n12341734965
+    ("莲坂", 24.478584, 118.112799, 0, 0),  # n4525576417
+    ("东浦公园", 24.478548, 118.124757, 0, 0),  # w652591237
+    ("潘宅", 24.477692, 118.158770, 0, 0),  # n2594853711
+    ("浦南", 24.477269, 118.120632, 0, 0),  # n13413515058
+    ("湖滨四里", 24.476573, 118.104633, 0, 0),  # n9729099571
+    ("闽南大戏院", 24.476271, 118.185298, 0, 0),  # w499101913
+    ("湖滨中学", 24.475279, 118.101237, 0, 0),  # n4059970378
+    ("东浦一里", 24.474530, 118.120529, 0, 0),  # n4059994495
+    ("前埔枢纽", 24.473971, 118.167379, 0, 0),  # n1849543674
+    ("妈祖文化广场", 24.472994, 118.186840, 0, 0),  # n8444210457
+    ("前埔南区", 24.472033, 118.167890, 0, 0),  # n2857656478
+    ("明发新城", 24.471437, 118.174328, 0, 0),  # n3842214009
+    ("前埔不夜城", 24.470279, 118.166916, 0, 0),  # w296026940
+    ("文灶", 24.470128, 118.098574, 0, 0),  # n4525577942
+    ("金榜公园", 24.469996, 118.104235, 0, 0),  # n4059994492
+    ("后江埭", 24.467340, 118.093837, 0, 0),  # n4059994491
+    ("第一码头", 24.464618, 118.067082, 0, 0),  # n1761717410
+    ("阳台山", 24.462190, 118.098422, 0, 0),  # n12341436593
+    ("河仔墘", 24.461321, 118.070115, 0, 0),  # n11510418018
+    ("中华城", 24.456225, 118.076839, 0, 0),  # n3126479345
+    ("鸿山公园", 24.449733, 118.081876, 0, 0),  # w1240771363
+    ("巡司顶", 24.447195, 118.084770, 0, 0),  # n12407822413
+    ("黄厝浴场", 24.446834, 118.158278, 0, 0),  # n13954289028
+    ("东宅坑水库", 24.445355, 118.110911, 0, 0),  # w479151621
+    ("黄厝海滨", 24.444452, 118.155203, 0, 0),  # n13954289027
+    ("华侨博物院", 24.444192, 118.085134, 0, 0),  # n4719619119
+    ("玉沙坡", 24.442948, 118.080560, 0, 0),  # n10855997472
+    ("海韵台", 24.436239, 118.143572, 0, 0),  # n12457440221
+    ("溪头下", 24.431649, 118.135520, 0, 0),  # n3133021138
+    ("珍珠湾", 24.431325, 118.110703, 0, 0),  # n659730289
+    ("五缘湾站", 24.535513, 118.161748, 0, 0),  # n7084909118
+    ("五缘湾湿地公园", 24.519612, 118.178331, 0, 0),  # n7089628606
+    ("乌石浦", 24.501522, 118.121489, 0, 0),  # n8601701154
+    ("马垅", 24.515966, 118.111969, 0, 0),  # n13448982746
+    ("塔头", 24.434476, 118.138638, 0, 0),  # n13954289026
 ]
 
 
-def project(lat: float, lon: float) -> Tuple[float, float]:
-    """Convert (lat, lon) to Godot (x, z) in 1:2 meters (+X East, -Z North)."""
-    x = (lon - REF_LON) * METERS_PER_DEG_LON * WORLD_SCALE
-    z = -(lat - REF_LAT) * METERS_PER_DEG_LAT * WORLD_SCALE
+def rounded_project(lat: float, lon: float) -> Tuple[float, float]:
+    """Convert (lat, lon) to Godot (x, z) in 1:1 meters (+X East, -Z North)."""
+    x, z = project(lat, lon)
     return (round(x, 2), round(z, 2))
 
 
 def build_radar_places() -> Dict[str, Tuple[float, float]]:
     """Fixed label centers in map space. Never move labels in response to car heading."""
-    places = {}
+    # Keep the existing road-facing anchors for the station and the fort.
+    places = {name: rounded_project(lat, lon) for name, lat, lon, kind in LANDMARKS
+              if kind not in ("home", "bg_island", "cbd", "fort")}
     for name, lat, lon, dx, dz in RADAR_PLACES:
+        if name in places:
+            raise ValueError(f"Duplicate radar place: {name}")
         x, z = project(lat, lon)
         places[name] = (round(x + dx, 2), round(z + dz, 2))
     return places
@@ -819,7 +1510,7 @@ def stitch_coastlines(elements: List[dict]) -> Tuple[List[Tuple[float, float]], 
         geom = e.get("geometry", [])
         if len(nodes) < 2 or len(geom) != len(nodes):
             continue
-        pts = [project(p["lat"], p["lon"]) for p in geom]
+        pts = [rounded_project(p["lat"], p["lon"]) for p in geom]
         nm = e.get("tags", {}).get("name", "")
         if nodes[0] == nodes[-1]:
             closed_rings.append({"pts": pts[:-1], "name": nm, "area": abs(poly_area(pts[:-1]))})
@@ -868,7 +1559,7 @@ def stitch_coastlines(elements: List[dict]) -> Tuple[List[Tuple[float, float]], 
         zs = [p[1] for p in r["pts"]]
         cx = sum(xs) / len(xs)
         cz = sum(zs) / len(zs)
-        if abs(cx) < 1500 and abs(cz) < 1500 and r["area"] > 10_000_000:
+        if abs(cx) < 3000 and abs(cz) < 3000 and r["area"] > 40_000_000:
             main_ring = r
             break
     if main_ring is None:
@@ -879,12 +1570,12 @@ def stitch_coastlines(elements: List[dict]) -> Tuple[List[Tuple[float, float]], 
     for r in closed_rings:
         if r is main_ring:
             continue
-        if r["area"] < 4000:
+        if r["area"] < 16000:
             continue
         xs = [p[0] for p in r["pts"]]
         zs = [p[1] for p in r["pts"]]
         cx, cz = sum(xs) / len(xs), sum(zs) / len(zs)
-        if abs(cx) > 5200 or abs(cz) > 5000:
+        if abs(cx) > 10400 or abs(cz) > 10000:
             continue
         spts = rdp(r["pts"] + [r["pts"][0]], SIMPLIFY_EPS_COAST)[:-1]
         if len(spts) >= 3:
@@ -901,7 +1592,7 @@ def stitch_relation_outers(relation_el: dict) -> List[List[Tuple[float, float]]]
         geom = m.get("geometry", [])
         if len(geom) < 2:
             continue
-        pts = [project(p["lat"], p["lon"]) for p in geom]
+        pts = [rounded_project(p["lat"], p["lon"]) for p in geom]
         segs.append(pts)
     used = set()
     rings: List[List[Tuple[float, float]]] = []
@@ -957,6 +1648,7 @@ def clip_polyline_to_island(
     pts: List[Tuple[float, float]],
     island_poly: List[Tuple[float, float]],
     sea_margin: float = 220.0,
+    junctions=frozenset(),
 ) -> Tuple[List[List[Tuple[float, float]]], bool]:
     """Keep polyline portions inside island or within sea_margin meters of coast."""
     # Resample long spans at ~25m intervals for accurate clipping
@@ -970,6 +1662,16 @@ def clip_polyline_to_island(
             t = s / steps
             dense.append((round(x1 + (x2 - x1) * t, 2), round(z1 + (z2 - z1) * t, 2)))
 
+    def simplify(run):
+        # Pin every shared OSM node, including junctions on straight streets.
+        out = [run[0]]
+        start = 0
+        for i in range(1, len(run)):
+            if i == len(run) - 1 or run[i] in junctions:
+                out.extend(rdp(run[start:i + 1], SIMPLIFY_EPS_ROAD)[1:])
+                start = i
+        return out
+
     clipped_any = False
     runs: List[List[Tuple[float, float]]] = []
     cur: List[Tuple[float, float]] = []
@@ -981,10 +1683,10 @@ def clip_polyline_to_island(
         else:
             clipped_any = True
             if len(cur) >= 2:
-                runs.append(rdp(cur, SIMPLIFY_EPS_ROAD))
+                runs.append(simplify(cur))
             cur = []
     if len(cur) >= 2:
-        runs.append(rdp(cur, SIMPLIFY_EPS_ROAD))
+        runs.append(simplify(cur))
     return runs, clipped_any
 
 
@@ -993,21 +1695,21 @@ def dist_to_bbox(pts: List[Tuple[float, float]], minx: float, maxx: float, minz:
 
 
 def classify_district(x: float, z: float) -> str:
-    # Approx 1:2 Godot coords (+X East, -Z North)
+    # Approx 1:1 Godot coords (+X East, -Z North)
     # Tightened airport footprint along Gaoqi runway corridor
-    if z < -2150 and x > -720 and x < 920 and (z < -0.58 * x - 2050):
+    if z < -4300 and x > -1440 and x < 1840 and (z < -0.58 * x - 4100):
         return "airport"
-    if x > 1400 and z < -900:
+    if x > 2800 and z < -1800:
         return "wuyuan_bay"
-    if x > 1200 and z >= -900 and z < 1600:
+    if x > 2400 and z >= -1800 and z < 3200:
         return "guanyinshan"
-    if z >= 1600 and x > -600:
+    if z >= 3200 and x > -1200:
         return "huandao_south"
-    if x <= -600 and z >= 600:
+    if x <= -1200 and z >= 1200:
         return "siming_harbor"
-    if x <= -1100 and z < 600:
+    if x <= -2200 and z < 1200:
         return "dongdu_port"
-    if x > -1100 and x <= 500 and z >= -1100 and z < 100:
+    if x > -2200 and x <= 1000 and z >= -2200 and z < 200:
         return "xianyue_hill"
     return "cbd_central"
 
@@ -1028,7 +1730,7 @@ def infer_building_style_height(tags: dict, area: float, district: str) -> Tuple
         except ValueError:
             height = 0.0
 
-    # Sensible coastal city defaults in 1:2 world height (clamped so skyline feels impressive!)
+    # Sensible coastal city defaults in 1:1 world height (clamped so skyline feels impressive!)
     if height <= 0.0:
         if btype in ("house", "detached"):
             height = 7.0
@@ -1051,7 +1753,7 @@ def infer_building_style_height(tags: dict, area: float, district: str) -> Tuple
                 height = 14.0 if area > 300 else 9.0
             else:
                 height = 18.0 if area > 450 else 11.0
-    height = max(5.0, min(95.0, round(height, 1)))
+    height = max(5.0, min(300.0, round(height, 1)))
 
     if district == "airport":
         style = "hangar"
@@ -1072,17 +1774,50 @@ def chunk_key(x: float, z: float) -> Tuple[int, int]:
     return (int(math.floor(x / CHUNK_SIZE)), int(math.floor(z / CHUNK_SIZE)))
 
 
+def launch_heading(road: dict, index: int) -> Tuple[float, float]:
+    """Face the longer straight on two-way streets. Keep one-way traffic aligned."""
+    pts = road["pts"]
+    x, z = pts[index]
+    margin = road["width"] * 0.5 - 1.55  # Leave room for the car and some steering.
+    best = -1.0
+    heading = None
+    for step in ((1,) if road.get("oneway") else (1, -1)):
+        tx, tz = pts[index + step]
+        length = math.hypot(tx - x, tz - z)
+        if length < 0.1:
+            continue
+        dx, dz = (tx - x) / length, (tz - z) / length
+        clear = 0.0
+        for px, pz in pts[index + step::step]:
+            forward = (px - x) * dx + (pz - z) * dz
+            side = abs((px - x) * dz - (pz - z) * dx)
+            if forward <= clear or side > margin:
+                break
+            clear = forward
+            if clear >= 80.0:
+                return dx, dz
+        if clear > best:
+            best, heading = clear, (dx, dz)
+    if heading is None:
+        raise ValueError(f"Missing launch heading on road {road['id']}")
+    return heading
+
+
 def build_map_roads() -> None:
     """Bake the road centerlines without loading any chunks in the map UI."""
     manifest = json.loads((OUT_DIR / "xiamen_manifest.json").read_text(encoding="utf-8"))
-    layers = {"local": [], "arterial": [], "express": []}
+    layers = {"neighbourhood": [], "local": [], "arterial": [], "express": [], "tunnel": []}
     for chunk in manifest["chunks"]:
         path = CHUNKS_DIR / Path(chunk["file"]).name
         for road in json.loads(path.read_text(encoding="utf-8"))["roads"]:
             kind = road["class"]
             if kind in ("apron", "taxiway", "runway") or len(road["pts"]) < 2:
                 continue
-            if kind in ("motorway", "trunk"):
+            if road.get("tunnel"):
+                layer = "tunnel"
+            elif kind in ("service", "residential", "living_street", "unclassified"):
+                layer = "neighbourhood"
+            elif kind in ("motorway", "trunk"):
                 layer = "express"
             elif kind == "primary" or road.get("stage_network"):
                 layer = "arterial"
@@ -1091,18 +1826,18 @@ def build_map_roads() -> None:
             # Keep the endpoints of each run. At full zoom a world meter is < 1 px.
             points = rdp(road["pts"], 1.5)
             # The active race and Free Roam replace different OSM ways at runtime.
-            layers[layer].append([road["id"], [[round(x), round(z)] for x, z in points]])
+            layers[layer].append([road.get("way_id", road["id"]), [[round(x), round(z)] for x, z in points], int(road.get("connected", False))])
 
     path = OUT_DIR / "xiamen_map_roads.json"
     path.write_text(json.dumps(layers, separators=(",", ":")) + "\n", encoding="utf-8")
     print(f"Island map: {sum(map(len, layers.values()))} roads, {path.stat().st_size} bytes")
 
 
-def main() -> int:
-    hmap = HeightSampler(HMAP_BIN, HMAP_META)
+def main(base_only=False) -> int:
+    hmap = None if base_only else HeightSampler(HMAP_BIN, HMAP_META)
     core = json.load(open(RAW_DIR / "xiamen_core.json", encoding="utf-8"))
     extra = json.load(open(RAW_DIR / "xiamen_extra.json", encoding="utf-8"))
-    bldg = json.load(open(RAW_DIR / "xiamen_buildings.json", encoding="utf-8"))
+
 
     # 1. Coastline & islets
     island_poly, islets = stitch_coastlines(core["elements"])
@@ -1123,7 +1858,17 @@ def main() -> int:
     road_sources = core["elements"] + [
         e for e in extra["elements"] if "highway" in e.get("tags", {})
     ]
+    junctions = set()
+    if not base_only:
+        local = json.loads((RAW_DIR / "xiamen_streets.json").read_text())
+        for wid, tags, geom in local["ways"] + local["tunnels"]:
+            road_sources.append({"id": wid, "tags": tags, "geometry": [
+                {"lat": lat, "lon": lon} for lat, lon in geom]})
+        node_counts = Counter(pt for way in road_sources if "highway" in way.get("tags", {})
+                              for pt in {rounded_project(p["lat"], p["lon"]) for p in way.get("geometry", [])})
+        junctions = {pt for pt, count in node_counts.items() if count > 1}
     seen_way_ids = set()
+    lane_counts = {}
     # Load main track corridors so:
     # 1) Surface roads crossing mountain tunnels (unless >=8.4m above roof) or open-air underpass ramps are cleanly split/skipped
     #    (fixes Moxishan exit 云顶南路 invisible wall + Qianpu ramp cross-roads!).
@@ -1133,7 +1878,7 @@ def main() -> int:
     underpass_pts = np.zeros((0, 2), dtype=np.float64)
     tsamples: List[dict] = []
     track_path = OUT_DIR / "huandao_main_track.json"
-    if track_path.exists():
+    if not base_only:
         td = json.loads(track_path.read_text(encoding="utf-8"))
         tsamples = td.get("samples", [])
         default_hw = float(td.get("width_m", 22.0)) * 0.5
@@ -1214,11 +1959,11 @@ def main() -> int:
     # Also load the 15 shared 8-stage corridors so:
     # 1) Missing mountain/old-town stage roads (e.g. Longhu North, Meihailing, Dongpingshan, Yunding, Huwei)
     #    are injected into Free Roam chunks & overview minimap -> 100% unified Xiamen Island map!
-    # 2) Buildings overlapping widened 12-14m stage corridors are cleanly excluded in BOTH modes.
+    # 2) Exclude buildings using the local road width in both modes.
     stage_net_path = OUT_DIR / "xiamen_track_network.json"
     stage_shared_edges: List[dict] = []
     stage_corridor_pts = np.zeros((0, 3), dtype=np.float64)  # [x, z, clear_r]
-    if stage_net_path.exists():
+    if not base_only:
         sn = json.loads(stage_net_path.read_text(encoding="utf-8"))
         stage_shared_edges = sn.get("shared_edges", [])
         sc_list = []
@@ -1238,19 +1983,22 @@ def main() -> int:
         if sc_list:
             stage_corridor_pts = np.asarray(sc_list, dtype=np.float64)
 
+    tunnel_sources = {}
     for e in road_sources:
         wid = e["id"]
         if wid in seen_way_ids or wid in REPLACED_COASTAL_INTERCHANGE_WAYS:
             continue
         t = e.get("tags", {})
         rclass = t.get("highway") or t.get("aeroway")
+        if base_only and rclass != "runway":
+            continue
         if not rclass or rclass not in ROAD_WIDTHS:
             continue
         seen_way_ids.add(wid)
         geom = e.get("geometry", [])
         if len(geom) < 2:
             continue
-        pts = [project(p["lat"], p["lon"]) for p in geom]
+        pts = [rounded_project(p["lat"], p["lon"]) for p in geom]
         # Keep roads that touch the island (plus small buffer for coastal bridges)
         if not dist_to_bbox(pts, minx - 250, maxx + 250, minz - 250, maxz + 250):
             continue
@@ -1264,16 +2012,23 @@ def main() -> int:
         except ValueError:
             layer = 0
         is_bridge = t.get("bridge") in ("yes", "viaduct")
+        # The Wuyuan connector between the two layer-1 flyovers shares
+        # their grade. Dropping it to the DEM would block the parallel
+        # frontage street under the widened highway shoulder.
+        if wid == 177861935:
+            is_bridge, layer = True, 1
         is_tunnel = t.get("tunnel") == "yes"
-        # Trim subsea tunnels / cross-sea bridges cleanly to keep island compact
-        margin = 35.0 if is_tunnel else 220.0
-        runs, clipped = clip_polyline_to_island(pts, island_poly, sea_margin=margin)
+        if is_tunnel:
+            # Build underground profiles after their approach heights are final.
+            if wid not in td["excluded_way_ids"]:
+                tunnel_sources[wid] = (t, pts)
+            continue
+        margin = 440.0
+        runs, clipped = clip_polyline_to_island(pts, island_poly, sea_margin=margin, junctions=junctions)
         if not runs:
             continue
         elev = 0.0
-        if is_tunnel:
-            elev = 0.0
-        elif is_bridge and layer > 0:
+        if is_bridge and layer > 0:
             elev = min(14.0, layer * 7.5)
         elif is_bridge:
             elev = 6.5
@@ -1281,12 +2036,13 @@ def main() -> int:
             elev = min(12.0, layer * 6.5)
 
         for ri, rpts in enumerate(runs):
-            if is_tunnel:
-                # Skip painting surface asphalt over non-main-track underground tunnels on hillsides
-                continue
             is_link = rclass.endswith("_link")
             rpts_d, ys = resample_with_terrain(rpts, hmap, is_bridge, elev, step=18.0, is_link=is_link)
-            road_half_w = ROAD_WIDTHS[rclass] * 0.5
+            lanes = str(t.get("lanes", "")).split(";")[0]
+            if lanes.isdigit() and 1 <= int(lanes) <= 8:
+                lane_counts[wid] = int(lanes)
+            width = ROAD_WIDTHS[rclass]
+            road_half_w = width * 0.5
             sub_runs = clip_against_blocked(rpts_d, ys, road_half_w)
             for sri, (sp, sy) in enumerate(sub_runs):
                 if len(track_open_pts) > 0:
@@ -1310,9 +2066,10 @@ def main() -> int:
                 roads.append(
                     {
                         "id": rid_out,
+                        "way_id": wid,
                         "name": t.get("name", ""),
                         "class": rclass,
-                        "width": ROAD_WIDTHS[rclass],
+                        "width": width,
                         "elevation": round(elev, 1),
                         "bridge": is_bridge,
                         "stub": clipped,
@@ -1322,10 +2079,16 @@ def main() -> int:
                     }
                 )
 
+    if not base_only:
+        limit_street_grades(roads)
+        align_northern_bridges(roads, hmap)
+        fit_bridge_approaches(roads, lane_counts)
+
     # 2b. Inject missing segments of the 15 shared 8-stage mountain/old-town corridors into Free Roam
     #     so every mountain touge road (Shangli/Longhu/Meihailing/Dongpingshan/Yunding/Huwei) is
     #     physically built & drivable in Free Roam and visible on the Free Roam island minimap!
     injected_stage_roads = 0
+    mountain_profiles = {}
     if stage_shared_edges:
         existing_road_pts_list = [pt for r in roads for pt in r["pts"]]
         if len(track_open_pts) > 0:
@@ -1374,6 +2137,8 @@ def main() -> int:
                     has_br = any(int(epts[ii][3]) == 1 for ii in idxs if len(epts[ii]) > 3)
                     seg_widths = [float(epts[ii][4]) * 2.0 for ii in idxs if len(epts[ii]) >= 5]
                     run_w = round(sum(seg_widths) / len(seg_widths), 1) if seg_widths else ewidth
+                    if rkind == "touge":
+                        mountain_profiles[next_synth_id] = [epts[ii] for ii in idxs]
                     roads.append(
                         {
                             "id": next_synth_id,
@@ -1397,7 +2162,7 @@ def main() -> int:
     # 2c. Inject complete, elevation-engineered Yanwu, Chenggong & Wenping interchange viaducts
     coastal_ramps = build_yanwu_coastal_interchanges(tsamples, hmap)
     roads.extend(coastal_ramps)
-    wenping_viaducts = build_wenping_interchange(hmap)
+    wenping_viaducts = [] if base_only else build_wenping_interchange(hmap)
     roads.extend(wenping_viaducts)
     print(f"Built {len(coastal_ramps)} coastal interchange ramps (Yanwu & Chenggong) + {len(wenping_viaducts)} Wenping viaducts")
 
@@ -1421,7 +2186,7 @@ def main() -> int:
             kind = "park"
         if not kind:
             continue
-        pts = [project(p["lat"], p["lon"]) for p in geom]
+        pts = [rounded_project(p["lat"], p["lon"]) for p in geom]
         if pts[0] != pts[-1]:
             continue
         pts = pts[:-1]
@@ -1432,7 +2197,7 @@ def main() -> int:
         if not point_in_poly((cx, cz), island_poly):
             continue
         area = abs(poly_area(pts))
-        if area < 300:
+        if area < 1200:
             continue
         spts = rdp(pts + [pts[0]], SIMPLIFY_EPS_POLY)[:-1]
         if len(spts) < 3:
@@ -1456,7 +2221,7 @@ def main() -> int:
             nm = el.get("tags", {}).get("name", "")
             for ring in stitch_relation_outers(el):
                 area = abs(poly_area(ring))
-                if area < 500:
+                if area < 2000:
                     continue
                 land_polys.append(
                     {
@@ -1467,16 +2232,64 @@ def main() -> int:
                     }
                 )
 
+    # Overview file for HLOD island shell & dynamic minimap
+    overview = {
+        "scale": WORLD_SCALE,
+        "chunk_size": CHUNK_SIZE,
+        "bounds": {
+            "min_x": round(minx, 1),
+            "max_x": round(maxx, 1),
+            "min_z": round(minz, 1),
+            "max_z": round(maxz, 1),
+        },
+        "home_spawn": {},
+        "island_polygon": island_poly,
+        "islets": islets,
+        "lakes": [
+            {"name": lp["name"], "water_y": 0.0, "pts": lp["pts"]}
+            for lp in land_polys
+            if lp["kind"] == "water" and lp["area"] > 32000.0
+        ],
+        "parks": [
+            {"name": lp["name"], "pts": lp["pts"]}
+            for lp in land_polys
+            if lp["kind"] in ("forest", "park") and lp["area"] > 60000.0
+        ],
+        "beaches": [
+            {"name": lp["name"], "pts": lp["pts"]}
+            for lp in land_polys
+            if lp["kind"] == "beach"
+        ],
+        "landmarks": [],
+        "radar_places": build_radar_places(),
+        "major_roads": [
+            {"name": r["name"], "class": r["class"], "width": r["width"], "pts": r["pts"]}
+            for r in roads
+            if r["class"] in ("trunk", "motorway", "primary", "runway") or r.get("stage_network")
+        ],
+    }
+    ov_path = OUT_DIR / "xiamen_overview.json"
+    if base_only:
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        ov_path.write_text(json.dumps(overview, ensure_ascii=False), encoding="utf-8")
+        return 0
+
     # 4. Buildings inside Xiamen Island (skip buildings clipping Qianpu underpass OR 8-stage corridors)
+    bldg = json.load(open(RAW_DIR / "xiamen_buildings.json", encoding="utf-8"))
     buildings = []
     skipped_underpass_bldgs = 0
     skipped_stage_bldgs = 0
     style_counts = Counter()
+    # Keep a continuous car-width passage, including between samples and
+    # across chunk boundaries. Do not remove buildings underneath viaducts.
+    lanes = sh.STRtree([sh.LineString(r["pts"]) for r in roads
+                        if not r.get("bridge") and not r.get("stage_network")
+                        and r["class"] not in ("apron", "taxiway", "runway")])
     for e in bldg["elements"]:
         geom = e.get("geometry", [])
         if len(geom) < 4:
             continue
-        pts = [project(p["lat"], p["lon"]) for p in geom]
+        pts = [rounded_project(p["lat"], p["lon"]) for p in geom]
         if pts[0] != pts[-1]:
             continue
         pts = pts[:-1]
@@ -1527,6 +2340,8 @@ def main() -> int:
                 if hit_stage:
                     skipped_stage_bldgs += 1
                     continue
+        if lanes.query(sh.Polygon(spts), predicate="dwithin", distance=1.8).size:
+            continue
         district = classify_district(cx, cz)
         style, height = infer_building_style_height(e.get("tags", {}), area, district)
         style_counts[style] += 1
@@ -1543,26 +2358,109 @@ def main() -> int:
             }
         )
 
+    # Stop the two ramp parapets before the first same-level street on
+    # the city side. Crossings above or below the ramp keep their rails.
+    streets = [r for r in roads if not r.get("backdrop_for_stage") and not r.get("stage_network")
+               and r.get("way_id", r["id"]) not in td["excluded_way_ids"]]
+    paths = sh.STRtree([sh.LineString(np.column_stack((r["pts"], r["ys"]))) for r in streets])
+    reach = max(r["width"] for r in streets) * 0.5
+    for ramp in coastal_ramps:
+        if "merge" not in ramp:
+            continue
+        outer, inner, side = ramp["merge"]
+        step = 1 if outer < inner else -1
+        half = ramp["width"] / 2 + 0.5
+        for i in range(inner, len(ramp["pts"]) if step > 0 else -1, step):
+            pt = sh.Point(ramp["pts"][i])
+            for j in paths.query(pt, "dwithin", distance=reach + half):
+                line = paths.geometries[j]
+                if streets[j] is ramp or line.distance(pt) > half + streets[j]["width"] / 2:
+                    continue
+                if abs(line.interpolate(line.project(pt)).z - ramp["ys"][i]) < 2.2:
+                    break
+            else:
+                continue
+            break
+        ramp["merge"].append(i - step)
+
+    medians = []
+    if tunnel_sources:
+        from city_tunnels import build_tunnels
+        from paired_roads import build_medians, split_medians
+        bores = build_tunnels(tunnel_sources, streets, stage_shared_edges, hmap)
+        medians = build_medians(streets, bores)
+        fit_hubin_interchange(streets)
+        fit_street_links(streets)
+        # Both Zhenhai carriageways carry two lanes. At the Siming South
+        # end their centres are less than 8 m apart.
+        for r in streets:
+            if r["id"] in (472081150, 1336352380):
+                r.update(width=9.2, lanes=2)
+        grade_street_junctions(streets, bores, stage_shared_edges, tsamples)
+        from paired_roads import through_decks
+        medians.extend(through_decks(streets))
+        roads.extend(bores)
+
     # 5. Split into 500m x 500m chunks
     chunks: Dict[Tuple[int, int], dict] = defaultdict(
         lambda: {"roads": [], "buildings": [], "land": []}
     )
     for r in roads:
-        keys = set()
-        for x, z in r["pts"]:
-            keys.add(chunk_key(x, z))
-        # Also mark midpoint of long segments
-        for i in range(len(r["pts"]) - 1):
-            x1, z1 = r["pts"][i]
-            x2, z2 = r["pts"][i + 1]
-            dist = math.hypot(x2 - x1, z2 - z1)
-            steps = max(1, int(dist / (CHUNK_SIZE * 0.45)))
-            for s in range(1, steps):
-                t = s / steps
-                keys.add(chunk_key(x1 + (x2 - x1) * t, z1 + (z2 - z1) * t))
-        # Owner chunk = first vertex chunk (prevents double-spawning road segments if needed)
-        owner = chunk_key(r["pts"][0][0], r["pts"][0][1])
-        chunks[owner]["roads"].append(r)
+        # Shared endpoints + neighbour samples keep road cross sections identical.
+        # The midpoint owner is at most one chunk away from every segment.
+        pts = r["pts"]
+        start = 0
+        distance = 0.0
+        for end in range(1, len(pts)):
+            distance += math.dist(pts[end - 1], pts[end])
+            if distance < CHUNK_SIZE * 0.85 and end < len(pts) - 1:
+                continue
+            part = dict(r, pts=pts[start:end + 1], ys=r["ys"][start:end + 1],
+                        segment=f"{r['id']}:{start}")
+            if "shared_left" in r:
+                part["shared_left"] = r["shared_left"][start:end]
+                if "inner_edge" in r:
+                    part["inner_edge"] = r["inner_edge"][start:end+1]
+            if "portal_nodes" in r:
+                indices = sorted({i-start for i in r["portal_nodes"] if start <= i <= end})
+                if indices:
+                    part["portal_nodes"] = indices
+                else:
+                    del part["portal_nodes"]
+            if r.get("tunnel"):
+                del part["ends"]
+                if clips := {k-start: runs for k, runs in r["ends"].items() if start <= k < end}:
+                    part["wall_ends"] = clips
+                part["lining"] = r["lining"][start:end]
+                part["station"] = round(r["station"][start], 2)
+                mask = (1 if not start else 0) | (2 if end == len(pts)-1 else 0)
+                part["portals"] = r["portals"] & mask
+                if "portal_inset" in r:
+                    a, b = r["portal_inset"]
+                    part["portal_inset"] = [a if mask & 1 else 0, b if mask & 2 else 0]
+                    assert sum(part["portal_inset"]) < end-start, r["id"]
+                if "boundary" in r:
+                    part["boundary"] = r["boundary"] & mask
+            if (r.get("abutment") == 0 and start or
+                    r.get("abutment") == -1 and end != len(pts) - 1):
+                del part["abutment"]
+            if "merge" in r:
+                outer, inner, side, stop = r["merge"]
+                part["merge"] = [outer - start, inner - start, side, stop - start]
+            # Background roads in other races use a single width per chunk.
+            # Don't spread the Haishan climb's extra width across urban S6.
+            if r["id"] in mountain_profiles:
+                profile = mountain_profiles[r["id"]][start:end + 1]
+                part["width"] = round(sum(2 * p[4] for p in profile) / len(profile), 1)
+                if all(p[5] == 2 for p in profile):
+                    part["lanes"] = 2
+            if start:
+                part["prev"] = pts[start - 1]
+            if end + 1 < len(pts):
+                part["next"] = pts[end + 1]
+            chunks[chunk_key(*pts[(start + end) // 2])]["roads"].append(part)
+            start = end
+            distance = 0.0
 
     for b in buildings:
         chunks[chunk_key(b["cx"], b["cz"])]["buildings"].append(b)
@@ -1572,9 +2470,40 @@ def main() -> int:
         cz = sum(p[1] for p in lp["pts"]) / len(lp["pts"])
         chunks[chunk_key(cx, cz)]["land"].append(lp)
 
+    if medians:
+        split_medians(medians, chunks, chunk_key)
+
+    # Tag the connected component of real, same-level OSM roads reached at
+    # the ends of the coastal route. Shared segment endpoints survive RDP.
+    by_point = defaultdict(list)
+    city = []
+    for chunk in chunks.values():
+        for road in chunk["roads"]:
+            if (road.get("way_id", road["id"]) in td["excluded_way_ids"] or
+                    road.get("stage_network") or road.get("backdrop_for_stage") or
+                    road["class"] in ("apron", "taxiway", "runway")):
+                continue
+            city.append(road)
+            for pt, y in zip(road["pts"], road["ys"]):
+                by_point[tuple(pt)].append((road, y))
+    pending = [((s["x"], s["z"]), s["y"]) for s in (tsamples[0], tsamples[-1])]
+    # Ramp tie-ins lie between mainline samples, not at shared OSM nodes.
+    for ramp in coastal_ramps:
+        if "merge" in ramp:
+            endpoint = 0 if ramp["merge"][0] < ramp["merge"][1] else -1
+            pending.append((tuple(ramp["pts"][endpoint]), ramp["ys"][endpoint]))
+    while pending:
+        point, height = pending.pop()
+        for road, y in by_point[point]:
+            if road.get("connected") or abs(y - height) > 1.35:
+                continue
+            road["connected"] = True
+            pending.extend((tuple(p), h) for p, h in zip(road["pts"], road["ys"]))
+
     # Write clean outputs
     if CHUNKS_DIR.exists():
-        shutil.rmtree(CHUNKS_DIR)
+        for stale in CHUNKS_DIR.glob("chunk_*_*.json"):
+            stale.unlink()
     CHUNKS_DIR.mkdir(parents=True, exist_ok=True)
 
     chunk_index = []
@@ -1590,6 +2519,8 @@ def main() -> int:
             "buildings": data["buildings"],
             "land": data["land"],
         }
+        if "medians" in data:
+            payload["medians"] = data["medians"]
         p = CHUNKS_DIR / fname
         txt = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         p.write_text(txt, encoding="utf-8")
@@ -1613,37 +2544,37 @@ def main() -> int:
         x, z = project(lat, lon)
         lm_out.append({"name": name, "x": x, "z": z, "kind": kind})
 
-    # Find exact drivable home spawn right on 演武大桥 / 鹭江道 coastal road near 厦门港
-    home_target = next((lm for lm in lm_out if lm["kind"] == "home"), {"x": -1900.0, "z": 2700.0})
-    best_spawn = {"x": home_target["x"], "y": 0.05, "z": home_target["z"], "fx": 0.7, "fz": 0.7}
-    best_d2 = 1e18
-    for r in roads:
-        if r["class"] not in ("trunk", "primary", "secondary"):
-            continue
-        if r["elevation"] > 1.0:
-            continue
-        pts = r["pts"]
-        for i in range(len(pts) - 1):
-            x1, z1 = pts[i]
-            x2, z2 = pts[i + 1]
-            dx, dz = x2 - x1, z2 - z1
-            l = math.hypot(dx, dz)
-            if l < 8.0:
+    # Store a lightweight city fallback for map jumps. Only consider the
+    # interior of connected segments in their own streaming cell.
+    for lm in lm_out:
+        # The airport reference lies inside the airfield. Use a public
+        # approach outside the apron, not a runway or a taxiway.
+        best = 300.0 if lm["kind"] == "airport" else 150.0
+        for road in city:
+            if not road.get("connected") or road.get("preserve_y"):
                 continue
-            mx, mz = 0.5 * (x1 + x2), 0.5 * (z1 + z2)
-            d2 = (mx - home_target["x"]) ** 2 + (mz - home_target["z"]) ** 2
-            if d2 < best_d2:
-                best_d2 = d2
-                best_pos_y = hmap.sample(mx, mz)
-                best_spawn = {
-                    "x": round(mx, 2),
-                    "y": round(best_pos_y + 0.30, 2),
-                    "z": round(mz, 2),
-                    "fx": round(dx / l, 4),
-                    "fz": round(dz / l, 4),
-                    "road": r["name"],
-                }
-
+            pts = road["pts"]
+            for i in range(2, len(pts) - 2):
+                x, z = pts[i]
+                distance = math.hypot(x - lm["x"], z - lm["z"])
+                if distance >= best or chunk_key(x, z) != chunk_key(*pts[(len(pts)-1) // 2]):
+                    continue
+                if any(math.hypot(x - s["x"], z - s["z"]) < 28 for s in tsamples):
+                    continue
+                if np.min(np.hypot(stage_corridor_pts[:, 0] - x, stage_corridor_pts[:, 1] - z)) < 28:
+                    continue
+                # A closer dead end can face a wall. Apply the same clearance
+                # test here as in rebuild.verify before accepting the street.
+                dx, dz = launch_heading(road, i)
+                line = sh.LineString(pts)
+                if any(line.distance(sh.Point(x + d * dx, z + d * dz)) >= road["width"] / 2 - 1.2
+                       for d in range(0, 81, 4)):
+                    continue
+                best = distance
+                lm["street"] = [x, road["ys"][i], z, dx, dz]
+    home = tsamples[td["waypoints"][0]["sample_idx"]]
+    best_spawn = {k: home[k] for k in ("x", "y", "z", "fx", "fz")}
+    best_spawn.update(y=round(home["y"] + 0.32, 2), road=home["label"])
     def infer_lake_water_y(lpts: List[Tuple[float, float]]) -> float:
         cx_l = sum(p[0] for p in lpts) / len(lpts)
         cz_l = sum(p[1] for p in lpts) / len(lpts)
@@ -1653,43 +2584,10 @@ def main() -> int:
             return 0.21
         return round(float(np.percentile(ys_l, 30)) + 0.12, 2)
 
-    # Overview file for HLOD island shell & dynamic minimap
-    overview = {
-        "scale": WORLD_SCALE,
-        "chunk_size": CHUNK_SIZE,
-        "bounds": {
-            "min_x": round(minx, 1),
-            "max_x": round(maxx, 1),
-            "min_z": round(minz, 1),
-            "max_z": round(maxz, 1),
-        },
-        "home_spawn": best_spawn,
-        "island_polygon": island_poly,
-        "islets": islets,
-        "lakes": [
-            {"name": lp["name"], "water_y": infer_lake_water_y(lp["pts"]), "pts": lp["pts"]}
-            for lp in land_polys
-            if lp["kind"] == "water" and lp["area"] > 8000.0
-        ],
-        "parks": [
-            {"name": lp["name"], "pts": lp["pts"]}
-            for lp in land_polys
-            if lp["kind"] in ("forest", "park") and lp["area"] > 15000.0
-        ],
-        "beaches": [
-            {"name": lp["name"], "pts": lp["pts"]}
-            for lp in land_polys
-            if lp["kind"] == "beach"
-        ],
-        "landmarks": lm_out,
-        "radar_places": build_radar_places(),
-        "major_roads": [
-            {"name": r["name"], "class": r["class"], "width": r["width"], "pts": r["pts"]}
-            for r in roads
-            if r["class"] in ("trunk", "motorway", "primary", "runway") or r.get("stage_network")
-        ],
-    }
-    ov_path = OUT_DIR / "xiamen_overview.json"
+    overview["home_spawn"] = best_spawn
+    overview["landmarks"] = lm_out
+    for lake in overview["lakes"]:
+        lake["water_y"] = infer_lake_water_y(lake["pts"])
     ov_path.write_text(json.dumps(overview, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
     manifest = {
@@ -1702,7 +2600,7 @@ def main() -> int:
         "counts": {
             "coast_pts": len(island_poly),
             "islets": len(islets),
-            "roads": len(roads),
+            "roads": sum(c["roads"] for c in chunk_index),
             "buildings": len(buildings),
             "land_polys": len(land_polys),
             "chunks": len(chunk_index),
@@ -1809,5 +2707,9 @@ if __name__ == "__main__":
     parser.add_argument("--map-only", action="store_true", help="Rebuild just the map from existing chunks")
     if parser.parse_args().map_only:
         build_map_roads()
+        path = OUT_DIR / "xiamen_overview.json"
+        overview = json.loads(path.read_text(encoding="utf-8"))
+        overview["radar_places"] = build_radar_places()
+        path.write_text(json.dumps(overview, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     else:
         raise SystemExit(main())
