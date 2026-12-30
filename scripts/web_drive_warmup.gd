@@ -199,7 +199,9 @@ static func _material_samples(
 	root.add_child(sparks)
 	if ArcadeCar.CarDamage._hidden_plate:
 		_sample_mesh(root, quad, ArcadeCar.CarDamage._hidden_plate, Vector3(0, -1, -6))
-	# Cover first boost (including AI) and buildings entering the headlight cone.
+	# Cover the strip, first boost and buildings entering the headlight cone.
+	if track.flight_strips.material:
+		_sample_mesh(root, quad, track.flight_strips.material, Vector3(-1, -1, -12))
 	if player._jet_material:
 		_sample_mesh(root, quad, player._jet_material, Vector3(0, -1, -16))
 	for key in ["facade", "bldg_struct"]:

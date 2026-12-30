@@ -258,8 +258,8 @@ func build_track() -> void:
 	_build_bridge_piers()
 	_build_race_furniture(barriers)
 	_build_start_and_finish_gantries()
-	_build_road_obstacles()
 	flight_strips.build(self)
+	_build_road_obstacles()
 
 
 func build_stage_track(stage_id: String, road_only: bool = false) -> bool:
@@ -288,8 +288,8 @@ func build_stage_track(stage_id: String, road_only: bool = false) -> bool:
 	_build_start_and_finish_gantries()
 	if not road_only:
 		_build_stage_start_finish_furniture()
-		_build_road_obstacles()
 		flight_strips.build(self)
+		_build_road_obstacles()
 	return true
 
 
@@ -3915,6 +3915,8 @@ func _place_water_barrier_run(
 func _can_place_taper_zone(start_i: int, side: int) -> bool:
 	var n := samples.size()
 	var s0 := get_sample_distance(start_i)
+	if side > 0 and flight_strips.overlaps_taper(s0, s0 + 48.0):
+		return false
 	var total_bend := 0.0
 	var j := maxi(start_i - 3, 2)
 	while j < n - 3 and get_sample_distance(j) <= s0 + 72.0:

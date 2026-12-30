@@ -96,7 +96,7 @@ func _ready() -> void:
 			stage_banner,
 			"正在初始化天空与光照环境…",
 			0.08,
-			"提示：行驶积攒氮气，漂移充得更快 · 按 Shift 释放氮气 · 按 R 复位赛道"
+			"提示：行驶充氮，漂移和腾空落地可额外补氮 · 按 Shift 释放氮气 · 按 R 复位赛道"
 		)
 	else:
 		LoadingOverlay.set_progress(0.42, "正在初始化天空与光照环境…")

@@ -216,7 +216,7 @@ func update_condition(car: ArcadeCar, delta: float) -> void:
 	var hint := ""
 	if car.flight.active and (car.flight.guided or car.flight.elapsed >= car.flight.MIN_AIR):
 		hint = ("加速飞跃" if car.flight.guided else "腾空") + "  %.2f s" % car.flight.elapsed
-	elif car.flight.result_time > 0.0:
+	elif car.flight.result_time > 0.0 or car.flight.settling:
 		var gain := roundi(car.flight.earned * 100.0)
 		hint = "落地  氮气 +%d%%" % gain if gain > 0 else "腾空  %.2f s" % car.flight.elapsed
 	elif car.flight.approaching:

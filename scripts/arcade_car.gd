@@ -494,6 +494,7 @@ func set_finish_auto_brake(enabled: bool, brake_scale: float = 1.0) -> void:
 	finish_auto_braking = enabled
 	finish_brake_scale = clampf(brake_scale, 0.5, 4.0) if enabled else 1.0
 	if enabled:
+		flight.reset()
 		is_boosting = false
 		_is_reversing = false
 		_reverse_timer = 0.0
@@ -543,6 +544,7 @@ func configure_start_grid(active: bool, slot_index: int = 0) -> void:
 	_launch_spin_dur = 0.0
 	_launch_spin_peak = 0.0
 	if active:
+		flight.reset()
 		start_countdown_sec = 3.28
 	else:
 		start_countdown_sec = -1.0
@@ -729,6 +731,7 @@ func get_right_dir() -> Vector3:
 
 
 func _setup_car() -> void:
+	flight.reset()
 	for child in get_children():
 		child.queue_free()
 	_light_controller = null
@@ -1583,7 +1586,7 @@ func _physics_process(delta: float) -> void:
 	if is_boosting:
 		eff_throttle = 1.0
 		nitro_amount = maxf(0.0, nitro_amount - delta / _tw_nitro_capacity_sec)
-	elif not controls_locked and not finish_auto_braking and is_on_floor():
+	elif not controls_locked and not finish_auto_braking and is_on_floor() and not flight.settling:
 		var rate := _nitro_recharge_rate(slip_abs_pre, pre_speed_si)
 		nitro_amount = minf(1.0, nitro_amount + delta * rate * _surf_nitro_mult)
 
@@ -1691,15 +1694,9 @@ func _physics_process(delta: float) -> void:
 			var acc_kph_s := _sample_nfs17_accel_kph_s(v_kph_q) * eff_accel_scale * rev_off_mult * launch_mult
 			f_drive = minf(norm_scaled_load, 1.0) * _mass_kg * (acc_kph_s / 3.6) * eff_throttle
 
-	# The tyres are unloaded in flight. Only the strip or actual nitro supplies thrust.
+	# The wheels are unloaded. Nitro replaces the strip thrust.
 	if not grounded and flight.active:
-		var thrust := 0.0
-		if flight.guided and flight.elapsed < 0.44:
-			thrust = 13.0
-		if is_boosting:
-			thrust = maxf(thrust, 18.0)
-		var limit := _top_speed_kph * maxf(eff_speed_scale, 1.07) / 3.6
-		f_drive = _mass_kg * minf(thrust, maxf(0.0, limit - _v_long) / delta)
+		f_drive = _mass_kg * flight.thrust(self, delta, eff_speed_scale)
 
 	# Gentle mountain grade gravity component (uphill works harder, downhill gains momentum)
 	var slope_accel_si := 0.0
@@ -1793,7 +1790,7 @@ func _physics_process(delta: float) -> void:
 	flight.after_move(self, delta)
 	# Keep a grounded point one interval behind us, including on side roads
 	# that have no race sample. Never record a roll, jump or rail scrape.
-	if is_on_floor() and _wall_contact_timer <= 0.0 and not is_drifting and _v_long > 0.0:
+	if is_on_floor() and not flight.settling and _wall_contact_timer <= 0.0 and not is_drifting and _v_long > 0.0:
 		if global_position.distance_squared_to(_last_ground_pose.origin) >= 36.0:
 			_safe_pose = _last_ground_pose
 			_last_ground_pose = global_transform.translated(Vector3.UP * 0.14)
@@ -2224,6 +2221,7 @@ func apply_soft_obstacle_hit(
 ) -> void:
 	if wreck != null:
 		return
+	flight.contact()
 	var speed_sq := _v_long * _v_long + _v_lat * _v_lat
 	if speed_sq > 16.0:
 		var keep := clampf(speed_keep, 0.85, 1.0)
@@ -2247,6 +2245,7 @@ func apply_horizontal_separation(delta_xz: Vector3) -> Vector3:
 	var horiz := Vector3(delta_xz.x, 0.0, delta_xz.z)
 	if horiz.length_squared() < 1e-10:
 		return Vector3.ZERO
+	flight.contact()
 	var on_ground := is_on_floor()
 	var fn := get_floor_normal() if on_ground else Vector3.UP
 	var motion := horiz
@@ -2389,6 +2388,7 @@ func apply_car_collision_impulse(
 ) -> void:
 	if ignores_car_contacts():
 		return
+	flight.contact()
 	var fwd := get_forward_dir()
 	var right := get_right_dir()
 	var longitudinal := dv.dot(fwd)
@@ -2402,7 +2402,6 @@ func apply_car_collision_impulse(
 	current_speed_mps = speed_si / WORLD_SPEED_DIVISOR
 	displayed_kmh = speed_si * 3.6
 	if emit_feedback and closing > 2.2 and not dv.is_zero_approx():
-		flight.active = false
 		_take_impact(closing, dv.normalized(), false, _impact_cooldown <= 0.0, contact)
 		if wreck != null:
 			return
@@ -2650,7 +2649,7 @@ func _update_visuals(delta: float, steer: float, braking: bool, slip_deg: float)
 	else:
 		_ground_pitch_rad = lerpf(_ground_pitch_rad, 0.0, 1.0 - exp(-2.0 * delta))
 		if flight.active:
-			goal.x = clampf(atan2(velocity.y, maxf(current_speed_mps, 1.0)) * 0.55, -0.115, 0.16)
+			goal.x = clampf(atan2(velocity.y, maxf(current_speed_mps, 1.0)) * 0.55, -0.14, 0.16)
 	# Potholes affect only the visual rig. Keep slope lookahead on the real road.
 	goal += _pit_pose
 	# NFS17 ChassisPitchDamping (0.70) & ChassisRollDamping (0.85-0.95): taut, planted supercar
