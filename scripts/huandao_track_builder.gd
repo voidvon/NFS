@@ -56,6 +56,7 @@ var has_drive_area := false
 var lamp_indices := PackedInt32Array()
 var _race_blocks := PackedByteArray()
 var potholes := RoadPotholes.new()
+var flight_strips := preload("res://scripts/flight_strips.gd").new()
 var obstacles: RoadObstacles = null
 
 var _mats: Dictionary = {}
@@ -242,6 +243,7 @@ func build_track() -> void:
 	_build_race_furniture(barriers)
 	_build_start_and_finish_gantries()
 	_build_road_obstacles()
+	flight_strips.build(self)
 
 
 func build_stage_track(stage_id: String, road_only: bool = false) -> bool:
@@ -271,6 +273,7 @@ func build_stage_track(stage_id: String, road_only: bool = false) -> bool:
 	if not road_only:
 		_build_stage_start_finish_furniture()
 		_build_road_obstacles()
+	flight_strips.build(self)
 	return true
 
 

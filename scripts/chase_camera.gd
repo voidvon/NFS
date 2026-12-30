@@ -102,7 +102,8 @@ func _setup_airflow() -> void:
 
 
 func _update_airflow(delta: float, is_hood: bool, speed: float, lateral_speed: float) -> void:
-	if is_hood or target.boost_power <= 0.0:
+	var power := maxf(target.boost_power, target.flight.flow)
+	if is_hood or power <= 0.0:
 		_airflow.hide()
 		return
 	# Follow the road, independent of camera shake and suspension bounce.
@@ -119,7 +120,7 @@ func _update_airflow(delta: float, is_hood: bool, speed: float, lateral_speed: f
 	var intensity := 0.55 + 0.45 * smoothstep(0.0, 55.0, speed) + 0.6 * target.boost_kick
 	_airflow_material.set_shader_parameter("travel", _airflow_travel)
 	_airflow_material.set_shader_parameter("slip", clampf(lateral_speed * 0.025, -0.35, 0.35))
-	_airflow_material.set_shader_parameter("power", target.boost_power * intensity)
+	_airflow_material.set_shader_parameter("power", power * intensity)
 
 
 func _build_presets() -> void:
@@ -607,6 +608,7 @@ func _physics_process(delta: float) -> void:
 	var launch_kick := target.launch_pulse * 0.52
 	var shake_vec := _sample_nfs17_shake(delta, is_hood)
 	var extra_fov := float(preset["fov_nitro"]) * target.boost_power - 1.8 * _smooth_grid_tension
+	extra_fov += target.flight.flow * (1.0 - target.boost_power) * (2.0 if is_hood else 5.0)
 	extra_fov += (launch_kick + target.boost_kick) * 3.8
 	# Widen quickly on ignition, then settle into the preset's sustained FOV.
 	# Keep the lower views gentler and leave the normal release filter intact.

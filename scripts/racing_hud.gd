@@ -72,6 +72,7 @@ var _health_ratio := 1.0
 var _damage_time := 0.0
 var _wreck_progress := -1.0
 var _protected := false
+var _flight_hint := ""
 
 
 func _ready() -> void:
@@ -176,6 +177,18 @@ func set_pause_button_enabled(enabled: bool) -> void:
 
 
 func update_condition(car: ArcadeCar, delta: float) -> void:
+	var flight := car.flight
+	var hint := ""
+	if flight.active and (flight.guided or flight.elapsed >= flight.MIN_AIR):
+		hint = ("加速飞跃" if flight.guided else "腾空") + "  %.2f s" % flight.elapsed
+	elif flight.result_time > 0.0 or flight.settling:
+		var percent := roundi(flight.earned * 100.0)
+		hint = "落地  氮气 +%d%%" % percent if percent > 0 else "腾空  %.2f s" % flight.elapsed
+	elif flight.approaching:
+		hint = "飞跃  %d+ km/h" % flight.MIN_KMH
+	if hint != _flight_hint:
+		_flight_hint = hint
+		queue_redraw()
 	var progress := car.wreck.elapsed / ArcadeCar.CarWreck.DURATION if car.wreck != null else -1.0
 	var protected := car.wreck_protection > 0.0
 	if _health_ratio != car.health_ratio:
@@ -692,11 +705,14 @@ func _draw() -> void:
 
 	_draw_top_atmosphere_strip(w, s)
 	_draw_speed_and_nitro(cx, s)
-	if _protected or _damage_time > 0.0:
+	if _protected or _damage_time > 0.0 or not _flight_hint.is_empty():
 		var status := "复位保护" if _protected else "车况  %d%%" % maxi(1, floori(_health_ratio * 100.0))
+		var flying := not _protected and _damage_time <= 0.0
+		if flying:
+			status = _flight_hint
 		var font_size := maxi(12, roundi(22.0 * s))
 		var width := _hud_font.get_string_size(status, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
-		var tint := Color("82e7ff") if _protected else Color("ffbf72")
+		var tint := Color("82e7ff") if _protected or flying else Color("ffbf72")
 		# Leave the area below the nitro gauge for the touch reverse control.
 		_draw_shadow_string(_hud_font, Vector2(cx - 100.0 * s - width, 72.0 * s), status, font_size, tint)
 	if show_rank:

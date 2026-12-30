@@ -540,7 +540,7 @@ func play_quick_wipe(
 
 func adopt_race_select(
 	host: Control,
-	tip: String = "提示：仅漂移可充氮气 · 按 Shift 释放氮气 · 按 C 切换视角",
+	tip: String = "提示：漂移或腾空落地可补氮 · 按 Shift 释放氮气 · 按 C 切换视角",
 	initial_progress: float = 0.04,
 	status: String = "正在异步加载场景资源…"
 ) -> bool:
@@ -572,7 +572,7 @@ func show_loading(
 	title: String,
 	status: String = "准备加载资源…",
 	initial_progress: float = 0.0,
-	tip: String = "提示：漂移充氮气 · 按 C 切换视角 · 按 H/R 复位赛道"
+	tip: String = "提示：漂移或腾空落地可补氮 · 按 C 切换视角 · 按 H/R 复位赛道"
 ) -> void:
 	begin_scene_transition(
 		{

@@ -2140,12 +2140,12 @@ func go_race(transition_host: Control = null) -> void:
 		else ("厦门环岛计时赛" if is_tt else "厦门山海冲刺赛")
 	)
 	var tip := (
-		"提示：在倒计时结束前冲过终点 · 仅漂移可充氮气"
+		"提示：在倒计时结束前冲过终点 · 漂移或腾空落地可补氮"
 		if is_tt
-		else "提示：仅漂移可充氮气 · 按 Shift 释放氮气 · 按 C 切换视角"
+		else "提示：漂移或腾空落地可补氮 · 按 Shift 释放氮气 · 按 C 切换视角"
 	)
 	if is_mobile_platform() and not is_tt:
-		tip = "漂移积攒氮气，点击氮气按钮或向上滑动释放"
+		tip = "漂移或腾空落地可补氮，点击氮气按钮或向上滑动释放"
 	if transition_host != null:
 		_navigate_async(
 			SCENE_RACE,

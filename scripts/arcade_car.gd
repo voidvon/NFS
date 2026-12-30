@@ -9,7 +9,7 @@ extends CharacterBody3D
 #   blended with velocity-preserving DriftTyreCoefficientCurve (`0x130600`, 0-10% speed loss)
 #   and DriftAngularFactor=0.005 yaw isolation (`0x112630`)
 # - DriftController (`0xf6060..0xf6e4e`): 0.75s arming window, continuous slide hold, smooth grip regain
-# - Engine (`0xe65d0`) & Nitro (`0xef600`) with strict drift-only nitro recharge
+# - Engine (`0xe65d0`) & Nitro (`0xef600`) with drift-only ground recharge
 const TireSprayTrailScript := preload("res://scripts/tire_spray_trail.gd")
 const TireSmokeTrailScript := preload("res://scripts/tire_smoke_trail.gd")
 const CarWreck := preload("res://scripts/car_wreck.gd")
@@ -78,6 +78,7 @@ var current_rpm: float = 900.0
 var redline_rpm: float = 7800.0
 var rpm_ratio: float = 0.0
 var is_shifting: bool = false
+var flight := preload("res://scripts/car_flight.gd").new()
 var nitro_amount: float = 0.0
 var is_boosting: bool = false
 var is_drifting: bool = false
@@ -470,6 +471,7 @@ func set_finish_auto_brake(enabled: bool, brake_scale: float = 1.0) -> void:
 	finish_auto_braking = enabled
 	finish_brake_scale = clampf(brake_scale, 0.5, 4.0) if enabled else 1.0
 	if enabled:
+		flight.reset()
 		is_boosting = false
 		_is_reversing = false
 		_reverse_timer = 0.0
@@ -519,6 +521,7 @@ func configure_start_grid(active: bool, slot_index: int = 0) -> void:
 	_launch_spin_dur = 0.0
 	_launch_spin_peak = 0.0
 	if active:
+		flight.reset()
 		start_countdown_sec = 3.28
 	else:
 		start_countdown_sec = -1.0
@@ -568,6 +571,7 @@ func set_launch_smoke_enabled(enabled: bool) -> void:
 
 
 func reset_to_transform(xf: Transform3D) -> void:
+	flight.reset()
 	var was_wrecked := wreck != null
 	if was_wrecked:
 		wreck.restore_clock()
@@ -699,6 +703,7 @@ func get_right_dir() -> Vector3:
 
 
 func _setup_car() -> void:
+	flight.reset()
 	for child in get_children():
 		child.queue_free()
 	_light_controller = null
@@ -1476,7 +1481,7 @@ func _physics_process(delta: float) -> void:
 	if is_boosting:
 		eff_throttle = 1.0
 		nitro_amount = maxf(0.0, nitro_amount - delta / _tw_nitro_capacity_sec)
-	elif not controls_locked and not finish_auto_braking and is_on_floor():
+	elif not controls_locked and not finish_auto_braking and is_on_floor() and not flight.settling:
 		# Strict drift-only nitro recharge (AGENTS.md: zero passive straight-line regen, starts at 0.0)
 		if (
 			_v_long > DRIFT_NITRO_MIN_LONG_SI
@@ -1583,6 +1588,10 @@ func _physics_process(delta: float) -> void:
 			var acc_kph_s := _sample_nfs17_accel_kph_s(v_kph_q) * eff_accel_scale * rev_off_mult * launch_mult
 			f_drive = minf(norm_scaled_load, 1.0) * _mass_kg * (acc_kph_s / 3.6) * eff_throttle
 
+	# Unloaded wheels provide no engine force. Nitro replaces the strip thrust.
+	if not grounded and flight.active:
+		f_drive = _mass_kg * flight.thrust(self, delta)
+
 	# Gentle mountain grade gravity component (uphill works harder, downhill gains momentum)
 	var slope_accel_si := 0.0
 	if grounded and absf(_v_long) > 3.0:
@@ -1646,18 +1655,22 @@ func _physics_process(delta: float) -> void:
 	var fwd := get_forward_dir()
 	var right := get_right_dir()
 	var pre_vel_si := fwd * _v_long + right * _v_lat
-	velocity.x = pre_vel_si.x / WORLD_SPEED_DIVISOR
-	velocity.z = pre_vel_si.z / WORLD_SPEED_DIVISOR
-	if grounded:
-		var fn := get_floor_normal()
-		var slope_vy := -(velocity.x * fn.x + velocity.z * fn.z) / maxf(fn.y, 0.40)
+	var horizontal := pre_vel_si / WORLD_SPEED_DIVISOR
+	velocity.x = horizontal.x
+	velocity.z = horizontal.z
+	var fn := get_floor_normal() if grounded else Vector3.UP
+	var slope_vy := -horizontal.dot(fn) / maxf(fn.y, 0.40)
+	var lift := flight.before_move(self, delta, horizontal, slope_vy) if is_player else 0.0
+	if lift > 0.0:
+		velocity.y = lift
+	elif grounded:
 		velocity.y = slope_vy - 0.15
 	else:
 		velocity.y = maxf(velocity.y - GRAVITY * delta, -40.0)
 
 	var fall_speed := -velocity.y
 	move_and_slide()
-	if grounded and not is_on_floor():
+	if grounded and lift <= 0.0 and not is_on_floor():
 		apply_floor_snap()
 	if not grounded and is_on_floor() and _air_time > 0.10:
 		_body_rate.y -= minf(fall_speed * 0.20, 1.6)
@@ -1666,9 +1679,11 @@ func _physics_process(delta: float) -> void:
 	_resolve_contacts(delta, fwd, pre_vel_si)
 	if wreck != null:
 		return
+	if is_player:
+		flight.after_move(self, delta)
 	# Keep a grounded point one interval behind us, including on side roads
 	# that have no race sample. Never record a roll, jump or rail scrape.
-	if is_on_floor() and _wall_contact_timer <= 0.0 and not is_drifting and _v_long > 0.0:
+	if is_on_floor() and not flight.settling and _wall_contact_timer <= 0.0 and not is_drifting and _v_long > 0.0:
 		if global_position.distance_squared_to(_last_ground_pose.origin) >= 36.0:
 			_safe_pose = _last_ground_pose
 			_last_ground_pose = global_transform.translated(Vector3.UP * 0.14)
@@ -2080,6 +2095,7 @@ func apply_soft_obstacle_hit(
 ) -> void:
 	if wreck != null:
 		return
+	flight.contact()
 	var speed_sq := _v_long * _v_long + _v_lat * _v_lat
 	if speed_sq > 16.0:
 		var keep := clampf(speed_keep, 0.85, 1.0)
@@ -2103,6 +2119,7 @@ func apply_horizontal_separation(delta_xz: Vector3) -> Vector3:
 	var horiz := Vector3(delta_xz.x, 0.0, delta_xz.z)
 	if horiz.length_squared() < 1e-10:
 		return Vector3.ZERO
+	flight.contact()
 	var on_ground := is_on_floor()
 	var fn := get_floor_normal() if on_ground else Vector3.UP
 	var motion := horiz
@@ -2185,6 +2202,7 @@ func _take_impact(
 
 
 func _start_wreck(speed_si: float, normal: Vector3) -> void:
+	flight.reset()
 	health_ratio = 0.0
 	wreck = CarWreck.new()
 	add_child(wreck)
@@ -2242,6 +2260,7 @@ func apply_car_collision_impulse(
 ) -> void:
 	if ignores_car_contacts():
 		return
+	flight.contact()
 	var fwd := get_forward_dir()
 	var right := get_right_dir()
 	var longitudinal := dv.dot(fwd)
@@ -2485,6 +2504,8 @@ func _update_visuals(delta: float, steer: float, braking: bool, slip_deg: float)
 	if _visual_pivot == null:
 		return
 	var goal := _sample_suspension()
+	if flight.active:
+		goal.x = clampf(atan2(velocity.y, maxf(current_speed_mps, 1.0)) * 0.55, -0.14, 0.16)
 	if is_on_floor():
 		_ground_pitch_rad = lerpf(_ground_pitch_rad, goal.x, 1.0 - exp(-14.0 * delta))
 	else:
